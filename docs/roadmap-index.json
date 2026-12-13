@@ -1,0 +1,27 @@
+{
+  "source": "waxprep_redesigned_construction_roadmap.md",
+  "source_available_in_checkout": false,
+  "note": "Names below are taken from the user's supplied ChatGPT project handoff describing the uploaded authoritative roadmap; independently re-verify against the original 1,370-line file when available.",
+  "stages": [
+    {"id":"00","name":"Project Definition, Architecture Governance and Development Control","purpose":"Governance and construction control"},
+    {"id":"01","name":"Core Engineering Foundation","purpose":"Language, runtime, package management, architecture and standards"},
+    {"id":"02","name":"Universal Engineering Assurance and Quality Control","purpose":"Testing, static analysis, hardcoding detection, supply-chain security and CI"},
+    {"id":"03","name":"Application Runtime and Operational Infrastructure","purpose":"Configuration, secrets, logging, errors, observability and lifecycle"},
+    {"id":"04","name":"Internal Communication, Contracts and Dependency Composition","purpose":"Shared contracts, schemas, dependency injection and composition"},
+    {"id":"05","name":"Background Execution and Scheduling Infrastructure","purpose":"Jobs, workers, scheduling, retries and execution management"},
+    {"id":"06","name":"Database, Persistence and Transaction Infrastructure","purpose":"Database, schema, migrations, repositories and transactions"},
+    {"id":"07","name":"Identity, Authentication, Authorization and Data Security","purpose":"Student identity, tenants, access control, authentication and privacy"},
+    {"id":"08","name":"Object Storage and Complete Data Lifecycle Management","purpose":"Files, attachments, retention, correction, deletion and recovery"},
+    {"id":"09","name":"Unified AI Model Infrastructure","purpose":"Model Gateway, providers, routing and token/context management"},
+    {"id":"10","name":"Conversation History, Student Memory and Knowledge Infrastructure","purpose":"History, Notebook, knowledge claims and relationships"},
+    {"id":"11","name":"Unified Search, Retrieval, Embedding and Semantic Intelligence Infrastructure","purpose":"Exact, lexical, structured and semantic retrieval"},
+    {"id":"12","name":"Unified Learning Intelligence Core","purpose":"Context Intelligence, Teacher and Quality Judge"},
+    {"id":"13","name":"Student Learning Assessment, Learning State and Curriculum Intelligence","purpose":"Assessment, progress, misconceptions and curriculum"},
+    {"id":"14","name":"Unified Messaging, Turn Orchestration and Delivery Infrastructure","purpose":"Turns, burst grouping, outbox, idempotency and delivery"},
+    {"id":"15","name":"Multi-Channel Communication Integrations","purpose":"WhatsApp and Telegram adapters"},
+    {"id":"16","name":"Response Experience, Streaming and Interactive Presentation","purpose":"Streaming, formatting and interactive controls"},
+    {"id":"17","name":"Multimodal Input and Understanding Infrastructure","purpose":"Audio, speech, images, PDFs, documents and diagrams"},
+    {"id":"18","name":"Student Workspace, Artifacts and Learning Calendar","purpose":"Student materials, workspace, files and learning schedules"},
+    {"id":"19","name":"Production Deployment, Security, Reliability and Operations","purpose":"Production provisioning, monitoring, performance, security and recovery"}
+  ]
+}
