@@ -1,0 +1,20 @@
+# Review routing (ownership file). See docs/engineering/workflow.md.
+#
+# Stage 00 has a two-person team: project owner (final authority) and developer.
+# Agents never approve or merge. This file routes review; it does not grant
+# approval authority beyond the two humans.
+#
+# Owner GitHub handle: @infoohangwacommunity-ctrl (verified). The developer's
+# GitHub handle is NOT yet recorded in this repository, so it is intentionally
+# omitted rather than invented. When the developer's handle is supplied, add it
+# to the review groups below. Existing pattern is valid as-is: the owner is a
+# code owner for the whole tree, which satisfies branch-protection review.
+#
+# Default: the project owner owns review of everything.
+
+*                       @infoohangwacommunity-ctrl
+/docs/architecture/     @infoohangwacommunity-ctrl
+/docs/roadmap/          @infoohangwacommunity-ctrl
+/docs/product/          @infoohangwacommunity-ctrl
+/docs/registries/       @infoohangwacommunity-ctrl
+/scripts/governance.ts  @infoohangwacommunity-ctrl

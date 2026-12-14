@@ -1,0 +1,58 @@
+{
+  "dependencies": [
+    {
+      "name": "typescript",
+      "kind": "library",
+      "reason": "Compiler; strict-mode type checking. Chosen in ADR-0003.",
+      "pinnedVersion": "7.0.2",
+      "licence": "Apache-2.0",
+      "owningStage": "S00",
+      "replacementPlan": "Track 7.x; move to ESLint only if a superseding ADR needs type-aware lint."
+    },
+    {
+      "name": "vitest",
+      "kind": "library",
+      "reason": "Test runner. Chosen in ADR-0003.",
+      "pinnedVersion": "5.1.2",
+      "licence": "MIT",
+      "owningStage": "S00",
+      "replacementPlan": "Node's built-in test runner is a fallback if Vitest lags the runtime."
+    },
+    {
+      "name": "@vitest/coverage-v8",
+      "kind": "library",
+      "reason": "Coverage reporting (owned by assurance stage later).",
+      "pinnedVersion": "5.1.2",
+      "licence": "MIT",
+      "owningStage": "S00",
+      "replacementPlan": "Replaced or reconfigured by the assurance stage."
+    },
+    {
+      "name": "@biomejs/biome",
+      "kind": "library",
+      "reason": "Formatter + linter. Chosen because typescript-eslint is incompatible with TS 7 (ADR-0003).",
+      "pinnedVersion": "2.6.11",
+      "licence": "MIT OR Apache-2.0",
+      "owningStage": "S00",
+      "replacementPlan": "Swap to ESLint+typescript-eslint if/when it supports TS 7, via ADR."
+    },
+    {
+      "name": "zod",
+      "kind": "library",
+      "reason": "Runtime schema validation at boundaries (webhooks/model outputs) and the governance check.",
+      "pinnedVersion": "4.6.7",
+      "licence": "MIT",
+      "owningStage": "S00",
+      "replacementPlan": "Validate-at-boundary rule stands; library may change via ADR."
+    },
+    {
+      "name": "@types/node",
+      "kind": "library",
+      "reason": "Node type definitions.",
+      "pinnedVersion": "24.10.1",
+      "licence": "MIT",
+      "owningStage": "S00",
+      "replacementPlan": "Bump to match the pinned Node LTS as needed."
+    }
+  ]
+}

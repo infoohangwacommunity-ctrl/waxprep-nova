@@ -1,0 +1,30 @@
+{
+  "name": "context-intelligence",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Context Intelligence (working repo name: WaxPrep Nova) — Stage 00 governance skeleton. No product features yet.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "governance": "node scripts/governance.ts",
+    "check": "tsc --noEmit && biome check . && vitest run && node scripts/governance.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "24.10.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  }
+}

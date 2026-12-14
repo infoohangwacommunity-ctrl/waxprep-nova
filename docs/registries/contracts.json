@@ -1,0 +1,112 @@
+{
+  "contracts": [
+    {
+      "id": "CT-messaging-boundary",
+      "name": "Messaging boundary",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. Channel-agnostic boundary the core uses to send/receive messages across WhatsApp and Telegram. Not designed yet.",
+      "producers": ["C-channel-layer"],
+      "consumers": ["C-message-lifecycle"],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR (ADR-0002).",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-message-lifecycle",
+      "name": "Message lifecycle",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. Typed state machine for a message from receipt to reply. Not designed yet.",
+      "producers": ["C-message-lifecycle"],
+      "consumers": [],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-conversation-history",
+      "name": "Conversation history read interface",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. How other systems read conversation history from its single owner. Not designed yet — this is the gap the duplicate-trap drill (D2) must surface.",
+      "producers": ["C-conversation-history"],
+      "consumers": ["C-context-understanding", "C-teacher", "C-memory"],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-context",
+      "name": "Established context",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. The established student context consumed by teaching and notebook systems. Not designed yet.",
+      "producers": ["C-context-understanding"],
+      "consumers": ["C-teacher", "C-student-notebook", "C-knowledge-relationships"],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-teaching",
+      "name": "Teaching decision",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. The teaching output the Quality Judge evaluates. Not designed yet.",
+      "producers": ["C-teacher"],
+      "consumers": ["C-quality-judge"],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-quality",
+      "name": "Quality evaluation",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. Quality judgement of teaching output. Not designed yet.",
+      "producers": ["C-quality-judge"],
+      "consumers": [],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-notebook",
+      "name": "Student notebook access",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. The student learning-record surface (CMT experience; expansion unresolved). Not designed yet.",
+      "producers": ["C-student-notebook"],
+      "consumers": [],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-memory",
+      "name": "Durable memory access",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. Cross-session memory abstraction, distinct from raw conversation history. Not designed yet.",
+      "producers": ["C-memory"],
+      "consumers": [],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    },
+    {
+      "id": "CT-knowledge",
+      "name": "Knowledge relationship model",
+      "ownerStage": "UNASSIGNED",
+      "version": "0.0.0-reserved",
+      "purpose": "RESERVED. The model of relationships between knowledge topics. Not designed yet.",
+      "producers": ["C-knowledge-relationships"],
+      "consumers": ["C-relationship-discovery"],
+      "schemaLocation": null,
+      "compatibilityPolicy": "Breaking changes require a new version and an ADR.",
+      "status": "not-started"
+    }
+  ]
+}

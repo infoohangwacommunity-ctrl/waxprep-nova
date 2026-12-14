@@ -1,0 +1,6 @@
+{
+  "stage": "S00",
+  "status": "in-verification",
+  "evidence": ["docs/engineering/acceptance-record.md"],
+  "updated": "2026-12-14"
+}

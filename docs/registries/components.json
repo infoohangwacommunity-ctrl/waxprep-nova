@@ -1,0 +1,141 @@
+{
+  "components": [
+    {
+      "id": "C-channel-layer",
+      "name": "Channel layer",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns inbound/outbound transport to messaging channels (WhatsApp and Telegram per ADR-0008) behind adapters, and the channel-agnostic boundary the rest of the system uses.",
+      "dataOwned": ["channel delivery state"],
+      "contractsProvided": ["CT-messaging-boundary"],
+      "contractsConsumed": [],
+      "mustNotDo": [
+        "Contain tutoring logic",
+        "Assume a phone number is the student identity (risk R-05)",
+        "Hardcode a single channel into core systems"
+      ],
+      "status": "not-started"
+    },
+    {
+      "id": "C-message-lifecycle",
+      "name": "Message lifecycle",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns the lifecycle of an inbound message from receipt to reply (states, transitions, outcomes) as a precise typed state machine.",
+      "dataOwned": ["message lifecycle state"],
+      "contractsProvided": ["CT-message-lifecycle"],
+      "contractsConsumed": ["CT-messaging-boundary"],
+      "mustNotDo": ["Persist conversation history (owned elsewhere)", "Own channel transport"],
+      "status": "not-started"
+    },
+    {
+      "id": "C-conversation-history",
+      "name": "Conversation history",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Sole owner and writer of the persisted conversation-history store. Provides history to consumers via a contract that does not yet exist.",
+      "dataOwned": ["conversation history store"],
+      "contractsProvided": ["CT-conversation-history"],
+      "contractsConsumed": [],
+      "mustNotDo": [
+        "Let any other system write conversation history",
+        "Be duplicated by another conversation store"
+      ],
+      "status": "not-started"
+    },
+    {
+      "id": "C-context-understanding",
+      "name": "Context understanding and investigation",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns establishing and investigating the student's learning context before any assumption is made about them. (Related to the unresolved 'ECI' naming — see A-01.)",
+      "dataOwned": ["established context model"],
+      "contractsProvided": ["CT-context"],
+      "contractsConsumed": ["CT-conversation-history"],
+      "mustNotDo": [
+        "Pretend to know unestablished facts (principle P-05)",
+        "Own raw conversation storage"
+      ],
+      "status": "not-started"
+    },
+    {
+      "id": "C-teacher",
+      "name": "The Teacher",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns the tutoring behaviour: deciding what to teach and how, using established context and history.",
+      "dataOwned": ["teaching decisions (transient)"],
+      "contractsProvided": ["CT-teaching"],
+      "contractsConsumed": ["CT-context", "CT-conversation-history"],
+      "mustNotDo": ["Write conversation history", "Bypass the Quality Judge"],
+      "status": "not-started"
+    },
+    {
+      "id": "C-quality-judge",
+      "name": "The Quality Judge",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns quality evaluation of teaching output before it reaches the student, judged against the principle register.",
+      "dataOwned": ["quality evaluations"],
+      "contractsProvided": ["CT-quality"],
+      "contractsConsumed": ["CT-teaching"],
+      "mustNotDo": ["Mutate student data", "Own tutoring logic"],
+      "status": "not-started"
+    },
+    {
+      "id": "C-student-notebook",
+      "name": "The Student Notebook",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns the student's learning record/notes (the CMT central student-tutor experience surface — expansion of CMT UNRESOLVED, A-02).",
+      "dataOwned": ["student notebook"],
+      "contractsProvided": ["CT-notebook"],
+      "contractsConsumed": ["CT-context"],
+      "mustNotDo": [
+        "Store real student PII in the repo/fixtures",
+        "Duplicate conversation history"
+      ],
+      "status": "not-started"
+    },
+    {
+      "id": "C-memory",
+      "name": "Memory",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns durable memory abstractions used across sessions, distinct from raw conversation history.",
+      "dataOwned": ["memory store"],
+      "contractsProvided": ["CT-memory"],
+      "contractsConsumed": ["CT-conversation-history"],
+      "mustNotDo": ["Become a second conversation history store"],
+      "status": "not-started"
+    },
+    {
+      "id": "C-knowledge-relationships",
+      "name": "Knowledge relationships",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns the model of relationships between pieces of knowledge/topics.",
+      "dataOwned": ["knowledge graph"],
+      "contractsProvided": ["CT-knowledge"],
+      "contractsConsumed": ["CT-context"],
+      "mustNotDo": ["Own student identity", "Duplicate memory"],
+      "status": "not-started"
+    },
+    {
+      "id": "C-relationship-discovery",
+      "name": "Relationship discovery",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns discovering new relationships to add to the knowledge model.",
+      "dataOwned": ["discovery proposals"],
+      "contractsProvided": [],
+      "contractsConsumed": ["CT-knowledge"],
+      "mustNotDo": ["Silently mutate the knowledge graph without the owner system"],
+      "status": "not-started"
+    },
+    {
+      "id": "C-assurance-system",
+      "name": "Assurance system",
+      "owningStage": "UNASSIGNED",
+      "responsibility": "Owns the full engineering assurance pipeline: testing, static analysis, hardcoding detection, dependency security and CI. Takes over the Stage 00 governance conformance check.",
+      "dataOwned": ["assurance results"],
+      "contractsProvided": [],
+      "contractsConsumed": [],
+      "mustNotDo": [
+        "Be partially implemented in any earlier stage",
+        "Weaken the Stage 00 governance rules"
+      ],
+      "status": "not-started"
+    }
+  ]
+}

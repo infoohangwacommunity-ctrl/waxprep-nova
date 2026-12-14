@@ -1,0 +1,30 @@
+# This repository is a Stage 00 governance skeleton. No product code exists yet.
+
+# Dependencies / build artefacts
+node_modules/
+coverage/
+dist/
+*.tsbuildinfo
+
+# Secrets — NEVER commit real values (see ADR-0007 and docs/engineering/workflow.md)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Agent scratch
+.agent_tmp/
+
+# Agent scratch / harness state — never part of the project (do not commit, do not read)
+.openhands/
+
+# Attached task source material — not source code, not tracked
+1797259983859-21d20e12.pdf
