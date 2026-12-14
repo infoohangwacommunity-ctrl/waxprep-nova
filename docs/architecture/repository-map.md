@@ -9,12 +9,12 @@ where to look.
 |------|---------|-------|
 | `README.md` | Human entry point, read order. | project owner |
 | `AGENTS.md` | Canonical agent instructions. | developer |
-| `LICENSE` | Provisional all-rights-reserved (ADR-0008). | project owner |
+| `LICENSE` | Placeholder — **no licence granted**; owner decision pending (ADR-0008). | project owner |
 | `CODEOWNERS` | Review routing (placeholders pending real accounts). | developer |
 | `.gitignore`, `.env.example`, `.nvmrc` | Secrets rule, env names, pinned runtime. | developer |
 | `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `biome.json`, `vitest.config.ts` | Toolchain baseline (ADR-0003). | developer |
 | `docs/product/` | Product definition, glossary, principles. | project owner |
-| `docs/roadmap/` | Authoritative roadmap (**blocked**) + stage ledger. | project owner |
+| `docs/roadmap/` | Roadmap **status** (`ROADMAP-STATUS.md`), raw upload + annotated proposal (both **not approved**; see `SOURCES.md`). Authoritative roadmap still blocked. | project owner |
 | `docs/architecture/` | Principles, repository map, ADRs, charters. | project owner |
 | `docs/registries/` | Component, contract, dependency registries. | developer |
 | `docs/engineering/` | Workflow, change control, handbook, templates, status, drills, record. | developer |

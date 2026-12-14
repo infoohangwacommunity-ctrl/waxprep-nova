@@ -1,8 +1,11 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  RAW_SOURCE_FILES,
+  RAW_SOURCE_SHA256,
   REQUIRED_ADR_SECTIONS,
   REQUIRED_DOCUMENTS,
   REQUIRED_HEADER_FIELDS,
@@ -46,6 +49,15 @@ async function buildCleanTree(root: string): Promise<void> {
     "docs/architecture/adr/ADR-0001-test.md",
     `${HEADER}\n\n# ADR-0001\n\n${REQUIRED_ADR_SECTIONS.map((s) => `${s}\n\ntext\n`).join("\n")}`,
   );
+  // The pinned raw source must exist with its exact bytes, else raw-source-integrity fails.
+  // Copy the real file's bytes so the fixture mirrors the repo exactly.
+  const realRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const file of RAW_SOURCE_FILES) {
+    const abs = path.join(root, file);
+    await mkdir(path.dirname(abs), { recursive: true });
+    const bytes = await readFile(path.join(realRoot, file));
+    await writeFile(abs, bytes);
+  }
 }
 
 describe("governance check (drill D9)", () => {
@@ -101,6 +113,94 @@ describe("governance check (drill D9)", () => {
     );
     const result = await runGovernance(root);
     expect(result.findings.some((f) => f.code === "adr-section-missing")).toBe(true);
+  });
+
+  it("does NOT require a header on a raw source file (byte-exact upload)", async () => {
+    await write(
+      root,
+      "docs/roadmap/redesigned-construction-roadmap-source.md",
+      "raw source, no header\n",
+    );
+    const result = await runGovernance(root);
+    expect(result.findings.some((f) => f.code === "doc-header-missing")).toBe(false);
+  });
+
+  it("still requires a header on a new authored doc that is not a raw source", async () => {
+    await write(root, "docs/engineering/new-doc.md", "# no header here\n\nbody\n");
+    const result = await runGovernance(root);
+    expect(
+      result.findings.some(
+        (f) => f.code === "doc-header-missing" && f.file === "docs/engineering/new-doc.md",
+      ),
+    ).toBe(true);
+  });
+
+  it("fails when a component provides a contract but is not its producer (single-claim)", async () => {
+    await write(
+      root,
+      "docs/registries/contracts.json",
+      JSON.stringify({
+        contracts: [
+          {
+            id: "CT-k",
+            name: "K",
+            ownerStage: "UNASSIGNED",
+            version: "0.0.0-reserved",
+            purpose: "p",
+            producers: ["C-other"],
+            consumers: [],
+            schemaLocation: null,
+            compatibilityPolicy: "breaking needs new version",
+            status: "not-started",
+          },
+        ],
+      }),
+    );
+    await write(
+      root,
+      "docs/registries/components.json",
+      JSON.stringify({
+        components: [
+          {
+            id: "C-a",
+            name: "A",
+            owningStage: "UNASSIGNED",
+            responsibility: "r",
+            dataOwned: [],
+            contractsProvided: ["CT-k"],
+            contractsConsumed: [],
+            mustNotDo: [],
+            status: "not-started",
+          },
+          {
+            id: "C-other",
+            name: "Other",
+            owningStage: "UNASSIGNED",
+            responsibility: "r",
+            dataOwned: [],
+            contractsProvided: [],
+            contractsConsumed: [],
+            mustNotDo: [],
+            status: "not-started",
+          },
+        ],
+      }),
+    );
+    const result = await runGovernance(root);
+    expect(result.findings.some((f) => f.code === "contract-producer-mismatch")).toBe(true);
+  });
+
+  it("fails when the pinned raw source bytes drift (provenance broken)", async () => {
+    const file = RAW_SOURCE_FILES[0];
+    if (file === undefined) throw new Error("expected a raw source file");
+    // Append one byte: the pinned SHA-256 no longer matches.
+    const abs = path.join(root, file);
+    const original = await readFile(abs, "utf8");
+    await writeFile(abs, `${original}\n`, "utf8");
+    const result = await runGovernance(root);
+    expect(result.findings.some((f) => f.code === "raw-source-drift")).toBe(true);
+    // Sanity: the pinned hash is a 64-hex sha256.
+    expect(RAW_SOURCE_SHA256[file]).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("fails when a local documentation link is broken", async () => {

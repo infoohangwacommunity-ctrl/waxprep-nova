@@ -31,7 +31,7 @@ No product data. Owns the registry files and status files (governance metadata o
 student data, ever (see security/privacy baseline).
 
 ## 6. Principles enforced
-Indirectly, all — by making them testable. Directly: **P-05** honesty-about-knowledge is
+Indirectly, all — by making them testable. Directly: **P-06** (Accuracy and honesty) is
 encoded as the honesty requirement in the product definition's non-goals. Evidence: principle
 register + traceability drill (D8).
 

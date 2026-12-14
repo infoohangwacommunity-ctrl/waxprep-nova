@@ -5,9 +5,9 @@
 Derived from the Stage 00 brief (research PDF pp. 4, 6, 13).
 
 ## Branches and pull requests
-- `main` is the default branch. **Nothing reaches it without review** (branch protection is a
-  repository setting; enabling it requires the owner/dev and is out of scope for the local-only
-  pass — recorded as an open item).
+- `main` is the default branch. **Nothing reaches it without review.** Branch protection is
+  configured as repository settings; per owner direction it is active on `main` (PR required,
+  1 approval). See `acceptance-record.md`.
 - **Branches are short-lived. PRs are small.** A stage is **many small PRs followed by one
   acceptance record**, never one giant PR (PDF p. 4).
 - **One stage at a time.** Do not mix stages in one branch.

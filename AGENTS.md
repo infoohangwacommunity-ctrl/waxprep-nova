@@ -26,6 +26,9 @@ no student data, no teaching engine. Do not build product features here.
 
 ## Forbidden actions (hard rules)
 
+- **Treat any S00–S19 list under `docs/roadmap/` as unapproved source/proposal, not the
+  authoritative roadmap** (see `docs/roadmap/SOURCES.md`). The authoritative stage list does not
+  exist yet.
 - **Never invent stages, contracts, or decisions.** Where the roadmap does not say, stop and ask.
   (ECI and CMT are **sourced** from the owner-supplied identity document §5: ECI = *Context
   Understanding and Investigation*; CMT = *The Central Student–Tutor Experience*. Do not invent

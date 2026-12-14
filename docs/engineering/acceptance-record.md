@@ -43,7 +43,7 @@
 - Acceptance drills defined **before** the artifacts (`docs/engineering/acceptance-drills.md`).
 - Product definition (provisional), glossary (with open ambiguities), principle register.
 - Roadmap status: **blocked** (authoritative roadmap not supplied) + charter template + S00 charter.
-- ADR system + 8 seed ADRs (proposed).
+- ADR system + 8 seed ADRs (**accepted** by owner 2026-12-14).
 - Component ownership registry (11 reserved entries, owners `UNASSIGNED`), empty contract
   registry, dependency registry (real, verified toolchain).
 - Discovery protocol, change control, agent handbook, AGENTS.md, templates (task brief,
@@ -165,3 +165,26 @@ Owner-reported review issues were investigated against the files and corrected w
    workflow, AGENTS.md, CODEOWNERS, drills §Independence and handover adapted to a single owner
    (independent fresh AI session may run drills; authoring session does not count), without
    weakening any check.
+
+## Second review round — findings and disposition (2026-12-14)
+
+An independent cold review of the full PR (head `be8bdcc`) raised findings. Each was verified
+against the checked-out tree, then fixed where confirmed. Summary:
+
+| # | Finding | Confirmed? | Disposition |
+|---|---------|-----------|-------------|
+| F1 | PR head failed the governance gate: the raw roadmap upload had no header → 4 × `doc-header-missing`, tests 15/16 | **Confirmed** | Fixed: raw source uploads are exempt from the header rule via an explicit `RAW_SOURCE_FILES` list in `scripts/governance.ts`; the file stays byte-exact. Any other doc without a header still fails (regression tests added). |
+| F2 | Unapproved roadmap sits under `docs/roadmap/` (authority rank 2) with no banner/orphan | **Confirmed** | Mitigated without editing the byte-exact upload: new `docs/roadmap/SOURCES.md` labels it "source content — not approved", linked from `ROADMAP-STATUS.md` and `repository-map.md`; a standing rule added to `AGENTS.md`; and the upload's SHA-256 is now enforced by governance (`raw-source-drift`). |
+| F3 | Governance never checks `contractsProvided` against contract `producers` | **Confirmed** | Fixed: added `contract-producer-mismatch` check + planted-defect test. Reproduced before/after. |
+| F4 | The one principle→evidence trace cited P-05 (should be P-06, honesty) | **Confirmed** | Fixed in `S00-charter.md` and `components.json`. |
+| F5 | Integration map arrows contradicted the registries | **Confirmed** | Fixed: map regenerated from `contracts.json` producers/consumers (cross-checked vs `components.json`). |
+| F6 | Contradictory text left by the prior corrections (LICENSE "all rights", "8 proposed ADRs", "empty contract registry", handover "identity not supplied / all ADRs proposed / nothing committed") | **Confirmed** | Fixed across `repository-map.md`, `traceability.md`, `PROPOSED-PR.md`, and the handover; ADRs are `accepted`. |
+| F7 | Two deps inside the 7-day supply-chain window (biome 2.6.11 = 2026-12-12; pnpm 12.29.0 = 2026-12-10) | **Confirmed** | **Cannot fix in-session** (time). Biome remains due 2026-12-19; pnpm due 2026-12-17. **Merge-gate blocker until then** per dependency policy. Versions are pinned in the lockfile for reproducibility. |
+
+Non-blocking notes also fixed: fixture path (`fixture.test.ts` → `math.test.ts`), D8 given a
+"cannot pass yet" status like D7, D1 table row now includes "next stage", and the branch-protection
+wording in `workflow.md` reconciled with `acceptance-record.md`/`CODEOWNERS`.
+
+**Still outstanding for Stage 00 acceptance (unchanged):** authoritative roadmap (or owner approval
+of a consolidated roadmap); drills D1–D8 with independent evidence (D4/D6 now materially addressed
+by the F2/F6 fixes but not yet re-run); final owner stage acceptance. **Stage 00 is NOT accepted.**

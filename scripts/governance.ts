@@ -12,6 +12,7 @@
  * pipeline over (see ADR-0004 and docs/engineering/README.md).
  */
 
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
@@ -73,6 +74,26 @@ export const REQUIRED_DOCUMENTS: readonly string[] = [
 
 /** Every governance document must carry these header fields (PDF p. 6). */
 export const REQUIRED_HEADER_FIELDS: readonly string[] = ["Status:", "Owner:", "Version:", "Date:"];
+
+/**
+ * Raw source uploads reproduced byte-exact (owner-supplied) — they intentionally carry no
+ * governance header and must never be edited, because their bytes are the artifact. They are
+ * annotated by a companion governance document instead. Keeping this list explicit (rather than
+ * excluding all of docs/roadmap/) means any new authored doc still fails if it lacks a header.
+ */
+export const RAW_SOURCE_FILES: readonly string[] = [
+  "docs/roadmap/redesigned-construction-roadmap-source.md",
+];
+
+/**
+ * Pinned SHA-256 of each raw source upload. The bytes are the artifact; if they drift, the
+ * "verbatim" claim is false. Governance enforces this so an over-eager edit can't silently
+ * rewrite owner-supplied source content.
+ */
+export const RAW_SOURCE_SHA256: Readonly<Record<string, string>> = {
+  "docs/roadmap/redesigned-construction-roadmap-source.md":
+    "983a4c4deba07e89beb4db69c726158f7831c7386ff2c9aeb1ec3de19c37f98d",
+};
 
 /** Required section headings for every ADR (PDF p. 5). */
 export const REQUIRED_ADR_SECTIONS: readonly string[] = [
@@ -192,6 +213,10 @@ async function checkHeaders(root: string, out: Finding[]): Promise<void> {
   const mdFiles = await walk(path.join(root, "docs"), (n) => n.endsWith(".md"));
   for (const abs of mdFiles) {
     const file = rel(root, abs);
+    // Raw, byte-exact source uploads (owner-supplied, reproduced verbatim) carry no
+    // governance header and must remain unmodified. They are annotated by a companion
+    // file and excluded here; every authored governance doc still requires the header.
+    if (RAW_SOURCE_FILES.includes(file)) continue;
     const text = await readFile(abs, "utf8");
     const head = text.split("\n").slice(0, 12).join("\n");
     for (const field of REQUIRED_HEADER_FIELDS) {
@@ -341,6 +366,50 @@ async function checkRegistryIntegrity(root: string, out: Finding[]): Promise<voi
       );
     }
   }
+
+  // Ownership agreement: a component that claims to provide a contract must be listed as a
+  // producer of it in the contract registry, and vice versa. This catches a silent double-claim
+  // where one component lists another's contract as its own without touching the producers array.
+  for (const comp of components) {
+    for (const contractId of comp.contractsProvided) {
+      const contract = contracts.find((c) => c.id === contractId);
+      if (contract !== undefined && !contract.producers.includes(comp.id)) {
+        out.push(
+          finding(
+            "contract-producer-mismatch",
+            "error",
+            `Component ${comp.id} lists ${contractId} as provided, but ${contractId} does not list ${comp.id} as a producer`,
+            "docs/registries/components.json",
+          ),
+        );
+      }
+    }
+  }
+}
+
+async function checkRawSourceIntegrity(root: string, out: Finding[]): Promise<void> {
+  for (const [file, expected] of Object.entries(RAW_SOURCE_SHA256)) {
+    const abs = path.join(root, file);
+    if (!existsSync(abs)) {
+      out.push(
+        finding("raw-source-missing", "error", `Pinned raw source is missing: ${file}`, file),
+      );
+      continue;
+    }
+    const actual = createHash("sha256")
+      .update(await readFile(abs))
+      .digest("hex");
+    if (actual !== expected) {
+      out.push(
+        finding(
+          "raw-source-drift",
+          "error",
+          `Raw source bytes changed (provenance broken): ${file} expected ${expected} got ${actual}`,
+          file,
+        ),
+      );
+    }
+  }
 }
 
 async function checkAdrs(root: string, out: Finding[]): Promise<void> {
@@ -468,6 +537,7 @@ export async function runGovernance(root: string): Promise<GovernanceResult> {
   await checkHeaders(root, out);
   await checkRegistries(root, out);
   await checkRegistryIntegrity(root, out);
+  await checkRawSourceIntegrity(root, out);
   await checkAdrs(root, out);
   await checkLinks(root, out);
   await checkStageStatuses(root, out);

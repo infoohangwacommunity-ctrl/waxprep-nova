@@ -49,7 +49,7 @@
       "contractsProvided": ["CT-context"],
       "contractsConsumed": ["CT-conversation-history"],
       "mustNotDo": [
-        "Pretend to know unestablished facts (principle P-05)",
+        "Pretend to know unestablished facts (principle P-06)",
         "Own raw conversation storage"
       ],
       "status": "not-started"

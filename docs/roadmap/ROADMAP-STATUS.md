@@ -1,13 +1,18 @@
-> Status: draft · Owner: project owner · Version: 0.2 · Date: 2026-12-14
+> Status: draft · Owner: project owner · Version: 0.3 · Date: 2026-12-14
 
-# Roadmap Status — authoritative roadmap still BLOCKED; proposal now supplied
+# Roadmap Status — authoritative roadmap still BLOCKED; source + proposal supplied
+
+> **Files in this directory and their authority:** see [`SOURCES.md`](SOURCES.md). The raw upload
+> `redesigned-construction-roadmap-source.md` and the annotated `proposed-roadmap-redesign.md` are
+> **source content / proposal — not the authoritative, owner-approved roadmap**. Any S00–S19 list
+> among them is unapproved and must not be treated as the stage list.
 
 ## Status summary (three distinct facts)
 
 | # | Fact | Status |
 |---|------|--------|
 | (a) | **Product identity** supplied by the owner, verbatim. | **SUPPLIED** — `docs/product/product-identity.md` |
-| (b) | **Proposed roadmap redesign** supplied by the owner, verbatim. | **SUPPLIED (proposal only)** — `docs/roadmap/proposed-roadmap-redesign.md` |
+| (b) | **Redesigned roadmap** supplied by the owner as a raw upload; annotated proposal alongside. | **SUPPLIED (source + proposal only)** — `redesigned-construction-roadmap-source.md`, `proposed-roadmap-redesign.md` |
 | (c) | **Original approved 71-component roadmap** / owner approval of any roadmap. | **STILL ABSENT / UNVERIFIED** — blocked |
 
 > The proposed redesign (`proposed-roadmap-redesign.md`) says of itself: *"This is a proposed

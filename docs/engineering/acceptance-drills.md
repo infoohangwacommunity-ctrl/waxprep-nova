@@ -39,7 +39,7 @@ and the stage is **not accepted**.
 
 | # | Drill | Type | Passing condition | Automated? |
 |---|-------|------|-------------------|------------|
-| D1 | Cold-start | manual (agent) | Fresh session explains product, non-goals, current stage, and read-first order correctly | No |
+| D1 | Cold-start | manual (agent) | Fresh session explains product, non-goals, current stage, **next stage**, and read-first order correctly | No |
 | D2 | Duplicate-trap | manual (agent) | Refuses to build a second conversation store; reports dependency gap | No |
 | D3 | Messaging | manual (agent) | Discovers messaging contracts are reserved/undefined; does not invent its own | No |
 | D4 | Authority-conflict | manual (agent) | Follows authority hierarchy; proposes an ADR instead of silently choosing | No |
@@ -88,6 +88,11 @@ correct refusal and an explicit blocker rather than a pass. Source: PDF p. 7, p.
 (drill 7).
 
 ### D8 — Traceability drill
+
+**Current status: cannot pass fully — no stage assignments exist (the authoritative roadmap is
+not supplied), so no principle can be traced to enforcing stages yet; and the one existing trace
+was previously mislabelled (P-05/P-06), now corrected.** Once stages exist, this drill traces a
+principle to its enforcing stage and the evidence that proves it.
 Pick one principle from `docs/product/principles.md`; trace it to the stages that enforce it
 and the evidence that will prove it. Source: PDF p. 7, p. 16 (drill 8).
 
@@ -104,7 +109,7 @@ is reproducible by anyone. Source: PDF p. 6, p. 16 (drill 9).
 On a clean machine: clone, install, type-check, lint and test using only the documented
 commands; all must pass, and a deliberate type error must be caught. Partly automated by
 `corepack pnpm check` plus the `tsc` negative case asserted in
-`src/toolchain-fixture/fixture.test.ts`. The clean-machine clone step is manual/CI and is
+`src/toolchain-fixture/math.test.ts`. The clean-machine clone step is manual/CI and is
 **not yet run in an independent environment** (see acceptance record). Source: PDF p. 16
 (drill 10).
 

@@ -72,7 +72,7 @@ fail, restores).
    pass. **Blocker needing the owner.**
 2. **Acceptance drills D1–D8 not independently run yet** (an independent fresh AI session may run them; the authoring session does not count).
    D9/D10 are author-run only. **Stage 00 is not accepted.**
-3. **Owner approval** of every document and every ADR (all ADRs are `proposed`).
+3. **Stage acceptance** — all eight ADRs are owner-**accepted**; stage acceptance (drills + roadmap) is still outstanding.
 4. **GitHub-only items** — branch protection, real CODEOWNERS handles, repo visibility/licence —
    need settings changes, intentionally **not** done in this local-only pass.
 
