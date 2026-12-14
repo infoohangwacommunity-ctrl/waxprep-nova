@@ -1,4 +1,4 @@
-> Status: proposed · Owner: project owner · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: project owner · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0002 — One stage at a time; one owner per responsibility
 
@@ -27,4 +27,7 @@ finished and accepted before the next begins, and no duplicate ownership of a re
 - Enforcement: component registry + new-system trigger (D2, D3 drills).
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

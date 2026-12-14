@@ -1,16 +1,10 @@
 # Review routing (ownership file). See docs/engineering/workflow.md.
 #
-# Stage 00 has a two-person team: project owner (final authority) and developer.
-# Agents never approve or merge. This file routes review; it does not grant
-# approval authority beyond the two humans.
+# WaxPrep Nova is a SOLO-DEVELOPER project. The project owner is the only human;
+# there is no second developer or maintainer. Agents never approve or merge.
 #
-# Owner GitHub handle: @infoohangwacommunity-ctrl (verified). The developer's
-# GitHub handle is NOT yet recorded in this repository, so it is intentionally
-# omitted rather than invented. When the developer's handle is supplied, add it
-# to the review groups below. Existing pattern is valid as-is: the owner is a
-# code owner for the whole tree, which satisfies branch-protection review.
-#
-# Default: the project owner owns review of everything.
+# Owner GitHub handle: @infoohangwacommunity-ctrl (verified). Owner owns review of
+# everything. Branch protection on `main` requires 1 approval; the owner provides it.
 
 *                       @infoohangwacommunity-ctrl
 /docs/architecture/     @infoohangwacommunity-ctrl

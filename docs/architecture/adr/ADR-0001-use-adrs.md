@@ -1,4 +1,4 @@
-> Status: proposed · Owner: developer · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: developer · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0001 — Use Architecture Decision Records
 
@@ -23,4 +23,7 @@ edited**; a change creates a new superseding ADR that links back.
 - Enforcement: governance check requires each ADR to carry its required sections (D9).
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

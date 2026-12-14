@@ -77,7 +77,7 @@
       "name": "Student notebook access",
       "ownerStage": "UNASSIGNED",
       "version": "0.0.0-reserved",
-      "purpose": "RESERVED. The student learning-record surface (CMT experience; expansion unresolved). Not designed yet.",
+      "purpose": "RESERVED. The student learning-record surface (the CMT central student–tutor experience). Not designed yet.",
       "producers": ["C-student-notebook"],
       "consumers": [],
       "schemaLocation": null,

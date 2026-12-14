@@ -21,6 +21,7 @@ Volatile external facts carry a "verify again" flag.
 - A-01 · A-02 · A-03 — **RESOLVED (sourced):** ECI and CMT definitions and the "must never
   become" list are supplied verbatim in `docs/product/product-identity.md` (§5, §8).
 - A-04 Age range and jurisdiction of students (still open).
-- A-05 Final repository visibility/licence (still open).
+- A-05 Repository visibility and licence: visibility is **public** (verified); the **licence**
+  remains an open owner decision. (Not "visibility undecided".)
 - A-06 Authoritative roadmap / approval of a consolidated roadmap (still open — the supplied
   redesign is a proposal).

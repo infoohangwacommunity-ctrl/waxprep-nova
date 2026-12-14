@@ -22,8 +22,8 @@ Derived from the Stage 00 brief (research PDF pp. 4, 6, 13).
 - No real student data anywhere in the repo or fixtures. Test data is synthetic.
 
 ## Merging
-- A **human merges**. Agents propose and implement; they never approve or merge their own work
-  (PDF p. 6).
+- The **project owner merges** (solo-developer project). Agents propose and implement; they
+  never approve or merge their own work (PDF p. 6).
 - Required checks before merge: `corepack pnpm check` passes.
 
 ## Review routing

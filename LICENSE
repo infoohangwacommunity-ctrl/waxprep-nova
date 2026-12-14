@@ -2,9 +2,12 @@ Copyright (c) 2026 Context Intelligence (working repo name: WaxPrep Nova)
 
 All rights reserved.
 
-PROVISIONAL DEFAULT — NOT LEGAL ADVICE.
-The Stage 00 brief recommends a private repository with all rights reserved as
-the safe default (research PDF p. 4, p. 12). This file records that default so
-the licence question stays open without closing any door. The project owner
-must confirm the final licence/visibility decision; until then this notice is a
-placeholder and must be replaced by an approved licence. See ADR-0008.
+PLACEHOLDER — NOT AN APPROVED LICENCE. NOT LEGAL ADVICE.
+
+The repository is PUBLIC (verified via the GitHub API on 2026-12-14), but a
+public repository does not by itself grant any licence. The project owner has
+NOT yet chosen a licence; the GitHub API reports no licence for this repository.
+
+This file is only a placeholder so the licence question stays open without
+being silently decided. It must be replaced by an owner-approved licence. Until
+then, treat it as "no licence granted". See ADR-0008.

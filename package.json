@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Context Intelligence (working repo name: WaxPrep Nova) — Stage 00 governance skeleton. No product features yet.",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=26.0.0"
   },
   "packageManager": "pnpm@12.29.0",
   "scripts": {

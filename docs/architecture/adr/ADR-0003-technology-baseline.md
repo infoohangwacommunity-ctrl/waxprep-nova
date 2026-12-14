@@ -1,4 +1,4 @@
-> Status: proposed · Owner: developer · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: developer · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0003 — Technology baseline (TypeScript strict, Node LTS, toolchain)
 
@@ -14,9 +14,12 @@ verification**, not facts (PDF pp. 8–10, 12). This ADR records what was actual
   `noPropertyAccessFromIndexSignature`, `noUnusedLocals/Parameters`, `verbatimModuleSyntax`).
 - **Compiler:** `typescript@7.0.2` (current stable; the native-port line). **`any` is
   forbidden** and `as` casts must be justified; explicit `any` fails the linter.
-- **Runtime:** Node LTS, pinned. The brief says Node 26 LTS. Verified: Node 26.15.0 is LTS
-  ("Lithium"); `.nvmrc` pins `26.15.0`. This working machine ships Node 24.22.3, and the full
-  stack (tsc, vitest, biome, zod) was verified working on **both** 24 and 26.
+- **Runtime:** **Node 26 LTS** (the authoritative choice, per the brief and the founder).
+  - **Exact development pin:** `.nvmrc` = `26.15.0` (Node 26 LTS, codename "Lithium").
+  - **Supported range:** `package.json` `engines.node` = `>=26.0.0`.
+  - **Verified evidence:** the full stack (tsc, vitest, biome, zod) passes on **26.15.0** (the
+    pin). It also passes on the build sandbox's default **24.22.3**; that is *below* the pin and
+    is **not** the authoritative runtime — the sandbox simply happened to ship it.
 - **Package manager:** `pnpm@12.29.0` via `corepack`, committed lockfile.
 - **Test runner:** `vitest@5.1.2` (+ `@vitest/coverage-v8`).
 - **Formatter + linter:** `@biomejs/biome@2.6.11` (single tool, `noExplicitAny: error`).
@@ -52,4 +55,7 @@ verification**, not facts (PDF pp. 8–10, 12). This ADR records what was actual
 - Coverage gate: Stage 00 sets none (no product code); the assurance stage owns coverage policy.
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

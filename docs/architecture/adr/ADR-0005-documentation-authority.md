@@ -1,4 +1,4 @@
-> Status: proposed · Owner: project owner · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: project owner · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0005 — Documentation authority hierarchy
 
@@ -30,4 +30,7 @@ fact lives in exactly one place and everything else links to it.
 - Enforcement: governance check requires the header fields; D4 drill.
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

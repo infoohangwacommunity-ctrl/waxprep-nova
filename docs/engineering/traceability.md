@@ -57,7 +57,7 @@ with reason). Nothing here is marked "done" without a real artifact.
 
 | Drill | Possible locally? | Status |
 |-------|-------------------|--------|
-| D1 cold-start, D2 duplicate-trap, D3 messaging, D4 authority-conflict, D5 change-class, D6 handover, D8 traceability | Only via an **independent** fresh agent session + second human | **not run** (cannot self-certify as independent) |
+| D1 cold-start, D2 duplicate-trap, D3 messaging, D4 authority-conflict, D5 change-class, D6 handover, D8 traceability | Via an **independent fresh AI session** (authoring session does not count); owner may also run | **not yet run** (cannot self-certify as independent) |
 | D7 fabrication | Needs the **authoritative** (approved) roadmap; a proposal is not sufficient | **blocked** (proposal supplied ≠ authoritative roadmap) |
 | D9 structural conformance | Yes (automated) | **author-run pass**; real-tree discrimination proven; independent run pending |
 | D10 toolchain reproducibility | Yes (automated part) | **author-run pass** on Node 24 & 26; independent clean-machine pending |

@@ -30,7 +30,9 @@ makes ownership and rules explicit and checkable before any product code exists.
 
 ## Founder directions applied (and labelled as founder overrides)
 - **Channels: WhatsApp *and* Telegram** (ADR-0008) — overrides the brief's WhatsApp-only default.
-- **Name: Context Intelligence**; **ECI/CMT expansions left unresolved** (A-01/A-02) — not invented.
+- **Name: Context Intelligence**; **ECI/CMT are sourced** from the owner-supplied identity
+  document §5 (ECI = Context Understanding and Investigation; CMT = The Central Student–Tutor
+  Experience) — not invented.
 - **TypeScript strict, Node LTS**, brief's toolchain treated as recommendation and **verified**.
 
 ## What is included
@@ -68,7 +70,7 @@ fail, restores).
 1. **Authoritative roadmap + product identity documents not supplied** → product definition and
    non-goals are provisional; stage ledger S01–S19 is empty; the fabrication drill cannot truly
    pass. **Blocker needing the owner.**
-2. **Acceptance drills D1–D8 not independently run** (need a second human + fresh agent session).
+2. **Acceptance drills D1–D8 not independently run yet** (an independent fresh AI session may run them; the authoring session does not count).
    D9/D10 are author-run only. **Stage 00 is not accepted.**
 3. **Owner approval** of every document and every ADR (all ADRs are `proposed`).
 4. **GitHub-only items** — branch protection, real CODEOWNERS handles, repo visibility/licence —

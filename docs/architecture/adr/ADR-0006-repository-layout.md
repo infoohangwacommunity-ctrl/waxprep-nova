@@ -1,4 +1,4 @@
-> Status: proposed · Owner: developer · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: developer · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0006 — Repository layout approach
 
@@ -26,4 +26,7 @@ pp. 15–16).
 - Cost: the first code stage creates its folders and updates the repository map.
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

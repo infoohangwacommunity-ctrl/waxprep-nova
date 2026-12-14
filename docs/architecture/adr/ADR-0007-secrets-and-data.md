@@ -1,4 +1,4 @@
-> Status: proposed · Owner: project owner · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: project owner · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0007 — Secrets and student-data handling baseline
 
@@ -28,4 +28,7 @@ differ by country (PDF p. 3). Stage 00 sets policy, not security design.
 - Unknown: jurisdiction/minors decision is open (risk R-07).
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

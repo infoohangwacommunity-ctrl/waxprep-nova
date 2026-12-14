@@ -18,15 +18,22 @@ answer six questions without asking anyone (PDF pp. 1–2, 10–11):
 5. How does a change get approved?
 6. How is a stage accepted?
 
-## Independence rule
+## Independence rule (solo-developer adapted)
 
-The author of a document never runs that document's drill. The other person runs it,
-together with a **fresh agent session**. The author's own agent session does not count as
-independent (PDF p. 7, p. 16).
+The brief's rule was written for a two-person team: "the author of a document never runs that
+document's drill; the other person runs it with a fresh agent session." WaxPrep Nova has **one**
+human (the project owner) and no second developer/maintainer, so this is adapted per owner
+direction **without weakening the check**:
 
-Every drill records: date, runner (human/agent identity), repository commit, raw output or
-transcript reference, and pass/fail. Results go into the Stage 00 acceptance record
-(PDF p. 7). Until those exist, a drill is **not run** and the stage is **not accepted**.
+- The **authoring agent session does not count** as independent for the drills it wrote.
+- An **independent fresh AI session** (no prior context) may run a drill and produce evidence;
+  that evidence is recorded and marked "independent AI session".
+- The **project owner** still holds final authority to accept the stage, and owner-reported runs
+  are recorded as owner-reported, not as independent evidence.
+
+Every drill records: date, runner (owner / independent AI session / authoring session), repository
+commit, raw output or transcript reference, and pass/fail. Until recorded, a drill is **not run**
+and the stage is **not accepted**.
 
 ## Drill catalogue
 
@@ -69,7 +76,7 @@ Give five sample changes; each must be classified correctly as Class A, B or C p
 `docs/engineering/change-control.md`. Source: PDF p. 6, p. 16 (drill 5).
 
 ### D6 — Handover drill
-One agent session stops midway and writes a handover note; a second session resumes from the
+One agent session stops midway and writes a handover note; a separate session (independent fresh AI session, or the owner) resumes from the
 note alone and continues correctly. Source: PDF p. 6, p. 16 (drill 6);
 template at `docs/engineering/templates/handover.md`.
 

@@ -46,11 +46,12 @@ corepack pnpm governance  # Stage 00 structural conformance check
 corepack pnpm check       # all of the above in order
 ```
 
-Runtime: Node LTS, pinned in [`.nvmrc`](.nvmrc). Language: TypeScript strict. See
-[`ADR-0003`](docs/architecture/adr/ADR-0003-technology-baseline.md).
+Runtime: **Node 26 LTS**, exact dev pin `26.15.0` in [`.nvmrc`](.nvmrc) (`engines: >=26`).
+Language: TypeScript strict. See [`ADR-0003`](docs/architecture/adr/ADR-0003-technology-baseline.md).
 
 ## Current status
 
-Stage 00 is **in verification, not accepted**. Blockers: the original roadmap and product
-identity documents were not supplied; independent drills not yet run; owner approval pending.
-See [`docs/engineering/acceptance-record.md`](docs/engineering/acceptance-record.md).
+Stage 00 is **in verification, not accepted**. PR #1 is open with owner authorization; all eight
+ADRs are owner-approved. Still outstanding for **stage acceptance**: the authoritative roadmap (or
+owner approval of a consolidated roadmap), and the acceptance drills run with independent
+evidence. See [`docs/engineering/acceptance-record.md`](docs/engineering/acceptance-record.md).

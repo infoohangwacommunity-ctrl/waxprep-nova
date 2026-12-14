@@ -26,15 +26,18 @@ no student data, no teaching engine. Do not build product features here.
 
 ## Forbidden actions (hard rules)
 
-- **Never invent stages, contracts, decisions, or expansions of acronyms.** Where the roadmap
-  does not say, stop and ask. (ECI expansion and CMT expansion are unresolved — do not fill them.)
+- **Never invent stages, contracts, or decisions.** Where the roadmap does not say, stop and ask.
+  (ECI and CMT are **sourced** from the owner-supplied identity document §5: ECI = *Context
+  Understanding and Investigation*; CMT = *The Central Student–Tutor Experience*. Do not invent
+  other expansions.)
 - **Never weaken a check, delete a test, or bypass a gate** to make something pass.
 - **Never work in more than one stage**, and never touch another stage's owned modules except
   through contracts.
 - **Never create a system without a registry entry + ADR first** (datastore, queue, service,
   integration, new top-level module, or any duplicate existing contract).
 - **Never write secrets or real student data** into any file, fixture, or log.
-- **Never approve or merge your own work.** A human merges; agents have no approval authority.
+- **Never approve or merge your own work.** The project owner approves and merges; agents have
+  no approval authority.
 - **Never push to remote or open PRs** without explicit human instruction for that specific action.
 
 ## Authority

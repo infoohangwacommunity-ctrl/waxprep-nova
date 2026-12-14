@@ -43,4 +43,5 @@ One definition per term, in one place (PDF p. 4, p. 6). Every other document lin
 - **A-03 — RESOLVED (sourced).** The "must never become" list is supplied verbatim in the
   identity document §8; see `docs/product/product-definition.md` Non-goals.
 - **A-04** Student age range and jurisdiction — still open (owner decision).
-- **A-05** Final repository visibility/licence — still open (owner decision).
+- **A-05** Repository visibility is **public** (verified); the **licence** is still an open
+  owner decision.

@@ -1,9 +1,9 @@
-> Status: proposed · Owner: project owner · Version: 0.1 · Date: 2026-12-14
+> Status: accepted · Owner: project owner · Version: 0.1 · Date: 2026-12-14
 
 # ADR-0004 — Architecture style: modular monolith, single deployable
 
 ## Context
-For a two-person team plus agents, many small services multiply integration surface — exactly
+For a solo developer plus agents, many small services multiply integration surface — exactly
 where the old project failed (PDF p. 3, p. 12). It will be tempting to reverse later, so the
 reasoning is recorded.
 
@@ -23,4 +23,7 @@ piece of data; adapters at every external boundary; one composition root.
   partitions; the governance check and (later) import rules carry that weight.
 
 ## Status
-proposed
+
+accepted
+
+Accepted by the project owner on 2026-12-14 (explicit owner decision; solo-developer project).

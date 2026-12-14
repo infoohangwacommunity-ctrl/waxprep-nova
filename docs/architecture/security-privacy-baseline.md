@@ -6,8 +6,8 @@ Not a security design (PDF p. 7). The rules every stage inherits.
 
 1. **No real student data** in the repository, test fixtures, or logs. Test data is synthetic.
 2. **Secrets are never committed.** `.env*` ignored; `.env.example` names only.
-3. **Repository access is limited and reviewed** (visibility itself is an open owner decision,
-   ADR-0008).
+3. **Repository access is limited and reviewed** (repository visibility is **public**, verified;
+   the licence is still an open owner decision — ADR-0008).
 4. **Least privilege** for anything with tools or data access.
 5. **Student identity is not a phone number.** WhatsApp usernames/BSUIDs mean a student may
    arrive without a phone number, and a changed number can look like a new student (PDF p. 3,
