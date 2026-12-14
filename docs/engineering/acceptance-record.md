@@ -24,10 +24,10 @@
 > replace the owner's authority to accept.
 >
 > **Source update (2026-12-14):** the **product identity** (`docs/product/product-identity.md`) and
-> a **proposed roadmap redesign** (`docs/roadmap/proposed-roadmap-redesign.md`) are supplied
+> a **roadmap redesign** (`docs/roadmap/redesigned-construction-roadmap-source.md`) is supplied and was **adopted as authoritative by the owner (ADR-0009)**
 > verbatim. This unblocks the product-definition / ECI / CMT items. It does **not** unblock stage
-> acceptance: the **authoritative roadmap / owner approval of a roadmap remains outstanding**, and
-> the acceptance drills have not produced independent evidence.
+> acceptance: the roadmap question is **resolved (ADR-0009)**; what remains is the acceptance drills
+> with independent evidence and final owner stage acceptance.
 
 ## Architectural approval vs stage acceptance (important distinction)
 
@@ -42,7 +42,7 @@
   `.env.example` (names only), `.gitignore`.
 - Acceptance drills defined **before** the artifacts (`docs/engineering/acceptance-drills.md`).
 - Product definition (provisional), glossary (with open ambiguities), principle register.
-- Roadmap status: **blocked** (authoritative roadmap not supplied) + charter template + S00 charter.
+- Roadmap: **adopted as authoritative** (ADR-0009) + charter template + S00 charter.
 - ADR system + 8 seed ADRs (**accepted** by owner 2026-12-14).
 - Component ownership registry (11 reserved entries, owners `UNASSIGNED`), empty contract
   registry, dependency registry (real, verified toolchain).
@@ -103,10 +103,9 @@ authority.
 No such independent run has happened. Do not read this record as acceptance.
 
 ## Known limitations
-- **Authoritative roadmap still absent (R-08).** The product identity is now supplied verbatim
-  (so product-definition, non-goals, ECI, CMT are sourced), and a *proposed* redesign is
-  supplied — but a proposal is not the approved roadmap, so the stage ledger and D7 remain
-  blocked and component owners stay `UNASSIGNED`.
+- **Roadmap resolved (R-08).** Owner adopted the redesigned roadmap (ADR-0009); the stage ledger is
+  authoritative. Remaining gaps are educational, not roadmap: component→stage owners stay
+  `UNASSIGNED` by design until each stage begins, and the drills still need independent evidence.
 - Component owners marked `UNASSIGNED` because assigning stages would adopt an unapproved
   roadmap.
 - Biome is not type-aware; no type-aware lint until a TS-7-compatible ESLint exists (R-09).
@@ -116,7 +115,7 @@ No such independent run has happened. Do not read this record as acceptance.
 - No CI pipeline (intentionally out of scope; the assurance stage owns it).
 
 ## Dependencies the next stage inherits
-- A real roadmap + identity document implementation.
+- Per-stage charters written at each stage's start (roadmap adopted; nothing implemented yet).
 - Reserved component/contract registries ready for entries.
 - Proven toolchain and an in-force agent handbook.
 

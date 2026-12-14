@@ -10,7 +10,8 @@ registry — this file must never introduce an edge the registry does not have.
 Every edge means: the consumer depends on the contract, which the producer provides.
 
 > Dependency map, not a build order. Stage ownership is **UNASSIGNED** because the authoritative
-> roadmap was not supplied (see `docs/roadmap/ROADMAP-STATUS.md`). Do not read this as a stage order.
+> roadmap assigns no stage to these systems yet (owners `UNASSIGNED` until each stage begins; see
+> `docs/roadmap/ROADMAP-STATUS.md`). This is a dependency map, not a stage order.
 
 ## System dependency graph
 
@@ -41,7 +42,7 @@ and `C-relationship-discovery` provide contracts that currently have no consumer
 | `C-teacher`, `C-student-notebook`, `C-knowledge-relationships` | `CT-context` | **open** (reserved, undefined) |
 | `C-quality-judge` | `CT-teaching` | **open** (reserved, undefined) |
 | `C-relationship-discovery` | `CT-knowledge` | **open** (reserved, undefined) |
-| every system | A stage assignment from the authoritative roadmap | **blocked** (roadmap absent) |
+| every system | A stage assignment from the authoritative roadmap | **open** (roadmap authoritative via ADR-0009; owners `UNASSIGNED` until each stage begins) |
 | assurance | The Stage 00 governance check to hand over | **open** (by design) |
 
 ## Text fallback (if the diagram renderer is unavailable)

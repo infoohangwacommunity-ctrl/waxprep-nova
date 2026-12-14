@@ -24,3 +24,4 @@ later change creates a superseding ADR that links back.
 | [ADR-0006](ADR-0006-repository-layout.md) | Repository layout approach | accepted | — |
 | [ADR-0007](ADR-0007-secrets-and-data.md) | Secrets and student-data handling baseline | accepted | — |
 | [ADR-0008](ADR-0008-channels-and-licence.md) | Channel scope (WhatsApp + Telegram) and repo visibility/licence | accepted | — |
+| [ADR-0009](ADR-0009-adopt-redesigned-roadmap.md) | Adopt the redesigned construction roadmap as authoritative | accepted | retires the 71-component roadmap as a prerequisite |

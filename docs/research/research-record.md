@@ -34,6 +34,6 @@ Biome flags `any` ✓, Vitest 5 runs on Node 24 and 26 ✓, Zod boundary validat
 `typescript-eslint@8.75` **incompatible** with TS 7 (ERESOLVE) ✗.
 
 ## Sources not available
-- Original roadmap document (authoritative stage list) — **not supplied**.
+- ~~Original roadmap document~~ — the **redesigned** roadmap was supplied and adopted as authoritative (ADR-0009); the original 71-component roadmap is retired as a prerequisite.
 - Original product identity document — **not supplied**.
 - Meta/Telegram/OWASP primary pages — not fetched this session; claims kept flagged.

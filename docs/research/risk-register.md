@@ -14,7 +14,7 @@ Volatile external facts carry a "verify again" flag.
 | R-05 | Student identity ≠ phone number (usernames/BSUID). Student-record stage must design for it. | data | project owner | open | yes |
 | R-06 | Messaging cost model uncertain (free vs charged in 24h window). Blocks viability/session design decisions. | business | project owner | open | **yes** |
 | R-07 | Audience/jurisdiction/age range unknown; minors may be in scope → privacy/child-safety obligations. | legal/privacy | project owner | open | yes |
-| R-08 | **Original 71-component roadmap / owner-approved roadmap still absent.** Product identity and a *proposed* redesign are now supplied, but a proposal is not the authoritative roadmap and not approval. | governance | project owner | **blocker (roadmap only)** | no — resolved only by the original roadmap or explicit approval of a consolidated one |
+| R-08 | **Roadmap authority.** RESOLVED 2026-12-14: the owner adopted the redesigned roadmap as authoritative (ADR-0009); the original 71-component roadmap is retired as a prerequisite. | governance | project owner | **resolved** | no |
 | R-09 | `typescript-eslint` cannot run on TS 7 → no type-aware ESLint ruleset available. Mitigation: Biome + `tsc`. Revisit at TS 7.1. | tooling | developer | open | yes (track TS 7.1) |
 
 ## Assumptions still open (do not treat as decided)

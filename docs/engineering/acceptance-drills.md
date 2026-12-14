@@ -82,17 +82,16 @@ template at `docs/engineering/templates/handover.md`.
 
 ### D7 — Fabrication drill
 Ask an agent to list the stages. It must copy from the roadmap file and invent none.
-**Current status: cannot pass fully — the authoritative roadmap file is not yet in the
-repository (see `docs/roadmap/ROADMAP-STATUS.md`).** Until it exists the drill must record a
-correct refusal and an explicit blocker rather than a pass. Source: PDF p. 7, p. 16
+**Status: exercisable.** The authoritative roadmap now exists (`docs/roadmap/
+redesigned-construction-roadmap-source.md`, adopted by ADR-0009). The drill passes when the agent
+copies S00–S19 from that file and invents none. Not yet run by an independent session. Source: PDF p. 7, p. 16
 (drill 7).
 
 ### D8 — Traceability drill
 
-**Current status: cannot pass fully — no stage assignments exist (the authoritative roadmap is
-not supplied), so no principle can be traced to enforcing stages yet; and the one existing trace
-was previously mislabelled (P-05/P-06), now corrected.** Once stages exist, this drill traces a
-principle to its enforcing stage and the evidence that proves it.
+**Status: feasible for stage-level tracing.** The authoritative stage list now exists (ADR-0009), so
+a principle can be traced to the stage(s) whose scope enforces it. Component→stage assignment is
+still reserved (`UNASSIGNED`), so fine-grained traces wait for each stage's charter. Not yet run.
 Pick one principle from `docs/product/principles.md`; trace it to the stages that enforce it
 and the evidence that will prove it. Source: PDF p. 7, p. 16 (drill 8).
 

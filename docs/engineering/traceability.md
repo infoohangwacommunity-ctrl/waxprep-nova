@@ -22,7 +22,7 @@ with reason). Nothing here is marked "done" without a real artifact.
 | R6 | Product definition from identity document (verbatim) + non-goals | p.4,12 | `docs/product/product-identity.md` (verbatim), `docs/product/product-definition.md` | **done** | Identity document now supplied verbatim; non-goals sourced from its §8. (Was blocked; unblocked by owner-supplied Document 1.) |
 | R7 | Principle register with stable IDs | p.4,12 | `docs/product/principles.md` | **done** | P-01…P-08 sourced from identity document §7. |
 | R8 | Glossary; reconcile ECI; record CMT | p.4,12 | `docs/product/glossary.md` | **done** | ECI = *Context Understanding and Investigation*; CMT = *The Central Student–Tutor Experience* (identity doc §5). No invention. |
-| R9 | Roadmap verbatim + charter template + Stage 00 charter filled first | p.4,13 | `docs/roadmap/ROADMAP-STATUS.md`, `docs/roadmap/proposed-roadmap-redesign.md`, charters | **blocked** (authoritative roadmap) / **partial** (proposal supplied) | Product identity supplied; **proposed** redesign supplied verbatim; **original approved roadmap still absent**, owner approval outstanding. S01–S19 in ROADMAP-STATUS is marked "proposal only". |
+| R9 | Roadmap verbatim + charter template + Stage 00 charter filled first | p.4,13 | `docs/roadmap/ROADMAP-STATUS.md`, `redesigned-construction-roadmap-source.md`, charters | **done** | Roadmap **adopted as authoritative** (ADR-0009); stage ledger S00–S19 in ROADMAP-STATUS; charter template + S00 charter present. |
 | R10 | ADR system + seed ADRs (use ADRs, one-stage/one-system, no-dup-ownership, authority, tech, style, layout) | p.5,14 | `docs/architecture/adr/README.md` + ADR-0001…0008 | **done** | Index + 8 ADRs (owner-approved 2026-12-14). |
 | R11 | Architecture principles document | p.5,14 | `docs/architecture/principles.md` | **done** | 9 rules incl. contracts-only, one-writer, adapters, boundary validation, no-prompt-only logic. |
 | R12 | Component ownership registry (reserved, not-started) | p.5,14 | `docs/registries/components.json` | **done** | 11 reserved entries; owners `UNASSIGNED` (not invented). |
@@ -51,14 +51,14 @@ with reason). Nothing here is marked "done" without a real artifact.
 | Do not design product contracts | **yes** | contracts.json has only *reserved* placeholders, no schemas (`schemaLocation: null`). |
 | Do not build the assurance system / CI | **yes** | only the governance conformance check exists; S00 charter says assurance stage takes it over. No CI pipeline. |
 | Do not pre-create the source tree | **yes** | only `src/toolchain-fixture/` + `scripts/`; registry reserves ownership, not folders (ADR-0006). |
-| Do not write charters for S01–S19 | **yes** | ROADMAP-STATUS lists them as "proposal only"; none written as charters. |
+| Do not write charters for S01–S19 | **yes** | Roadmap adopted (identities fixed) but no S01–S19 charter written; each is written at its stage start. |
 
 ## Acceptance drills (PDF p. 16) — see `docs/engineering/acceptance-drills.md`
 
 | Drill | Possible locally? | Status |
 |-------|-------------------|--------|
 | D1 cold-start, D2 duplicate-trap, D3 messaging, D4 authority-conflict, D5 change-class, D6 handover, D8 traceability | Via an **independent fresh AI session** (authoring session does not count); owner may also run | **not yet run** (cannot self-certify as independent) |
-| D7 fabrication | Needs the **authoritative** (approved) roadmap; a proposal is not sufficient | **blocked** (proposal supplied ≠ authoritative roadmap) |
+| D7 fabrication | Authoritative roadmap now exists (ADR-0009) | **exercisable**, not yet run |
 | D9 structural conformance | Yes (automated) | **author-run pass**; real-tree discrimination proven; independent run pending |
 | D10 toolchain reproducibility | Yes (automated part) | **author-run pass** on Node 24 & 26; independent clean-machine pending |
 
@@ -66,5 +66,5 @@ with reason). Nothing here is marked "done" without a real artifact.
 - Channels: **WhatsApp + Telegram** (ADR-0008), overriding the brief's and identity document's WhatsApp-only framing.
 - Name: **Context Intelligence** (founder); identity document's own name is **WAXPREP**.
 - ECI/CMT: **now sourced** from identity document §5 (ECI = Context Understanding and Investigation; CMT = The Central Student–Tutor Experience) — no invention.
-- Roadmap: **authoritative roadmap still absent**; the supplied redesign is a **proposal**, not approval.
+- Roadmap: **adopted as authoritative** by the owner (ADR-0009); the 71-component roadmap is retired as a prerequisite.
 - Language: TypeScript strict + Node LTS **verified**; `typescript-eslint`+TS7 **incompatible** → Biome (ADR-0003).

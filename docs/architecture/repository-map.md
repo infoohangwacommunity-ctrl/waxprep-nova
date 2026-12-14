@@ -14,7 +14,7 @@ where to look.
 | `.gitignore`, `.env.example`, `.nvmrc` | Secrets rule, env names, pinned runtime. | developer |
 | `package.json`, `pnpm-lock.yaml`, `tsconfig.json`, `biome.json`, `vitest.config.ts` | Toolchain baseline (ADR-0003). | developer |
 | `docs/product/` | Product definition, glossary, principles. | project owner |
-| `docs/roadmap/` | Roadmap **status** (`ROADMAP-STATUS.md`), raw upload + annotated proposal (both **not approved**; see `SOURCES.md`). Authoritative roadmap still blocked. | project owner |
+| `docs/roadmap/` | Roadmap **status + authoritative stage ledger** (`ROADMAP-STATUS.md`) and the byte-exact adopted roadmap (`redesigned-construction-roadmap-source.md`, ADR-0009). See `SOURCES.md`. | project owner |
 | `docs/architecture/` | Principles, repository map, ADRs, charters. | project owner |
 | `docs/registries/` | Component, contract, dependency registries. | developer |
 | `docs/engineering/` | Workflow, change control, handbook, templates, status, drills, record. | developer |

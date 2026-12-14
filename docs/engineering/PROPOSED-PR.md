@@ -22,7 +22,7 @@ The old failure was independently-built systems, parallel systems, and docs/code
 makes ownership and rules explicit and checkable before any product code exists.
 
 ## Scope guardrails (respected)
-- Stage 00 only; Stages 01–19 are **not** defined here (roadmap not supplied).
+- Stage 00 only; Stages 01–19 are **not implemented** here (roadmap is authoritative via ADR-0009, but no stage is built).
 - No later-stage responsibilities invented.
 - No assurance/CI system built (only the minimal governance conformance check; the assurance
   stage takes the pipeline over later).
@@ -42,7 +42,7 @@ makes ownership and rules explicit and checkable before any product code exists.
 - **Toolchain (proven):** `package.json`, `pnpm-lock.yaml`, `tsconfig.json` (strict, no `any`),
   `biome.json`, `vitest.config.ts`, `src/toolchain-fixture/`.
 - **Product:** definition (provisional/blocked), glossary, principle register.
-- **Roadmap:** blocked status doc + charter template + filled S00 charter.
+- **Roadmap:** status doc + authoritative stage ledger (adopted via ADR-0009) + charter template + filled S00 charter.
 - **Architecture:** principles, repository map, security/privacy baseline, ADRs 0001–0008.
 - **Registries:** components (11 reserved, owners `UNASSIGNED`), contracts (9 **reserved**,
   undefined), dependencies (real), integration map.
@@ -67,9 +67,8 @@ Also verified: Node **24.22.3** and **26.15.0** (the `.nvmrc` pin); clean
 fail, restores).
 
 ## What is NOT done / blocked (accurate status)
-1. **Authoritative roadmap + product identity documents not supplied** → product definition and
-   non-goals are provisional; stage ledger S01–S19 is empty; the fabrication drill cannot truly
-   pass. **Blocker needing the owner.**
+1. **Roadmap + identity:** both supplied since drafting; roadmap adopted as authoritative (ADR-0009).
+   Remaining: per-stage charters, not roadmap text.
 2. **Acceptance drills D1–D8 not independently run yet** (an independent fresh AI session may run them; the authoring session does not count).
    D9/D10 are author-run only. **Stage 00 is not accepted.**
 3. **Stage acceptance** — all eight ADRs are owner-**accepted**; stage acceptance (drills + roadmap) is still outstanding.

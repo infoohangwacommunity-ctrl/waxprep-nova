@@ -17,7 +17,7 @@ a general-purpose assistant. See [`docs/product/product-definition.md`](docs/pro
 
 1. [`docs/product/product-definition.md`](docs/product/product-definition.md) — what it is, non-goals
 2. [`docs/product/glossary.md`](docs/product/glossary.md) — shared vocabulary
-3. [`docs/roadmap/ROADMAP-STATUS.md`](docs/roadmap/ROADMAP-STATUS.md) — which stage we are in (**currently blocked**)
+3. [`docs/roadmap/ROADMAP-STATUS.md`](docs/roadmap/ROADMAP-STATUS.md) — the authoritative roadmap + stage ledger
 4. [`docs/registries/components.json`](docs/registries/components.json) — who owns what
 5. [`docs/engineering/change-control.md`](docs/engineering/change-control.md) — how change is approved
 6. [`docs/engineering/acceptance-drills.md`](docs/engineering/acceptance-drills.md) — how a stage is accepted
@@ -52,6 +52,6 @@ Language: TypeScript strict. See [`ADR-0003`](docs/architecture/adr/ADR-0003-tec
 ## Current status
 
 Stage 00 is **in verification, not accepted**. PR #1 is open with owner authorization; all eight
-ADRs are owner-approved. Still outstanding for **stage acceptance**: the authoritative roadmap (or
-owner approval of a consolidated roadmap), and the acceptance drills run with independent
-evidence. See [`docs/engineering/acceptance-record.md`](docs/engineering/acceptance-record.md).
+ADRs and the roadmap are owner-approved (roadmap adopted by ADR-0009). Still outstanding for **stage
+acceptance**: the acceptance drills run with independent evidence, and final owner stage acceptance.
+See [`docs/engineering/acceptance-record.md`](docs/engineering/acceptance-record.md).
