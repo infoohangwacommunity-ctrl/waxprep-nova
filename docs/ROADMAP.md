@@ -18,7 +18,7 @@ Create the six-file project guide, confirm protection for the main branch, and r
 
 ### Stage 01 — Core Engineering Foundation
 
-Consolidates original components 1–4: choose the language and version, runtime, package management, project and module structure, component boundaries, coding and naming conventions, error handling, type-safety, development environment and rules for introducing components. Choose through research and record the decision. TypeScript is excluded by the owner.
+Consolidates original components 1–4: choose the language and version, runtime, package management, project and module structure, component boundaries, coding and naming conventions, error handling, type-safety, development environment and rules for introducing components. Choose through research and record the decision. The language is decided as Go, with Python and TypeScript excluded; the details are in `docs/ENGINEERING.md`.
 
 ### Stage 02 — Universal Engineering Assurance
 

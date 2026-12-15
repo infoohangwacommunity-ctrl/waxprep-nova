@@ -52,3 +52,10 @@ Each decision is one dated line. Add a line only after the owner approves the de
 - 2026-12-15 — Original evaluation components 67 and 68 belong to Stage 12.
 - 2026-12-15 — Relationship discovery, original component 33B, requires the owner's explicit approval before implementation.
 - 2026-12-15 — Student Notebook ownership remains open until Stage 10 research.
+- 2026-12-16 — Go is the only application language, chosen for simple self-contained binaries, built-in concurrency, compiler-enforced package privacy, official Anthropic and OpenAI SDKs, and strong standard-library tooling for Stage 02.
+- 2026-12-16 — Python and TypeScript are excluded everywhere, including scripts and tools.
+- 2026-12-16 — Go 1.27 is pinned with the newest patch and reviewed twice a year, around February and August.
+- 2026-12-16 — Cgo is off for production builds; using it needs the owner's approval.
+- 2026-12-16 — Stage 01 adds zero third-party dependencies; each later one needs the owner's approval and an entry in `docs/ENGINEERING.md`.
+- 2026-12-16 — Component package names in `docs/ENGINEERING.md` are provisional until the stage that builds each one.
+- 2026-12-16 — The project guide grows from six to seven files by adding `docs/ENGINEERING.md`.

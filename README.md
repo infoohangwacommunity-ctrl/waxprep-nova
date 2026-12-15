@@ -4,6 +4,6 @@ WaxPrep is an AI-powered tutoring platform that helps students learn, understand
 
 WaxPrep is built in twenty stages, numbered 00–19. Only one stage is active at a time. See [docs/STATUS.md](docs/STATUS.md) for the current stage.
 
-People new to the project should read [PRODUCT.md](docs/PRODUCT.md), [ROADMAP.md](docs/ROADMAP.md), and [STATUS.md](docs/STATUS.md). Coding agents must read [AGENTS.md](AGENTS.md) before acting.
+People new to the project should read [PRODUCT.md](docs/PRODUCT.md), [ROADMAP.md](docs/ROADMAP.md), and [STATUS.md](docs/STATUS.md). Engineers should also read [ENGINEERING.md](docs/ENGINEERING.md). Coding agents must read [AGENTS.md](AGENTS.md) before acting.
 
-The written project guide is deliberately limited to six files. Do not add another project document without the owner's approval.
+The written project guide is deliberately limited to seven files. Do not add another project document without the owner's approval.
