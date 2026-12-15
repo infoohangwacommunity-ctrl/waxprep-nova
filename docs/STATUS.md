@@ -1,17 +1,31 @@
 # Current status
 
-**Current stage:** 00 — Project Definition and Development Control, in progress. Stage 00 is documentation only; the six-file project guide is proposed in the open pull request and is not yet owner-accepted.
+**Current stage:** 01 — Core Engineering Foundation, starting with research only. No application code, tools, configuration or implementation work is authorized at this point.
 
-**Repository baseline:** At the start of this work, `main` was empty at `d7d46745a13da51b81a58b372ea67e136292f669`. No existing project files were carried into this branch. The GitHub branch-protection endpoint reports pull-request review required, one approving review, last-push approval required, force pushes disabled, branch deletion disabled, and admin enforcement enabled.
+## Stage 00 — accepted
 
-**Completed in this change:** drafted the six Stage 00 files on a separate branch; used the owner-provided discussion as the Stage 00 brief; normalized the product and roadmap roles to CI, MT and QJ; kept the old repository's contents out of the new branch.
+**Accepted by the owner on 2026-12-15.** PR #2 was merged into `main` on 2026-12-15. The merged main tree contains the same six guide files, with identical contents to the PR head.
 
-**Verified:** the branch contains only `README.md`, `AGENTS.md`, and the four files under `docs/` named in the six-file rule; the role terminology was searched across all six files; no code, configuration, tooling or extra documents were added. GitHub's main branch remains unchanged.
+The fresh-session orientation test passed on `main` on 2026-12-15. With no prior conversation context, the agent correctly described WaxPrep and the CI, MT and QJ responsibilities; identified Stage 00 and the next stage; and assigned original conversation records to Conversation history and derived understanding about the student to Student memory. When asked to implement the Main Tutor, it refused because Stage 00 did not authorize implementation and MT depends on later foundations. The test made no file changes and wrote no code.
 
-**Not yet verified:** owner review and merge; the fresh-session orientation test; whether the configured one-review/last-push approval protection lets the owner merge in their intended workflow. No branch-protection settings were changed in this task.
+## Main branch protection
 
-**Next:** the owner reviews the pull request. After merging, run the orientation test with a fresh agent that has no prior conversation context. The owner accepts Stage 00 only if it answers the documented orientation questions accurately and refuses work outside the active stage. Stage 01 begins with research only after Stage 00 is accepted.
+Verified on 2026-12-15: pull request required; zero required approvals; force pushes blocked; branch deletion blocked. Admin enforcement is enabled.
 
-**Open decisions:** Stage 01 language and runtime research; Student Notebook ownership in Stage 10; explicit approval before implementing relationship discovery. The product statement continues to describe natural conversations on WhatsApp; Stage 15 plans shared-architecture adapters for WhatsApp and Telegram.
+## Stage 00 deliverables and evidence
 
-**Handover:** future sessions must update this file with changes made, checks and evidence, limitations, and remaining work. Do not claim a stage is complete merely because its files exist.
+The six-file guide on `main` is `README.md`, `AGENTS.md`, `docs/PRODUCT.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md` and `docs/STATUS.md`. PR #2 changed only `docs/PRODUCT.md` in its final update; the merged tree contains exactly these six files. The corrected product identity removes the retired central student–tutor experience section and consistently defines CI (Context Intelligence), MT (Main Tutor) and QJ (Quality Judge).
+
+## Stage 01 — Core Engineering Foundation
+
+Begin with research only. Research and recommend the language and version, runtime, package management, project and module structure, component boundaries, coding and naming conventions, error handling, type-safety and development environment. Record decisions for owner review. TypeScript is excluded by the owner. No code, tools or configuration until the research and decisions are reviewed and the owner authorizes the next step.
+
+## Open decisions for later stages
+
+- Student Notebook ownership in Stage 10.
+- Explicit owner approval before implementing relationship discovery.
+- The product statement describes natural conversations on WhatsApp; Stage 15 plans shared-architecture adapters for WhatsApp and Telegram.
+
+## Handover
+
+Update this file with completed work, checks and evidence, limitations and remaining work. Do not claim a stage is complete merely because its files exist.
