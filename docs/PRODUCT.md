@@ -1,46 +1,45 @@
 > This is the authoritative statement of WaxPrep's product identity. Changes require the owner's approval.
 
 # WAXPREP
-
 ## Product Identity, Mission, Vision & Philosophy
 
 **Motto: The Tutor That Actually Knows You (TTKY).**
 
-## 1. What is WaxPrep?
+### 1. What is WaxPrep?
 
 WaxPrep is an AI-powered personal tutoring platform designed to help students learn, understand and grow academically through natural conversations on WhatsApp.
 
-It is not simply an AI chatbot that answers academic questions. It is intended to be a tutor that understands the individual student behind those questions.
+WaxPrep is not simply an AI chatbot that answers academic questions. It is being built to provide students with a tutor that genuinely understands them as individuals.
 
-WaxPrep recognises that every student is different. Students have different educational backgrounds, levels of understanding, strengths, weaknesses, learning preferences, goals and experiences.
+Every student is different. Students have different educational backgrounds, levels of understanding, strengths, weaknesses, learning preferences, experiences and academic ambitions.
 
-Two students can ask the same question but require completely different explanations. Even the same student may need a different approach depending on the topic, their current understanding and the situation.
+Two students can ask the same question but require completely different explanations. Even the same student may need a different teaching approach depending on their current understanding and learning situation.
 
 WaxPrep exists to understand these differences and provide meaningful, personalised educational assistance.
 
 Its purpose is to make quality tutoring more accessible, approachable, interactive and genuinely useful to students.
 
-## 2. The Mission
+### 2. Mission
 
 To make personalised, intelligent and effective education accessible to students through a tutor that understands each student's individual learning journey.
 
-WaxPrep should help students move beyond memorising answers towards actually understanding what they study.
+WaxPrep aims to help students move beyond memorising answers towards genuinely understanding what they study.
 
-## 3. The Vision
+### 3. Vision
 
-To build a dependable AI tutoring experience that understands students beyond individual questions, develops a meaningful understanding of their learning journeys and continuously adapts to their educational needs.
+To build a dependable AI tutoring experience that understands students beyond individual questions, develops meaningful knowledge of their learning journeys and continuously adapts to their educational needs.
 
-The long-term vision is a tutor that students can grow with: one that understands their background, remembers what matters, recognises their progress and helps them become better learners over time.
+The long-term vision is a tutor that students can grow with: one that understands their backgrounds, remembers what matters, recognises their progress and helps them become better learners over time.
 
-## 4. The Central Philosophy: TTKY
+### 4. The Central Philosophy — TTKY
 
 **The Tutor That Actually Knows You.**
 
 This is the identity of WaxPrep.
 
-Knowing a student means more than remembering their name, school or previous messages.
+Knowing a student means much more than remembering their name, school or previous messages.
 
-It means developing a useful understanding of:
+It means developing a meaningful understanding of:
 
 - Their educational background.
 - Their academic level and current knowledge.
@@ -56,99 +55,109 @@ WaxPrep should not give every student the same generic explanation simply becaus
 
 It should understand the person, understand the learning need and respond accordingly.
 
-Importantly, WaxPrep must never pretend to know something about a student that it has not established. Genuine understanding must come from relevant information, experience and appropriate context.
+Genuine understanding must be based on relevant information and experience. WaxPrep must never pretend to know something about a student that it has not established.
 
-## 5. The Core Concepts
+### 5. The Three Core Intelligence Components
 
-### CI — Context Intelligence
+WaxPrep has three important intelligence responsibilities: Context Intelligence, Main Tutor and Quality Judge.
 
-CI represents the intelligence responsible for understanding what WaxPrep needs to know about a student and their current request.
+They have different responsibilities but contribute to one coherent educational experience.
 
-Its purpose is to investigate relevant information, identify useful context and make that information available to the tutoring experience.
+**CI — Context Intelligence**
 
-It should be capable of considering relevant student information, learning history, previous interactions and other appropriate sources.
+Context Intelligence is responsible for understanding and providing the relevant context needed by the tutoring experience.
 
-CI is not the Main Tutor. Its responsibility is understanding and investigation; teaching belongs to MT.
+Its purpose is to help WaxPrep understand what information matters about the student, their learning history, their current situation and their request.
 
-### The central student–tutor experience
+It considers relevant information from appropriate sources and makes useful context available to the Main Tutor.
 
-This is the ongoing interaction between a student and their tutor. It is the main story of WaxPrep.
+CI is not the Main Tutor. Its responsibility is context intelligence, not taking over the actual teaching experience.
 
-A student should be able to arrive with a question, express confusion, ask follow-up questions, explore a topic, make mistakes and continue learning without feeling that every message starts a completely new relationship.
+**MT — Main Tutor**
 
-The experience should maintain continuity.
+The Main Tutor is the central educational intelligence responsible for teaching the student.
 
-A student's previous interactions should be meaningful when relevant to the present interaction.
+It takes the student's questions, relevant context and educational needs and turns them into meaningful explanations, guidance, examples and learning interactions.
 
-The central objective is one coherent, evolving tutoring experience rather than a collection of disconnected conversations and features.
+It should adapt its explanations to the student's understanding, recognise confusion, respond to follow-up questions and guide the student towards genuine understanding.
 
-### Student Notebook
+Its responsibility is not merely to produce answers. It is to teach.
 
-The Student Notebook represents the student's useful, evolving learning identity and personal educational context.
+**QJ — Quality Judge**
 
-It provides a way for WaxPrep to retain meaningful information about the student and their learning journey.
+The Quality Judge is an independent evaluator responsible for assessing the quality of the work performed by Context Intelligence and the Main Tutor.
 
-It should help the tutor understand the student over time rather than repeatedly treating them as a stranger.
+It considers whether the available context is relevant and reliable, whether the teaching is correct, whether explanations are useful and whether the overall interaction meets the intended quality.
 
-### MT — Main Tutor
+The Judge exists to support quality, accountability and continuous improvement.
 
-MT is the educational intelligence responsible for teaching.
+It is not the Main Tutor and must not take over the responsibility of teaching.
 
-It takes the student's question and relevant context and turns them into useful explanations, guidance, examples and learning interactions.
+**The relationship between the three:**
 
-Its responsibility is not merely to produce answers. It is to help students understand.
+- CI understands and supplies relevant context.
+- MT uses that context to teach.
+- QJ evaluates the quality of both.
 
-### QJ — Quality Judge
+Together, they contribute to the experience of a tutor that actually knows its students.
 
-QJ independently evaluates the investigation and teaching work, including whether the evidence and explanations are relevant, supported and accurate. It helps identify uncertainty and weaknesses; it does not replace the student's tutor.
+### 6. Student Notebook
 
-## 6. The SCI Philosophy
+The Student Notebook represents the student's evolving educational identity and useful personal learning context.
+
+It helps WaxPrep retain meaningful information about the student, their background, learning experiences and progress.
+
+The objective is to avoid repeatedly treating returning students as strangers.
+
+The Notebook should contribute to a deeper and more continuous understanding of the student over time.
+
+### 7. The SCI Philosophy
 
 WaxPrep should create an experience that is:
 
-**Secure:** Students should feel that they can trust the tutor and comfortably share their educational difficulties without fear of humiliation or judgement.
+**Secure:** Students should feel that they can trust their tutor and comfortably discuss their educational difficulties without fear of humiliation or judgement.
 
 **Comfortable:** Students should feel welcome regardless of their academic background, current knowledge or ability to express themselves.
 
-**Interactive:** Learning should be a conversation. Students should be able to ask, respond, disagree, make mistakes, request clarification and participate actively.
+**Interactive:** Learning should be a conversation. Students should be able to ask questions, respond, disagree, make mistakes, request clarification and participate actively.
 
-These are not merely interface qualities. They describe the kind of relationship WaxPrep should create between a student and their tutor.
+These are not merely interface qualities. They describe the kind of relationship WaxPrep should create between students and their tutor.
 
-## 7. Fundamental Product Principles
+### 8. Fundamental Product Principles
 
-### Understand before assuming.
+**Understand before assuming.**
 
 WaxPrep must not assume that it knows a student's background, knowledge or intentions. It should establish an appropriate understanding before making important educational assumptions.
 
-### Personalisation must be meaningful.
+**Personalisation must be meaningful.**
 
 Personalisation must influence the actual educational experience, not simply insert a student's name into otherwise generic responses.
 
-### Learning comes before answer production.
+**Learning comes before answer production.**
 
 The objective is not just to answer questions. It is to improve the student's understanding and ability to learn independently.
 
-### Continuity matters.
+**Continuity matters.**
 
-Relevant knowledge from previous interactions should help make future interactions more meaningful.
+Relevant knowledge from previous interactions should make future interactions more meaningful.
 
-### Students are individuals, not predefined categories.
+**Students are individuals, not predefined categories.**
 
 WaxPrep must remain capable of understanding different students, subjects, backgrounds, communication styles and learning needs without restricting them to anticipated categories.
 
-### Accuracy and honesty matter.
+**Accuracy and honesty matter.**
 
 The tutor should not invent explanations, student information or certainty. When it does not know something, it should handle that honestly.
 
-### Natural communication matters.
+**Natural communication matters.**
 
 Students should be able to communicate naturally. They should not have to learn a special way of talking before they can use their tutor.
 
-### The experience must remain student-centred.
+**The student always comes first.**
 
 Every capability should ultimately contribute to the student's learning experience, educational progress, understanding or confidence.
 
-## 8. What WaxPrep Must Never Become
+### 9. What WaxPrep Must Never Become
 
 WaxPrep must never become:
 
@@ -160,13 +169,13 @@ WaxPrep must never become:
 - A tutor that pretends to understand students without meaningful information.
 - A platform that prioritises technical sophistication over actual educational value.
 
-WaxPrep should not be built around assumptions that limit what students can ask, learn, communicate or become.
+WaxPrep should never allow implementation convenience or preconceived limitations to define what students can ask, learn, communicate or become.
 
-## 9. The Main Objective
+### 10. The Main Objective
 
 Everything about WaxPrep ultimately serves one objective:
 
-To create a tutor that understands the student, understands what they need to learn and helps them genuinely improve.
+**To create a tutor that understands the student, understands what they need to learn and helps them genuinely improve.**
 
 A student should be able to return to WaxPrep and experience continuity, familiarity, appropriate personalisation and meaningful educational progress.
 
@@ -176,9 +185,11 @@ They are learning with a tutor that understands them.
 
 ---
 
-## The Guiding Statement
+### The Guiding Statement
 
-WaxPrep is not being built merely to make artificial intelligence available to students. It is being built to make students feel understood, supported and better equipped to learn.
+WaxPrep is not being built merely to make artificial intelligence available to students.
+
+It is being built to make students feel understood, supported and better equipped to learn.
 
 The technology is the means. The student is the purpose.
 
