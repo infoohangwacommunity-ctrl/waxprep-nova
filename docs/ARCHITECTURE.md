@@ -59,3 +59,4 @@ Each decision is one dated line. Add a line only after the owner approves the de
 - 2026-12-16 — Stage 01 adds zero third-party dependencies; each later one needs the owner's approval and an entry in `docs/ENGINEERING.md`.
 - 2026-12-16 — Component package names in `docs/ENGINEERING.md` are provisional until the stage that builds each one.
 - 2026-12-16 — The project guide grows from six to seven files by adding `docs/ENGINEERING.md`.
+- 2026-12-16 — Stage 02 research is recorded in `docs/ASSURANCE.md`, which makes the guide eight files. Its proposals are not decisions until the owner approves them, and implementation waits for Stage 01 acceptance.

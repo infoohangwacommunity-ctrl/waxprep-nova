@@ -1,6 +1,6 @@
 # Current status
 
-**Current stage:** 01 — Core Engineering Foundation, in progress. The owner approved Go and asked for implementation on 2026-12-16. The change is proposed in a pull request and is not yet accepted.
+**Current stage:** 01 — Core Engineering Foundation. The Stage 01 change was merged into `main` through PR #4 on 2026-12-16, but the owner has not yet recorded acceptance here. Stage 02 research has been drafted early at the owner's request in `docs/ASSURANCE.md` (see the Stage 02 section below). Do not start Stage 02 implementation until the owner accepts Stage 01 and approves the Stage 02 proposals.
 
 ## Stage 00 — accepted
 
@@ -24,7 +24,17 @@ The six-file guide on `main` is `README.md`, `AGENTS.md`, `docs/PRODUCT.md`, `do
 
 **Not verified:** the same checks with Go 1.27 itself; that go1.27.5 is the newest 1.27 patch and that Go 1.27 is still supported (the version came from the Go release page on 2026-12-15, and the sandbox could not re-check it); the fresh-agent orientation test for Stage 01.
 
-**Next:** the owner or developer runs the five commands in `docs/ENGINEERING.md` on a clean clone with Go installed, confirms the pinned patch version on go.dev, merges, and runs the fresh-agent test. Stage 02 begins with research only after Stage 01 is accepted.
+**Next:** merged on 2026-12-16 (PR #4). Still open before acceptance: run the five commands in `docs/ENGINEERING.md` on a clean clone with Go 1.27 installed, confirm the pinned patch version on go.dev, and run the fresh-agent test. Stage 02 implementation waits for that acceptance.
+
+## Stage 02 — research drafted, not started
+
+**Done:** research and a proposed design are written in `docs/ASSURANCE.md`: honest quality gates, baseline tools, mutation and fuzz testing, supply-chain and workflow safety, gate integrity, and a layered hardcoding detector. No code or tooling has been added.
+
+**Checked:** the tool facts in that document come from the official pages for GitHub status checks, GitHub rulesets, Go fuzzing, the Go analysis framework, Go modules tools, golangci-lint configuration, Claude Code hooks, and the Gremlins and Ooze projects, read on 2026-12-16. Pages are stored copies and may lag.
+
+**Not checked:** current versions of every tool; whether race testing needs cgo in Go 1.27; whether CodeQL is free for this repository; whether golangci-lint works well from a separate tools module; the rapid property-testing library; and the SBOM and licence tools. None of the detector layers has been built or tested.
+
+**Next:** the owner reviews `docs/ASSURANCE.md`, accepts Stage 01 and answers its open decisions. Then Stage 02 implementation starts with the gate skeleton.
 
 ## Open decisions for later stages
 
