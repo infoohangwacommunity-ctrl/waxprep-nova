@@ -1,6 +1,6 @@
 # Instructions for coding agents
 
-Read this file before acting. Read `docs/STATUS.md` first, then the current stage in `docs/ROADMAP.md`, then `docs/ARCHITECTURE.md` and `docs/PRODUCT.md`. Inspect the actual repository before making changes.
+Read this file before acting. Read `docs/STATUS.md` first, then the current stage in `docs/ROADMAP.md`, then `docs/ARCHITECTURE.md`, `docs/ENGINEERING.md` and `docs/PRODUCT.md`. Inspect the actual repository before making changes.
 
 Work only within the active stage named in `docs/STATUS.md`. If a request belongs to a later stage, stop and explain why rather than starting it early.
 
@@ -20,10 +20,10 @@ The intelligence roles are Context Intelligence (CI), Main Tutor (MT) and Qualit
 
 ## Scope and technology
 
-Do not choose a language, framework, database or model provider before the relevant stage records that choice. TypeScript is excluded by the owner. Do not write application code before Stage 01 is accepted. Stage 00 is documentation only: no code, tools, configuration or technology decisions.
+Go is the only application language; the rules are in `docs/ENGINEERING.md`. Python and TypeScript are excluded by the owner everywhere, including scripts. Do not choose a framework, database, model provider or any other technology before the relevant stage records that choice, and do not add a third-party dependency without the owner's approval. Write application code only in the stage that owns it.
 
 ## Documents and handover
 
-The Stage 00 guide consists of exactly six files: `README.md`, this file, and `docs/PRODUCT.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md` and `docs/STATUS.md`. Update those files rather than creating extra plans, reports or registries. Ask the owner before expanding the set.
+The project guide consists of exactly seven files: `README.md`, this file, and `docs/PRODUCT.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/ENGINEERING.md` and `docs/STATUS.md`. Update those files rather than creating extra plans, reports or registries. Ask the owner before expanding the set.
 
 When finishing, update `docs/STATUS.md` with what changed, what was checked and how, what could not be checked, and what remains open. Never claim a check passed without evidence.
