@@ -1,0 +1,44 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - errorlint
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - unparam
+    - copyloopvar
+    - forcetypeassert
+    - nolintlint
+    - gosec
+    - paralleltest
+    - tparallel
+    - thelper
+    - usetesting
+    - noctx
+    - contextcheck
+    - wrapcheck
+    - nilerr
+    - exhaustruct_v5
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+      allow-unused: false
+    paralleltest:
+      ignore-missing: false
+    exhaustruct_v5:
+      allow-empty: true
+    wrapcheck:
+      ignore-sigs:
+        - "(*os.File).Close"
+  exclusions:
+    generated: disable
+    paths:
+      - internal/assurance/testdata

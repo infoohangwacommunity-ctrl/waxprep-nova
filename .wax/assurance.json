@@ -1,0 +1,26 @@
+{
+  "module": "github.com/infoohangwacommunity-ctrl/waxprep-nova",
+  "go_version": "1.27.0",
+  "toolchain": "go1.27.5",
+  "thresholds": {
+    "test_min": 51,
+    "coverage_min": 0,
+    "mutation_min": 0,
+    "exceptions_max": 2
+  },
+  "coverage": {
+    "per_package": {
+      "internal/contracts": 100,
+      "internal/assurance/behavior": 90,
+      "internal/assurance": 75
+    }
+  },
+  "packages": {
+    "cmd/waxprep": "command",
+    "cmd/waxcheck": "tooling",
+    "internal/contracts": "contracts",
+    "internal/assurance": "tooling",
+    "internal/assurance/behavior": "tooling"
+  },
+  "exceptions": []
+}

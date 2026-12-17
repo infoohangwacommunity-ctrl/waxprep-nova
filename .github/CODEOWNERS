@@ -1,0 +1,9 @@
+# Protected paths. Changes here need owner review.
+/.github/ @infoohangwacommunity-ctrl
+/.wax/ @infoohangwacommunity-ctrl
+/internal/assurance/ @infoohangwacommunity-ctrl
+/internal/contracts/ @infoohangwacommunity-ctrl
+/cmd/waxcheck/ @infoohangwacommunity-ctrl
+/go.mod @infoohangwacommunity-ctrl
+/.gitattributes @infoohangwacommunity-ctrl
+/.golangci.yml @infoohangwacommunity-ctrl
