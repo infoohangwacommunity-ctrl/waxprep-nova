@@ -42,7 +42,19 @@ Never ignore an error. Wrap errors with context as they travel up. Do not log an
 
 ## Commands
 
-Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Linters, race testing and continuous integration arrive in Stage 02.
+Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Stage 02 adds `go run ./cmd/waxcheck all --test-report report.json --coverage coverage.out` and the CI workflows in `.github/workflows/`.
+
+## Enforcement
+
+Rules are enforced by `cmd/waxcheck` in CI unless marked review-only.
+
+- Enforced by hygiene gate: seven-file guide, no Python or TypeScript files, retired terms absent, no third-party dependencies, package comments, no empty packages, no `init`, no mutable package vars except error sentinels, no cgo, `context.Context` first, no `testing` in production, every test has a failure path. Code owners review covers protected paths.
+- Enforced by format, test, coverage and workflow gates: gofmt-clean files, test audit (no skips, no silence, no truncation, count ratchet), per-package coverage floors, threshold ratchet, pinned actions, read-only token, timeouts, no swallowed failures, aggregator gate.
+- Enforced by architecture gate: new package fails until classified, capability bans per profile, intelligence components cannot import each other, string matching calls banned in intelligence packages.
+- Enforced by the detector: natural-language lists, word switches, word regexes, word-keyed function maps, hash sets, encoding tricks, embeds, test-literal leaks, always-true comparators, test-mode checks. Opaque content types prevent compile-time access to raw student and model text.
+- Enforced by the behavioral harness: components must not branch on student content and must not send canned replies.
+- Review-only: whether a new exported domain type describes students as categories, prompt wording quality, and the honest limits of the detector. Each needs owner review in the pull request.
+- Not yet gated: mutation score (threshold is 0 until a tool bake-off is measured), full fuzzing in nightly, sealed exam and blind red team.
 
 ## Branches and commits
 
