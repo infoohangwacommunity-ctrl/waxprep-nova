@@ -5,6 +5,7 @@
 *.test
 *.out
 coverage.*
+!internal/assurance/coverage.go
 
 # Editors
 .idea/
