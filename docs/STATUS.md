@@ -1,6 +1,6 @@
 # Current status
 
-**Current stage:** 02 — Universal Engineering Assurance, in progress. Stage 01 is merged on `main`; Stage 02 is proposed in a pull request and is not yet accepted.
+**Current stage:** 02 — Universal Engineering Assurance, in progress by the owner's explicit instruction on 2026-12-19. Stage 01 is merged on `main`; its pinned-toolchain checks were run successfully during Stage 02 preparation, but the prior Stage 01 status text had not been updated to reflect the merge or later owner approval.
 
 ## Stage 00 — accepted
 
@@ -22,25 +22,25 @@ The six-file guide on `main` is `README.md`, `AGENTS.md`, `docs/PRODUCT.md`, `do
 
 **Verified:** `go build ./...`, `go vet ./...`, `go test ./...`, `gofmt -l .` and `go mod tidy` were run with Go 1.24.7 against a temporary copy of `go.mod` that lowered the version lines, because the sandbox could not download Go 1.27. All passed; `gofmt` printed nothing and `go mod tidy` changed nothing. No Python or TypeScript files exist, and the module has no third-party dependencies.
 
-**Not verified:** the same checks with Go 1.27 itself; that go1.27.5 is the newest 1.27 patch and that Go 1.27 is still supported (the version came from the Go release page on 2026-12-15, and the sandbox could not re-check it); the fresh-agent orientation test for Stage 01.
-
-**Next:** the owner or developer runs the five commands in `docs/ENGINEERING.md` on a clean clone with Go installed, confirms the pinned patch version on go.dev, merges, and runs the fresh-agent test. Stage 02 begins with research only after Stage 01 is accepted.
-
-## Stage 02 — Universal Engineering Assurance
-
-**Done in this change:** added `internal/assurance` and `cmd/waxcheck` with gates for format, hygiene, architecture, hardcoding detection, workflow audit, test audit, coverage and threshold ratchet. Added opaque content types in `internal/contracts`. Added `.wax/assurance.json`, `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`, `.github/CODEOWNERS` and `.golangci.yml`. Added negative-control fixtures in `internal/assurance/testdata`, detector and behavioral tests, and compile-fail tests that prove content types cannot be unwrapped. Updated `docs/ENGINEERING.md` (Enforcement), `docs/ARCHITECTURE.md` (responsibility and decisions) and `docs/STATUS.md`.
-
-**Verified locally with Go 1.27.5:** `go build ./...`, `go vet ./...`, `go test -count=1 ./...` and the five `waxcheck` source gates passed. `waxcheck testaudit` accepted 51 tests with no skips. Coverage measured 100% on `internal/contracts`, 93% on `internal/assurance/behavior` and 77% on `internal/assurance`; the config floors are 100, 90 and 75. `go run ./cmd/waxcheck all --test-report ... --coverage ...` passed. Race testing and the compile-fail test ran locally; `cmd/waxprep` is still a placeholder.
-
-**Not verified:** GitHub Actions workflows have not run yet, so `golangci-lint`, `govulncheck`, race mode on Linux and the gate aggregator are unproven. Mutation testing, the sealed exam, long fuzzing and blind red team have not been run. Known limits: the detector is static and heuristic; it cannot prove the absence of all hardcoding; approval on protected paths needs a ruleset set in the repository settings.
-
-**Next:** owner reviews the pull request, sets the branch ruleset with `gate` as the required check from GitHub Actions, enables secret scanning and Dependabot, then accepts Stage 02.
+**Verified during Stage 02 preparation:** the official Go download page lists Go 1.27.5 for Linux amd64. With Go 1.27.5 on a clean copy of `main`, `go build ./...`, `go vet ./...`, `go test ./...`, `gofmt -l .`, and `go mod tidy` all passed, with no module changes. This closes the toolchain verification gap; it does not by itself constitute a separate Stage 01 acceptance.
 
 ## Open decisions for later stages
 
 - Student Notebook ownership in Stage 10.
 - Explicit owner approval before implementing relationship discovery.
 - The product statement describes natural conversations on WhatsApp; Stage 15 plans shared-architecture adapters for WhatsApp and Telegram.
+
+## Stage 02 — Universal Engineering Assurance (in progress)
+
+**Owner direction:** on 2026-12-19, the owner explicitly directed proceeding with Stage 02 despite the stale prior Stage 01 status. The supplied 19-page Stage 02 research brief was read in full. Its key requirement is not to claim a perfect word-list detector: prefer compiler-enforced content boundaries, multiple independent checks, adversarial negative controls, and honest limits.
+
+**Implemented in this proposal:** a Go-standard-library-only `internal/assurance` package and `cmd/waxcheck`; a JSON test-evidence auditor that rejects malformed/truncated, failed, skipped, testless-package, and incomplete test streams; structural Go AST tripwires for string comparisons, string-keyed map literals, value switches, matcher calls and regex compilation; unit/negative-control tests; a thin GitHub Actions workflow with pinned action SHAs, read-only permissions, disabled checkout credential persistence, production cgo-off build, format/vet/module checks, audited tests, source scan, race suite, and an always-running aggregator; a real assertion-based smoke test for the placeholder executable; an enforcement/limitations note in `docs/ENGINEERING.md`; and decisions in `docs/ARCHITECTURE.md`.
+
+**Verified locally with Go 1.27.5:** `CGO_ENABLED=0 go build ./...`, `go vet ./...`, `go test -count=1 ./...`, `go run ./cmd/waxcheck run-tests`, `go run ./cmd/waxcheck source cmd internal`, `gofmt -l .`, `go mod tidy`, `go mod verify`, and a reproducible double build (two `-trimpath` binaries had identical SHA-256) all passed in a disposable working copy. Race testing could not run in this sandbox because it lacks a C compiler; CI's Ubuntu runner will run it with cgo enabled only for the test race runtime. No application/module dependencies were added. Go 1.27.5 was confirmed as the latest stable release listed on the official download page at implementation time.
+
+**Known incomplete Stage 02 work:** the current detector is a deliberately limited structural tripwire, not the brief's universal detector. Opaque student/model content types, capability/import matrix and fail-closed package classification, complete AGENTS/ENGINEERING enforcement mapping, adversarial evasion corpus/legitimate corpus, test-literal leak detection, vocabulary/encoding/indirection/world-knowledge analysis, behavioral non-interference harness, assertion hygiene, coverage ratchets, mutation testing/bake-off, fuzz/integration/contract/E2E harnesses, supply-chain/SBOM/licence/reproducibility/attestation checks, secret scanning/CodeQL/Dependabot, repository protection/ruleset and separate reviewer identity, sealed exam, and blind red-team/acceptance evidence remain open. Several need explicit policy/account setup or additional researched tools. No such properties are claimed as implemented.
+
+**Not yet verified:** hosted GitHub Actions execution and YAML/actionlint validation; race test on a host with a C compiler; repository settings and branch rules; stage-level adversarial acceptance. Stage 02 remains in progress until these are addressed and the owner accepts the whole stage.
 
 ## Handover
 

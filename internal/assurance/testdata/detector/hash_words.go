@@ -1,8 +1,0 @@
-package sample
-
-func hashes() map[string]int {
-	return map[string]int{
-		"5d41402abc4b2a76b9719d911017c592": 1,
-		"7d793037a0760186574b0282f2f435e7": 2,
-	}
-}

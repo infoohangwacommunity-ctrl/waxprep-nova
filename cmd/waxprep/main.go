@@ -1,7 +1,15 @@
 // Command waxprep is the WaxPrep application entry point.
 //
-// This file is a temporary toolchain check that proves the Go toolchain
-// builds the module. Stage 03 replaces it with real startup.
+// This temporary command provides a testable smoke path until Stage 03 adds
+// real startup and operational behavior.
 package main
 
-func main() {}
+import "os"
+
+func main() {
+	os.Exit(run())
+}
+
+func run() int {
+	return 0
+}

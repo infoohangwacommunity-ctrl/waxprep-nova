@@ -18,7 +18,7 @@ This file records ownership and project-wide decisions. It does not prescribe te
 - **Data lifecycle:** owns retention, correction and deletion.
 - **Retrieval:** owns searching across sources.
 - **Database infrastructure:** owns the mechanics of data storage.
-- **Engineering assurance:** owns the quality gates and the hardcoding detector (`cmd/waxcheck`, `internal/assurance`).
+- **Engineering assurance:** owns repository quality gates, evidence auditing, and engineering-policy enforcement; it does not decide student meaning or replace owner review.
 
 If work needs a capability owned by another component, it must use that component's agreed interface. It must not reach into private storage or create a competing implementation.
 
@@ -42,6 +42,11 @@ The Student Notebook appears in Stage 10. It is not yet decided whether it belon
 
 ## Decisions log
 
+- 2026-12-19 — Stage 02 adds Engineering assurance as the owner of repository gates and evidence auditing, implemented in `internal/assurance` and `cmd/waxcheck`; the implementation uses the Go standard library and adds no module dependencies.
+- 2026-12-19 — Stage 02's first implementation uses source-level literal comparison and switch detection as advisory tripwires only; no complete semantic detector or compiler-enforced opaque content types are claimed.
+- 2026-12-19 — Stage 02 CI may use Go's race-enabled test build; production builds remain cgo-disabled.
+- 2026-12-19 — Stage 02 CI workflows and fixtures are engineering infrastructure, not additions to the seven project-guide documents; the guide remains the same seven named files.
+
 Each decision is one dated line. Add a line only after the owner approves the decision.
 
 - 2026-12-15 — Construction uses twenty stages, numbered 00–19, taken one at a time; the owner accepts each before the next starts.
@@ -60,9 +65,3 @@ Each decision is one dated line. Add a line only after the owner approves the de
 - 2026-12-16 — Stage 01 adds zero third-party dependencies; each later one needs the owner's approval and an entry in `docs/ENGINEERING.md`.
 - 2026-12-16 — Component package names in `docs/ENGINEERING.md` are provisional until the stage that builds each one.
 - 2026-12-16 — The project guide grows from six to seven files by adding `docs/ENGINEERING.md`.
-- 2026-12-17 — Stage 02 adds engineering assurance in `cmd/waxcheck` and `internal/assurance`, with thresholds and exceptions in `.wax/assurance.json`.
-- 2026-12-17 — Opaque content types `StudentText`, `ModelText`, `OutboundText` and `Prompt` live in `internal/contracts`; raw content is readable only inside that package.
-- 2026-12-17 — CI tools stay pinned outside `go.mod`; the application keeps zero third-party dependencies.
-- 2026-12-17 — Test builds may use the race runtime's cgo support; production builds stay cgo-off.
-- 2026-12-17 — Test fixtures, gate configuration, `CODEOWNERS` and workflow files are not project documents.
-- 2026-12-17 — Mutation, fuzzing of changed targets and the sealed exam stay manual or nightly until a tool bake-off is measured.

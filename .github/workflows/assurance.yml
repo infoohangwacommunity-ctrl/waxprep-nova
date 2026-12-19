@@ -1,0 +1,72 @@
+name: Assurance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assurance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify pinned toolchain
+        run: test "$(go version)" = "go version go1.27.5 linux/amd64"
+      - name: Production build (cgo disabled)
+        env:
+          CGO_ENABLED: "0"
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Module integrity
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          go mod verify
+      - name: Run and audit tests
+        run: go run ./cmd/waxcheck run-tests > test-events.json
+      - name: Reproducible production build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -o /tmp/waxprep-a ./cmd/waxprep
+          go build -trimpath -o /tmp/waxprep-b ./cmd/waxprep
+          cmp /tmp/waxprep-a /tmp/waxprep-b
+      - name: Structural hardcoding tripwire
+        run: go run ./cmd/waxcheck source cmd internal
+      - name: Test race suite
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -shuffle=on -count=1 ./...
+
+  required:
+    name: Required assurance gate
+    if: ${{ always() }}
+    needs: [quality]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to succeed
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+        run: test "$QUALITY_RESULT" = success

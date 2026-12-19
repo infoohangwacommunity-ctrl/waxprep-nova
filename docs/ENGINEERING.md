@@ -14,7 +14,9 @@ Go has no separate runtime to install. Production builds run on Linux with cgo o
 
 Use Go modules, and commit `go.sum`. Prefer the standard library. Stage 01 has no third-party dependencies. Each later one needs a named stage, a one-line reason and the owner's approval, and is recorded in the approved list below. Do not vendor dependencies. Do not disable the checksum database. `go mod tidy` must leave no changes.
 
-Approved third-party dependencies: none yet.
+Approved third-party dependencies: none.
+
+Stage 02 CI tools are not application/module dependencies; they run only in CI and are pinned by exact version/action commit where possible. Stage 02 initially uses the Go standard library only for repository checks. The official Go vulnerability scanner runs at a pinned version. Third-party mutation, lint, SBOM, licence, workflow-audit and static-analysis tools remain unapproved until individually reviewed.
 
 ## Layout
 
@@ -40,21 +42,15 @@ Package names are short, lowercase and have no underscores. Do not repeat the pa
 
 Never ignore an error. Wrap errors with context as they travel up. Do not log and also return the same error. Panic only for programmer bugs, never for expected failures. Never put student message content into error text. Error classification is designed in Stage 03.
 
+## Stage 02 assurance and enforcement
+
+The assurance command and workflow enforce the following initial, testable checks: Go build with cgo disabled, vet, formatting, module integrity, non-empty test evidence, source-level literal comparison/switch tripwires, reproducible double builds, and the race-enabled test suite. These structural checks are signals, not a complete semantic detector; they may require owner-reviewed exceptions for legitimate technical state comparisons. The initial source scan explicitly excludes the checker implementation itself to avoid trivially flagging its own rule identifiers and technical comparisons; this self-protection gap is temporary and must be replaced by an independently tested scanner/corpus before acceptance. Content semantics, prompt quality, and claims that arbitrary code is free of hardcoding remain review-only.
+
+New Go packages are discovered by the test suite and the source checker scans all Go source files under the supplied roots, without a registration list. A new package is not yet subject to a complete responsibility matrix; that work remains open.
+
 ## Commands
 
-Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Stage 02 adds `go run ./cmd/waxcheck all --test-report report.json --coverage coverage.out` and the CI workflows in `.github/workflows/`.
-
-## Enforcement
-
-Rules are enforced by `cmd/waxcheck` in CI unless marked review-only.
-
-- Enforced by hygiene gate: seven-file guide, no Python or TypeScript files, retired terms absent, no third-party dependencies, package comments, no empty packages, no `init`, no mutable package vars except error sentinels, no cgo, `context.Context` first, no `testing` in production, every test has a failure path. Code owners review covers protected paths.
-- Enforced by format, test, coverage and workflow gates: gofmt-clean files, test audit (no skips, no silence, no truncation, count ratchet), per-package coverage floors, threshold ratchet, pinned actions, read-only token, timeouts, no swallowed failures, aggregator gate.
-- Enforced by architecture gate: new package fails until classified, capability bans per profile, intelligence components cannot import each other, string matching calls banned in intelligence packages.
-- Enforced by the detector: natural-language lists, word switches, word regexes, word-keyed function maps, hash sets, encoding tricks, embeds, test-literal leaks, always-true comparators, test-mode checks. Opaque content types prevent compile-time access to raw student and model text.
-- Enforced by the behavioral harness: components must not branch on student content and must not send canned replies.
-- Review-only: whether a new exported domain type describes students as categories, prompt wording quality, and the honest limits of the detector. Each needs owner review in the pull request.
-- Not yet gated: mutation score (threshold is 0 until a tool bake-off is measured), full fuzzing in nightly, sealed exam and blind red team.
+Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Linters, race testing and continuous integration arrive in Stage 02.
 
 ## Branches and commits
 
