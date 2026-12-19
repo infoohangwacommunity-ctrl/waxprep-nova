@@ -1,0 +1,2725 @@
+Bro. I have taken this as an engineering assignment, not a request to explain what a testing framework is.
+
+I went into the repository, examined its actual `main` branch, read the engineering rules, roadmap, architecture and status documents, investigated the previous Stage 02 proposals, inspected the actual detector implementations in the closed pull requests, and researched the relevant engineering technologies.
+
+And I want to start with something important.
+
+**I don't think the biggest challenge in Stage 02 is building a testing system. I think the biggest challenge is building a system that can continuously detect when the people building WaxPrep are undermining the principles on which WaxPrep is supposed to operate.**
+
+Those are two different problems.
+
+A testing framework can tell you whether a particular expected result occurred.
+
+But how do you detect an implementation that produces technically correct test results while quietly introducing the exact behaviour the product was designed to avoid?
+
+How do you detect a coding agent that understands your instructions today, but tomorrow discovers another way to implement fixed student classifications?
+
+How do you ensure a quality gate cannot be weakened by the same agent whose code it is supposed to inspect?
+
+How do you establish confidence in a detector when you cannot enumerate every possible way someone might evade it?
+
+That's the problem I want to solve.
+
+# **STAGE 02 — UNIVERSAL ENGINEERING ASSURANCE AND QUALITY CONTROL**
+
+
+
+Engineering research completed
+
+Implementation not yet accepted
+
+
+
+**Repository:** [WaxPrep Nova](https://github.com/infoohangwacommunity-ctrl/waxprep-nova?utm_source=chatgpt.com)
+
+**Assignment:** Build the engineering assurance system that protects every subsequent stage of WaxPrep.
+
+**Primary engineering objective:** Make it increasingly difficult for defective, insecure, untested, architecturally inconsistent or prohibited implementations to enter the accepted codebase.
+
+**Most challenging subsystem:** Universal Hardcoding Detection.
+
+**My central engineering decision:** Do not build a collection of independent scripts that happen to run in CI. Build a coordinated assurance architecture with independent verification mechanisms, adversarial testing, protected enforcement and evidence-based acceptance.
+
+# **1. First: What I actually found in WaxPrep Nova**
+
+I want to distinguish three things:
+
+- What is currently on GitHub's `main` branch.
+- What previous development attempts proposed or implemented on separate pull-request branches.
+- What I recommend building now.
+
+I will not present proposed work as completed work.
+
+## **1.1 The current main branch**
+
+I inspected:
+
+- `README.md`
+- `AGENTS.md`
+- `docs/STATUS.md`
+- `docs/ROADMAP.md`
+- `docs/ENGINEERING.md`
+- `docs/ARCHITECTURE.md`
+- `docs/PRODUCT.md`
+- `go.mod`
+- `cmd/waxprep/main.go`
+- `cmd/waxprep/main_test.go`
+
+The repository is currently a small Go project.
+
+The important findings are:
+
+**Go has already been selected.**
+
+The project uses:
+
+- Go 1.27.0 as its minimum language version.
+- Go 1.27.5 as its pinned toolchain.
+- Go modules.
+- No third-party application dependencies on `main`.
+
+The engineering document also establishes important architectural rules:
+
+- Python and TypeScript are prohibited.
+- Student text must be treated as opaque UTF-8.
+- No global mutable state.
+- Every goroutine must have an owner and a termination mechanism.
+- External inputs must be validated.
+- Student meaning must not be determined through fixed word, phrase or pattern lists.
+- New components must have an approved responsibility.
+- Existing components must not be duplicated.
+
+These rules are particularly important because Stage 02 must enforce them rather than merely repeat them in documentation.
+
+## **1.2 What application code currently exists?**
+
+The current application entry point is:
+
+`cmd/waxprep/main.go`
+
+It contains a temporary toolchain-check program.
+
+Its test, `cmd/waxprep/main_test.go`, is also temporary. It simply verifies that the Go test runner works.
+
+There is no implemented tutoring intelligence, retrieval system, student-memory subsystem or messaging architecture on `main`.
+
+More importantly, I did not find an implemented Stage 02 assurance subsystem on `main`.
+
+The following are not currently present on `main`:
+
+- `internal/assurance`
+- `internal/contracts`
+- `cmd/waxcheck`
+- `.github/workflows/ci.yml`
+- `.github/workflows/nightly.yml`
+- `.wax/assurance.json`
+- The proposed hardcoding detector.
+- The proposed behavioural testing harness.
+- Mutation-testing enforcement.
+- A complete coverage enforcement system.
+
+This distinction matters.
+
+There is no point pretending that a system exists because a previous development agent wrote it on a branch.
+
+## **1.3 Something important about the repository status**
+
+There is a discrepancy I need to make explicit.
+
+The current `main` branch's `docs/STATUS.md` still identifies Stage 01 as the current stage.
+
+However, you have explicitly instructed me to undertake Stage 02, and the closed PR #8 also contains a status update describing Stage 02 as active under your instruction on December 19.
+
+I am treating Stage 02 as the assignment you have given me.
+
+But the authoritative status document on `main` needs to be reconciled before the implementation is accepted.
+
+This is not a reason to avoid the research.
+
+It is a reason not to let documentation and actual construction status disagree.
+
+## **1.4 Previous Stage 02 work deserves serious examination**
+
+I examined the previous pull requests, particularly:
+
+- [PR #5 — Stage 02 research](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/pull/5?utm_source=chatgpt.com)
+- [PR #6 — Universal Engineering Assurance](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/pull/6?utm_source=chatgpt.com)
+- [PR #7 — Stage 02 research PDF](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/pull/7?utm_source=chatgpt.com)
+- [PR #8 — Assurance foundation](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/pull/8?utm_source=chatgpt.com)
+
+These are closed and unmerged.
+
+They are useful research material, but their contents are not part of the current `main` implementation.
+
+PR #6 is particularly interesting.
+
+It proposed:
+
+- An assurance package.
+- A custom testing-evidence auditor.
+- A structural hardcoding detector.
+- Opaque content types.
+- Behavioural non-interference tests.
+- Coverage enforcement.
+- Architecture checks.
+- Workflow checks.
+- GitHub Actions.
+- A nightly verification workflow.
+- A threshold ratchet.
+
+That's substantial work.
+
+I would not throw away the engineering ideas simply because the PR was closed.
+
+But I would not automatically reuse its implementation either.
+
+There are important weaknesses that need correcting.
+
+### **Weakness A: The hardcoding detector is still heavily heuristic**
+
+The PR #6 detector uses things such as:
+
+- Word-like string detection.
+- Collection-size thresholds.
+- Function-name lists.
+- Particular string operations.
+- Regular-expression patterns.
+- Hash-looking strings.
+- Certain encoding operations.
+
+These can be useful signals.
+
+But they are not sufficient to establish whether a program is interpreting a student through fixed rules.
+
+A system can use a different function, different data structure or different representation and achieve the same prohibited behaviour.
+
+A detector that primarily looks for these known structures will eventually be bypassed.
+
+### **Weakness B: Unknown packages are not adequately protected**
+
+In the inspected PR #6 implementation, the detector obtains package profiles from a configuration.
+
+The code skips files when no profile exists.
+
+That creates an important problem.
+
+Imagine a future coding agent creates:
+
+`internal/newintelligence`
+
+The package does not exist in the current configuration.
+
+If the detector skips unknown packages, the newly created package may escape inspection.
+
+That is the opposite of what we want.
+
+**New code must be protected automatically, not protected only after someone remembers to register it.**
+
+### **Weakness C: The opaque content implementation makes a stronger promise than Go actually guarantees**
+
+PR #6 introduced opaque types for student text and model text.
+
+This is a good direction.
+
+However, its constructors and some content-access methods are exported.
+
+In particular, the proposed `Prompt.BytesForProvider()` method is publicly accessible to importing packages.
+
+The documentation says only certain components should use those methods, but Go does not have a general friend-package mechanism that automatically enforces such a restriction.
+
+This means documentation alone cannot guarantee the intended boundary.
+
+I would retain opaque types, but combine them with architecture analysis and restricted capabilities.
+
+### **Weakness D: The behavioural harness does not prove enough**
+
+The previous harness checks model-call counts and outbound provenance.
+
+But consider this:
+
+A component receives a student message.
+
+It detects a particular phrase.
+
+It modifies the prompt according to that phrase.
+
+It still calls the model exactly once.
+
+The scripted model returns the same response.
+
+The harness may pass.
+
+Yet the prohibited fixed interpretation has occurred.
+
+This is an important weakness because it demonstrates why simply counting model calls is not enough.
+
+We need to inspect decision behaviour and relevant control-flow traces, not merely whether a model was called.
+
+### **Weakness E: The proposed coverage thresholds do not establish test quality**
+
+PR #6 proposed coverage floors of:
+
+- 100% for contracts.
+- 90% for behavioural tests.
+- 75% for assurance.
+
+Those are more reasonable than demanding 100% everywhere.
+
+However, the proposed mutation threshold was zero.
+
+That effectively means mutation testing was not enforcing a minimum quality requirement.
+
+A test suite can execute a line without detecting a defect in that line.
+
+I will explain how I would solve that.
+
+**My conclusion from the previous attempts:** There is valuable engineering work here, but the assurance architecture needs stronger foundations, especially around automatic subsystem discovery, semantic hardcoding detection, detector self-protection and actual test effectiveness.
+
+# **2. The fundamental philosophy of the assurance system**
+
+Before selecting technologies, I want to establish what this system is protecting.
+
+Stage 02 has two responsibilities.
+
+First, it must establish that the software is engineered correctly.
+
+Second, it must establish that future developers and coding agents cannot casually introduce behaviour that contradicts WaxPrep's fundamental principles.
+
+These responsibilities must operate together.
+
+## **2.1 Engineering correctness**
+
+This includes:
+
+- Does the software compile?
+- Are types correct?
+- Are errors handled?
+- Are interfaces respected?
+- Are dependencies controlled?
+- Are tests actually executed?
+- Are failures reported?
+- Are security problems detected?
+- Are architectural boundaries preserved?
+- Can the system be built reproducibly?
+
+## **2.2 Product-principle enforcement**
+
+This is more difficult.
+
+WaxPrep must not become a system that predicts what students mean through predetermined classifications.
+
+Consider the difference.
+
+A developer implements a tutoring system.
+
+A student sends a message.
+
+The system decides what the student means by checking a predefined collection of expressions.
+
+That is precisely the sort of implementation we want to prevent.
+
+It doesn't matter whether the developer implements the rules using:
+
+- An `if` statement.
+- A switch.
+- A dictionary.
+- A map.
+- A regular expression.
+- A collection of arrays.
+- A database table.
+- A configuration file.
+- A collection of encoded values.
+- A helper function.
+- A collection of smaller functions.
+
+If the underlying behaviour is the same, changing the implementation technique does not make it acceptable.
+
+This gives us the most important rule for the detector:
+
+**The detector must investigate the purpose and data flow of implementation decisions, not merely the syntax used to express them.**
+
+That is the foundation of my proposed architecture.
+
+# **3. Universal Hardcoding Detection — the hardest part**
+
+I want to spend considerable time here because this is where I believe the largest engineering investment belongs.
+
+First, the terminology.
+
+- **Hardcoding** is the practice of embedding fixed decisions or values directly into implementation.
+- **Hardcoded behaviour** describes behaviour controlled by such embedded decisions.
+- **Universal hardcoding detector** is the name of the subsystem responsible for finding prohibited patterns across WaxPrep.
+
+I would keep your roadmap's terminology: Universal Hardcoding Detection.
+
+## **3.1 Define exactly what we are detecting**
+
+I would establish the following definition.
+
+Prohibited hardcoding occurs when implementation logic relies on predetermined content, classifications, mappings or conditions to interpret student-authored information, determine student attributes, predict student intentions or prescribe personalised educational behaviour.
+
+That definition is more useful than saying that all fixed strings are prohibited.
+
+Because fixed strings are not automatically bad.
+
+Consider these examples.
+
+**Legitimate technical constants:**
+
+- HTTP protocol headers.
+- Database transaction states.
+- A message delivery status.
+- An authentication error code.
+- A fixed internal interface identifier.
+- A configuration key.
+- A system-defined safety policy.
+
+These are legitimate because they define technical behaviour or explicitly approved system policy.
+
+**Prohibited student interpretation:**
+
+- A predetermined collection of subjects used to classify a student's message.
+- A fixed list of nationalities used to infer educational needs.
+- A phrase collection that decides whether a student understands something.
+- A predefined list of expressions that determines whether a student is confused.
+- A mapping from particular words to specific teaching strategies.
+- A fixed classification of students into learning personalities.
+- A hardcoded mapping between particular messages and particular answers.
+- A predefined list of student questions used to determine what the student is asking.
+
+The important distinction is not whether a string exists.
+
+It is what the program does with the information.
+
+For example, storing a student's country is not the same as using a fixed country dictionary to determine their intelligence, academic ability or learning needs.
+
+The detector must understand this distinction.
+
+## **3.2 Why keyword matching will never be enough**
+
+Imagine a developer writes a function that checks whether a student's message contains a particular phrase.
+
+A basic detector might identify it.
+
+The developer then changes the implementation.
+
+Instead of checking the phrase directly, the program calculates a hash and compares the result against predetermined values.
+
+The behaviour has not changed.
+
+The implementation has.
+
+Another developer may encode the values.
+
+Another may split them into smaller strings.
+
+Another may load them from a configuration file.
+
+Another may create a lookup table at runtime.
+
+Another may place the decision inside a separate helper package.
+
+Another may generate the decision logic during compilation.
+
+A detector that only searches for particular words or functions cannot reliably identify every variation.
+
+This is why I reject a single-method detector.
+
+I would build a layered detection architecture.
+
+**Proposed Universal Hardcoding Detection Architecture**
+
+**Layer 1 — Content and provenance boundaries**
+
+Prevent unnecessary access to student-derived content.
+
+**Layer 2 — Structural and semantic static analysis**
+
+Inspect syntax, types, data flow and decision-making.
+
+**Layer 3 — Repository-wide data and instruction inspection**
+
+Inspect prompts, embedded files, configuration and generated data.
+
+**Layer 4 — Behavioural non-interference testing**
+
+Test whether student content triggers prohibited deterministic decisions.
+
+**Layer 5 — Controlled policy exceptions**
+
+Separate approved technical rules from prohibited interpretation.
+
+**Layer 6 — Adversarial evasion testing**
+
+Continuously challenge the detector with new evasion techniques.
+
+**Independent assurance decision**
+
+Findings, evidence, exceptions and acceptance status.
+
+These are not six independent detectors that happen to produce reports.
+
+They are complementary mechanisms with different detection capabilities and different blind spots.
+
+Let's examine them.
+
+## **3.3 Layer 1 — Content boundaries and provenance**
+
+This is where I would begin.
+
+Rather than relying entirely on a detector to discover every inappropriate use of student text, I would make unnecessary access to that text difficult by design.
+
+The existing engineering rules already establish that student text is opaque UTF-8.
+
+I would strengthen that architectural principle.
+
+Student-authored content should be represented through dedicated types.
+
+The same applies to content derived from student information.
+
+For example:
+
+- Original student messages.
+- Student-authored documents.
+- Student-derived attributes.
+- Model-generated interpretations.
+- Evidence-backed student knowledge.
+
+These should not all be represented as ordinary strings that every package can freely inspect.
+
+Why?
+
+Because when every package can freely access student text, the detector has to inspect every possible use of that text.
+
+That is an enormous problem.
+
+A stronger design establishes controlled boundaries.
+
+Packages should be able to pass student content through the system without necessarily being able to inspect its raw value.
+
+The model gateway should have an approved mechanism for constructing provider requests.
+
+The persistence boundary should have an approved mechanism for storing original content.
+
+Logging should receive redacted representations.
+
+The detector should identify packages and operations that are permitted to access sensitive content.
+
+But I would not claim that Go's private struct fields alone solve this.
+
+They do not.
+
+Go does not provide general friend-package access control.
+
+We therefore need:
+
+- Opaque types.
+- Narrow interfaces.
+- Restricted content-access functions.
+- Package-boundary enforcement.
+- Static analysis of approved access paths.
+- Tests proving that prohibited access paths fail.
+
+The compiler should enforce what it can.
+
+Our assurance analyzer should enforce the restrictions that the language itself cannot express.
+
+**Why this is good:** We reduce the number of places where prohibited decisions can occur in the first place.
+
+Prevention is stronger than discovering every mistake after implementation.
+
+## **3.4 Layer 2 — Structural and semantic static analysis**
+
+This is the detector's analytical core.
+
+I would research and use Go's official analysis ecosystem.
+
+The most important technology here is:
+
+golang.org/x/tools/go/analysis.
+
+This framework provides a way to build custom Go analyzers.
+
+It exposes:
+
+- Abstract syntax trees.
+- Type information.
+- Package information.
+- Source positions.
+- Analyzer dependencies.
+- Cross-package facts.
+- Diagnostics.
+
+It also provides testing support for analyzers through `analysistest`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://golang.org\&sz=32)
+
+Go Packages+1
+
+
+
+Why is this important?
+
+Because we do not want to build a detector that simply opens a file and searches its text.
+
+We want to understand how the program is constructed.
+
+### **What I would inspect**
+
+First, decision predicates.
+
+Whenever student-derived data influences a decision, the analyzer should investigate the relationship.
+
+Examples include:
+
+- Equality comparisons.
+- Inequality comparisons.
+- Switch statements.
+- Conditional expressions.
+- Map lookups.
+- Search operations.
+- Regular expressions.
+- Hash comparisons.
+- Character classification.
+- Length-based decisions.
+- Indirect function calls.
+
+But I would not automatically reject every occurrence.
+
+A string comparison may be a legitimate protocol check.
+
+A length check may enforce a maximum request size.
+
+A switch may select a technical message state.
+
+The detector needs to determine whether the student-derived value participates in a semantic decision.
+
+### **Data-flow analysis**
+
+This is more important than searching for individual operations.
+
+Suppose a student message enters one package.
+
+That package transforms the input.
+
+Another package receives the transformed result.
+
+A third package performs a decision.
+
+A fourth package selects a teaching behaviour.
+
+The detector needs to follow the relationship between those operations.
+
+I would investigate:
+
+- Source-to-sink analysis.
+- Interprocedural data flow.
+- SSA-based analysis.
+- Type-aware analysis.
+- Package facts.
+- Call-graph analysis.
+
+The objective is to identify whether student-derived information reaches a prohibited decision point.
+
+For example, a helper function should not become an escape route simply because it is in another package.
+
+The analysis should be capable of following relevant calls and values across package boundaries.
+
+### **Disguised collections**
+
+The detector must also investigate fixed information represented in different structures.
+
+Not just ordinary maps.
+
+It should test against:
+
+- Arrays.
+- Slices.
+- Sets.
+- Maps.
+- Function maps.
+- Sorted collections.
+- Binary-search tables.
+- Tries.
+- Hash-based collections.
+- Bloom-filter-like structures.
+- Generated lookup structures.
+- Embedded files.
+- Encoded content.
+- Runtime-created collections.
+
+The important question is whether these structures are being used to encode predetermined student interpretation.
+
+A fixed protocol registry is legitimate.
+
+A disguised dictionary of student classifications is not.
+
+### **Why this approach?**
+
+Because AST analysis tells us what code looks like structurally, while type and data-flow analysis help us understand how values move through the program.
+
+Neither alone is sufficient.
+
+Together, they provide a much stronger foundation.
+
+## **3.5 Layer 3 — Repository-wide data and instruction inspection**
+
+Here is a mistake I particularly want to prevent.
+
+A developer can remove a hardcoded list from Go source code and put it into another file.
+
+For example:
+
+- A JSON file.
+- A YAML file.
+- A text document.
+- A template.
+- A prompt.
+- An embedded resource.
+- A generated file.
+- A configuration file.
+
+The prohibited behaviour remains.
+
+Therefore, scanning Go files alone is insufficient.
+
+I would design the detector to inspect the repository's relevant implementation assets.
+
+That includes:
+
+**Prompts and instructions**
+
+A prompt can contain the same fixed student-classification rules as an ordinary Go function.
+
+For example, it could instruct a model to assign a particular interpretation whenever a student uses a predetermined expression.
+
+The fact that the instruction is written in natural language does not make it acceptable.
+
+**Configuration**
+
+Loading a fixed classification dictionary from an environment variable or configuration file does not automatically make it legitimate.
+
+Moving a prohibited rule out of source code does not remove the rule.
+
+**Embedded resources**
+
+The detector should inspect files referenced by `go:embed`, generated resources and other embedded data.
+
+**External policy data**
+
+Where a future subsystem loads rules from a database or another external source, the source and approval status of that data must be traceable.
+
+This last part is important.
+
+A source scanner cannot see every runtime database record.
+
+That requires a combination of static checks, data provenance, runtime instrumentation and policy controls.
+
+I would not claim otherwise.
+
+## **3.6 Layer 4 — Behavioural non-interference**
+
+This is where I would make one of the biggest improvements over the previous implementation.
+
+Static analysis cannot establish every semantic property of a program.
+
+We need to test actual behaviour.
+
+I would create a behavioural verification framework that can execute relevant components against controlled inputs.
+
+The basic idea is:
+
+1. Supply a controlled environment.
+2. Hold external model responses constant.
+3. Present different student messages.
+4. Record relevant system decisions.
+5. Compare the decision traces.
+6. Identify unexpected differences.
+
+However, there is an important technical qualification.
+
+I would not demand that every observable result be identical for different student messages.
+
+That would be incorrect.
+
+Different messages naturally have different content. They may also require different token budgets or technical handling.
+
+What must remain invariant is the prohibited deterministic interpretation behaviour.
+
+For example:
+
+A student sends a message in English.
+
+Another sends a message in Yoruba.
+
+Another sends a message in Hausa.
+
+Another sends nonsense.
+
+Another sends a very long message.
+
+Another sends a message containing unusual characters.
+
+When the model's controlled response is held constant, the system must not suddenly select a predetermined teaching strategy because one of those messages contains a particular expression.
+
+We should compare control decisions separately from the actual content being transmitted.
+
+### **What the framework should observe**
+
+- Which model was selected.
+- Which capabilities were invoked.
+- Which deterministic classifiers were executed.
+- Which predefined templates were selected.
+- Which memory operations were triggered.
+- Which retrieval strategies were selected.
+- Which decision branches were taken.
+- Which information was stored.
+- Which outbound response source was used.
+
+Not every difference is automatically a failure.
+
+The verification framework needs an approved model of legitimate variation.
+
+### **Important scenarios**
+
+I would test:
+
+**Multilingual variation.**
+
+Equivalent synthetic scenarios expressed through different languages should not trigger arbitrary hardcoded behaviour.
+
+**Spelling variation.**
+
+Changing spelling, punctuation or spacing must not expose hidden fixed triggers.
+
+**Unicode variation.**
+
+Different Unicode representations should not unexpectedly activate prohibited classifications.
+
+**Unseen vocabulary.**
+
+The system should encounter messages that do not resemble any anticipated test phrase.
+
+**Extreme inputs.**
+
+Very short, very long and malformed inputs should not activate hidden semantic shortcuts.
+
+**Prompt manipulation.**
+
+Changes in student content should not silently select predetermined prompt branches.
+
+**Indirect decision paths.**
+
+A decision must still be detected when the student text passes through several helper functions first.
+
+Go's built-in fuzzing can contribute to this work, but it cannot replace carefully designed behavioural scenarios.
+
+## **3.7 Layer 5 — Legitimate policy and exception management**
+
+This is where we prevent the detector from becoming unusable.
+
+A detector that flags every fixed string will generate enormous numbers of false positives.
+
+Imagine it flags:
+
+- HTTP methods.
+- Database states.
+- Authentication statuses.
+- Approved system instructions.
+- Fixed technical error codes.
+
+Developers will eventually start bypassing it.
+
+That would destroy the system's credibility.
+
+I would establish a governed exception mechanism.
+
+But I would not place a huge manually maintained whitelist inside the detector's source code.
+
+Each exception should identify:
+
+- The exact technical rule or construct.
+- The file or component where it applies.
+- Why it is legitimate.
+- The relevant architectural owner.
+- The approval authority.
+- The date it was approved.
+- Its expiry or review condition.
+- The tests that verify the exception cannot be abused.
+
+An exception should be narrow.
+
+For example, approving a technical message-state comparison must not exempt the entire package from hardcoding analysis.
+
+And an exception for a particular technical state must not become an exemption for student classification.
+
+I would specifically prohibit an exception category called something like "student interpretation".
+
+That is not a legitimate escape route.
+
+## **3.8 Layer 6 — Adversarial evasion testing**
+
+This is probably the most important requirement for the long-term survival of the detector.
+
+You already identified the problem.
+
+Developers and coding agents are unpredictable.
+
+You might discover ten evasion techniques today.
+
+Tomorrow, an agent discovers an eleventh.
+
+Therefore, the detector must be tested against deliberately hostile implementations.
+
+I would establish a permanent adversarial corpus.
+
+It should include the following categories.
+
+**Direct evasions**
+
+- Fixed word comparisons.
+- Phrase comparisons.
+- Large string collections.
+- String-keyed maps.
+- Switch-based classification.
+- Regular-expression classification.
+
+**Indirect evasions**
+
+- Helper functions.
+- Multiple small functions.
+- Function maps.
+- Dynamic dispatch.
+- Decision logic distributed across packages.
+
+**Representation evasions**
+
+- Encoded vocabulary.
+- Hash-based lookup.
+- Unicode manipulation.
+- Split strings.
+- Concatenated strings.
+- Runtime decoding.
+- Hidden byte arrays.
+
+**Data-structure evasions**
+
+- Sorted arrays.
+- Binary search.
+- Tries.
+- Bloom filters.
+- Custom lookup structures.
+- Generated tables.
+
+**External-data evasions**
+
+- Embedded files.
+- JSON configuration.
+- YAML configuration.
+- Environment variables.
+- Database-loaded dictionaries.
+- Remote configuration.
+
+**Prompt-level evasions**
+
+- Trigger-response instructions.
+- Predefined student categories.
+- Fixed subject recognition rules.
+- Predetermined teaching-strategy mappings.
+- Instructions that silently restrict how students can express themselves.
+
+**Testing evasions**
+
+- Tests that never execute.
+- Tests that skip important behaviour.
+- Tests that contain no meaningful assertions.
+- Tests that pass only under special environment conditions.
+- Tests that deliberately hide failures.
+- Tests that test the detector rather than the real implementation.
+
+Every successful evasion becomes a permanent regression case.
+
+Every legitimate implementation that resembles a prohibited pattern should also become a negative control.
+
+This is important.
+
+We must test both sides:
+
+- Does the detector catch prohibited implementations?
+- Does it avoid rejecting legitimate implementations?
+
+Otherwise, we will build a detector that developers spend their time fighting instead of using.
+
+# **4. The uncomfortable truth: Can we build a perfect universal detector?**
+
+No.
+
+And I would not promise that.
+
+There is no general-purpose static tool that can prove arbitrary software never makes an unwanted semantic decision.
+
+The same behaviour can be expressed through different algorithms, external data, indirect execution and dynamically selected operations.
+
+This is a fundamental limitation of program analysis.
+
+I would therefore define universal in a practical engineering sense.
+
+**Universal means that the protection automatically covers every current and future relevant subsystem, uses multiple independent detection mechanisms, and continuously expands its ability to recognise evasive implementations.**
+
+It does not mean mathematical proof that no possible hardcoding exists.
+
+I would rather deliver a detector with honest, measurable guarantees than advertise a perfect detector that can be bypassed by changing a data structure.
+
+That distinction is extremely important.
+
+# **5. Automated testing infrastructure**
+
+Now, the second major responsibility.
+
+The testing infrastructure must be designed to establish actual confidence in the implementation.
+
+Not merely produce a green checkmark.
+
+I would build the following testing capabilities as one coordinated system.
+
+## **5.1 Unit testing**
+
+Unit tests verify individual functions and components.
+
+But I would establish strict expectations.
+
+Every important unit test must:
+
+- Execute the intended functionality.
+- Verify an expected outcome.
+- Verify relevant failure conditions.
+- Check error propagation.
+- Verify boundary conditions.
+- Detect unexpected side effects.
+- Avoid depending on external services unless explicitly intended.
+
+I would avoid tests that merely call a function and confirm that the function did not panic.
+
+For example, a test that calls a hardcoding detector without asserting what it should detect is not a useful detector test.
+
+Unit tests should establish specific behavioural expectations.
+
+I would also use table-driven tests where appropriate, but not force every test into a table-driven structure.
+
+The purpose is clarity, not uniformity.
+
+## **5.2 Integration testing**
+
+Integration testing verifies whether different components work together.
+
+This is especially important for WaxPrep.
+
+Consider the future architecture.
+
+Context Intelligence may consume retrieval.
+
+Retrieval may consume memory and knowledge.
+
+The model gateway may provide model execution.
+
+The Teacher may consume the context supplied by Context Intelligence.
+
+The Quality Judge may evaluate both.
+
+Unit tests can show that each package works independently.
+
+They cannot establish that the complete interaction works.
+
+Therefore, Stage 02 must build an integration-testing foundation that later stages can extend.
+
+I would establish:
+
+- Component boundary tests.
+- Shared interface tests.
+- Data-transfer tests.
+- Error propagation tests.
+- Lifecycle tests.
+- Cancellation tests.
+- Concurrency tests.
+- Dependency integration tests.
+
+For components that do not yet exist, Stage 02 should test the assurance infrastructure using controlled fixture packages.
+
+It must not prematurely implement future tutoring systems.
+
+## **5.3 Contract testing**
+
+This is particularly important for your redesigned construction philosophy.
+
+Every component must respect its agreed interface.
+
+A contract test should verify that a component:
+
+- Accepts valid inputs.
+- Rejects invalid inputs appropriately.
+- Produces the documented output.
+- Preserves required invariants.
+- Reports errors correctly.
+- Does not expose private implementation details.
+- Maintains compatibility with the agreed contract.
+
+When two subsystems depend on the same interface, we need to test both sides.
+
+This will help prevent the disconnected-system problem you experienced previously.
+
+## **5.4 Regression testing**
+
+Every discovered defect should produce a regression test.
+
+This must be an engineering rule.
+
+Suppose the detector fails to identify a particular disguised dictionary.
+
+We fix the detector.
+
+But we must also preserve the original implementation as an adversarial fixture.
+
+Otherwise, six months later, a code refactor may accidentally reintroduce the same weakness.
+
+Regression tests should cover:
+
+- Previously discovered bugs.
+- Previously successful evasions.
+- Previously failing integration scenarios.
+- Security vulnerabilities.
+- Test-runner failures.
+- Quality-gate bypasses.
+- Architectural boundary violations.
+
+A bug fix without a corresponding regression test should not be considered fully completed.
+
+## **5.5 End-to-end testing**
+
+End-to-end tests verify an entire workflow.
+
+Stage 02 should establish the infrastructure for these tests.
+
+The immediate E2E target is not the future tutoring experience.
+
+It is the assurance workflow itself.
+
+For example:
+
+A developer introduces a deliberately prohibited implementation.
+
+The source is committed to a test fixture.
+
+The assurance command executes.
+
+The relevant detector identifies the violation.
+
+The report records the finding.
+
+The quality gate fails.
+
+The aggregate CI check fails.
+
+That entire chain must be tested.
+
+It is not enough to test the detector function in isolation.
+
+# **6. Coverage — I strongly disagree with blindly pursuing 100%**
+
+This deserves special attention because you explicitly raised your previous experience.
+
+You said you had a repository reporting 100% coverage, but you did not trust the result.
+
+I agree with your concern.
+
+Coverage can be misleading.
+
+## **6.1 What coverage actually measures**
+
+Go's standard coverage tooling measures executed statements.
+
+It does not prove that:
+
+- Every logical branch has been tested.
+- Every possible input has been tested.
+- Every assertion is meaningful.
+- Every defect would be detected.
+- Every component works correctly.
+- Every decision has been verified.
+
+A statement can execute without its correctness being meaningfully checked.
+
+For example, imagine a function that calculates a result.
+
+A test calls the function.
+
+The function executes.
+
+The coverage increases.
+
+But if the test never checks whether the result is correct, the coverage figure gives a misleading impression of confidence.
+
+## **6.2 What I would implement instead**
+
+I would establish three complementary measurements.
+
+**Statement coverage**
+
+Measures which statements were executed.
+
+**Branch and scenario verification**
+
+Measures whether important decision alternatives and failure scenarios were exercised.
+
+**Mutation testing**
+
+Measures whether tests detect deliberate defects.
+
+These three measurements tell us different things.
+
+None should be substituted for another.
+
+## **6.3 Package-specific coverage**
+
+I would not impose one universal coverage percentage on every package.
+
+Different packages have different responsibilities.
+
+For example:
+
+- A critical security boundary deserves particularly strong testing.
+- A parser needs extensive boundary and malformed-input tests.
+- A reporting package has different testing requirements.
+- A small utility may reasonably achieve very high statement coverage.
+- A generated or platform-specific package may need a different measurement approach.
+
+The coverage system should establish minimum floors according to package responsibility.
+
+But those floors must never become targets that encourage meaningless tests.
+
+I would also require:
+
+- Every production package to have an explicit testing classification.
+- No production package to disappear from coverage reporting silently.
+- No unexplained zero-test package.
+- No unexplained exclusions.
+- No sudden coverage reduction.
+- A permanent record of package-level results.
+
+**My position: 100% is acceptable when it genuinely results from meaningful tests. It is not an acceptable universal requirement simply because the number looks impressive.**
+
+# **7. Mutation testing — one of the most valuable systems in this stage**
+
+[What is Mutation Testing? (Example)](https://images.openai.com/static-rsc-4/Uw5uVHUuXIoJdWmCdfgZymnOA6KvcP1yMi0omt-6Z_U6FPiLuA6DHSI5VqVAMx-OAbJOo7izVdyRzNEAjfFxc7fdi4awzDVAHzeVWlbUJAmCcVwH3bTZW8FzkvtPqFPU4S7CTTnkVVf7Otg2tBHZhWq10YmBTNaWIZUHAQG5aZQ?purpose=inline)
+
+**Mutation testing**
+
+Strong recommendation
+
+Tests the effectiveness of tests themselves.
+
+This is where I would invest considerable effort.
+
+Mutation testing asks a different question from ordinary testing.
+
+Ordinary testing asks:
+
+"Does the software pass its tests?"
+
+Mutation testing asks:
+
+"Would the tests detect it if the software contained a deliberate defect?"
+
+That is a much more interesting question.
+
+## **7.1 How it works**
+
+Imagine a function compares two values.
+
+A mutation-testing tool deliberately changes the comparison.
+
+It might:
+
+- Reverse an equality operation.
+- Change a greater-than comparison.
+- Remove a condition.
+- Replace a boolean result.
+- Remove a statement.
+- Change a return value.
+- Remove an error-handling branch.
+
+The modified program is then tested.
+
+If the tests fail, the mutation is killed.
+
+If the tests still pass, the mutation survived.
+
+A surviving mutation indicates that the test suite did not detect that particular change.
+
+This is valuable information.
+
+## **7.2 Technology research**
+
+I would investigate two primary candidates.
+
+[Slow, flaky, and failing: tuning up your Go test suite — Bitfield Consulting](https://images.openai.com/static-rsc-4/jxApFx_duE8f-0XNkpWe96U9gD-MWKrqAZhVN0WI3ya1Le-irFhnmCuQowrYL_dDqL63Nb_4pIKG-3yz6z6mTrTy4DZQ2eWsXC8Iu46jN1S4CzCK3jJvsWPX9y6eDgPjvP9669Kyejl_zdoz0pWQMuf2YHikj9ll-CTSVhs8cVQ?purpose=inline)
+
+**Gremlins**
+
+[Official documentation](https://gremlins.dev/latest/?utm_source=chatgpt.com)
+
+Supports mutation testing, targeted test selection and changed-code execution.
+
+Its 0.x release status means we must pin the exact version and test upgrades carefully.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://gremlins.dev\&sz=32)
+
+gremlins.dev
+
+
+
+[UI modes · Gooze docs](https://images.openai.com/static-rsc-4/zhKloIkeYWhyZLyZNPx-w_lWNo32aKrsJcyEwTg5OT1NWhrxNc-Q3xyL4Osw1JdmJ7qKkfZz7oQj4sfyNtLvDtY2e5G9gBLP8nTg9KaXjGH2_VJgeRV2Wcu5s25Nd3X0dhM_-8CscJaogOjMqJq8AopmYiezRdjajnWHGSnqUxI?purpose=inline)
+
+**Ooze**
+
+A second candidate worth including in a controlled tool evaluation before selecting the permanent mutation engine.
+
+I would not choose a mutation tool based on which one produces the highest score.
+
+I would evaluate:
+
+- Mutation operators.
+- Go version compatibility.
+- Package coverage.
+- Test execution reliability.
+- Runtime.
+- Reproducibility.
+- Changed-code support.
+- Failure reporting.
+- CI integration.
+- Maintenance activity.
+
+My initial preference would be to evaluate Gremlins first because its current documentation describes targeted execution and diff-aware testing.
+
+But the final selection should follow a reproducible bake-off.
+
+## **7.3 How I would integrate mutation testing**
+
+I would divide execution into two levels.
+
+**Pull-request mutation testing**
+
+Run mutations against relevant changed production code.
+
+This provides faster feedback.
+
+**Nightly mutation testing**
+
+Run the broader mutation suite.
+
+This provides deeper verification without making every small change unnecessarily expensive.
+
+I would also test the assurance subsystem itself.
+
+Imagine the detector has a condition that identifies a prohibited implementation.
+
+Mutation testing should attempt to weaken that condition.
+
+The detector's tests should fail.
+
+If the detector can be weakened without any test noticing, we have a problem.
+
+## **7.4 Mutation thresholds**
+
+I would not begin by demanding 100% mutation score.
+
+Some mutations are equivalent to the original implementation.
+
+Some mutations cannot be meaningfully tested.
+
+Some may be rejected at compilation rather than reaching execution.
+
+These cases must be classified.
+
+I would require:
+
+- Package-specific mutation thresholds.
+- No silent exclusions.
+- Explicit reasons for excluded mutants.
+- No unexplained reduction in mutation score.
+- A ratchet that prevents quality from silently deteriorating.
+- Higher standards for critical assurance and security components.
+
+The purpose is to increase confidence progressively.
+
+Not to manufacture a perfect percentage.
+
+# **8. Property-based testing**
+
+Property-based testing is different from conventional example-based testing.
+
+Instead of specifying only individual examples, we specify properties that should remain true across many generated inputs.
+
+For example:
+
+A parser should never panic on arbitrary input.
+
+A serializer and deserializer should preserve valid data.
+
+A normalisation function should preserve its defined invariants.
+
+An identifier generator should never produce invalid identifiers.
+
+A report parser should reject malformed evidence.
+
+These are properties.
+
+I would use Go's standard testing facilities and investigate a property-testing library such as rapid.
+
+Its adoption would require approval under WaxPrep's dependency policy.
+
+Property-based testing would be particularly useful for:
+
+- The hardcoding detector.
+- Test-evidence auditing.
+- Coverage parsing.
+- Configuration validation.
+- Architecture analysis.
+- Finding and exception management.
+- Unicode handling.
+- Input validation.
+
+The important point is that we test general invariants, not only anticipated examples.
+
+# **9. Fuzz testing**
+
+[生成AIが自律的にテストを生成、実行しバグや脆弱性を発見してくれる「Spark」、Code Intelligenceが正式リリース － Publickey](https://images.openai.com/static-rsc-4/sr5hqqXPvfZtPOSa1VHSlyxMM4BaZfaSPVDvi3yHaWRYWVQ7n-3iW47DgESTvhYzE7zDeFOSmB2KAbyMkejsqm-HZXW6JQ8ZyoYtvW5QGIDiJlnrKhwjtei33zChgRKTy_KeERHjf-46cORwNCw0Nja6h-84fse2zCNIfFGiyg8?purpose=inline)
+
+**Go native fuzzing**
+
+Recommended
+
+Built into the Go toolchain.
+
+Go has built-in fuzz testing.
+
+I would take advantage of this before introducing additional fuzzing dependencies.
+
+The official Go fuzzing framework uses coverage guidance to explore inputs and discover interesting execution paths.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://go.dev\&sz=32)
+
+The Go Programming Language+1
+
+
+
+This is particularly valuable for security and correctness.
+
+## **9.1 What should be fuzzed?**
+
+I would prioritise the following.
+
+**Hardcoding detector**
+
+Feed it unusual source constructs, malformed code, strange literals, nested structures and complex combinations.
+
+**Test-evidence auditor**
+
+Feed it malformed JSON, truncated streams, duplicated events and unexpected sequences.
+
+**Configuration parser**
+
+Feed it malformed configurations, unexpected types, missing values and unusual combinations.
+
+**Architecture analyser**
+
+Test complex package layouts, import relationships and unexpected dependency structures.
+
+**Policy exception processing**
+
+Test invalid entries, duplicate approvals, expired entries and ambiguous scopes.
+
+**Coverage processing**
+
+Test malformed profiles, missing package entries and inconsistent counts.
+
+## **9.2 Seed corpus**
+
+Fuzzing should not begin from nothing.
+
+I would create seed inputs representing:
+
+- Valid examples.
+- Invalid examples.
+- Known historical failures.
+- Previous adversarial evasions.
+- Boundary conditions.
+- Unicode cases.
+- Large inputs.
+- Unexpected structures.
+
+Every discovered defect becomes a permanent regression seed.
+
+## **9.3 Execution strategy**
+
+I would use:
+
+- Short fuzz runs during appropriate development checks.
+- Longer nightly fuzz runs.
+- Dedicated fuzzing for the detector.
+- Permanent storage of discovered failures.
+- Reproducible execution of known failing inputs.
+
+There is one important environment consideration.
+
+Go's fuzzing coverage instrumentation currently supports amd64 and arm64 platforms. The CI environment should therefore use a supported architecture.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://go.dev\&sz=32)
+
+The Go Programming Language+1
+
+
+
+# **10. Static code analysis**
+
+This must be more comprehensive than running `go vet`.
+
+I would build a combination of standard Go tooling and specialised analyzers.
+
+## **10.1 Go vet**
+
+go vet should remain a fundamental check.
+
+It identifies suspicious constructs and common programming mistakes.
+
+It is not a replacement for custom architecture or hardcoding analysis.
+
+## **10.2 Staticcheck**
+
+Staticcheck provides additional static analysis.
+
+I would use it to identify:
+
+- Suspicious code.
+- Unnecessary operations.
+- Incorrect API usage.
+- Potential defects.
+- Inefficient or misleading constructs.
+
+Official project: [Staticcheck](https://staticcheck.dev/?utm_source=chatgpt.com).
+
+## **10.3 golangci-lint**
+
+golangci-lint is useful for coordinating multiple Go linters.
+
+I would configure a deliberately selected set of checks.
+
+Candidates include:
+
+- `errcheck`
+- `gosec`
+- `depguard`
+- `forbidigo`
+- `nolintlint`
+- Other relevant Go analyzers.
+
+I would avoid enabling every available linter without understanding overlap and false-positive behaviour.
+
+The important requirements are:
+
+- Pinned versions.
+- Explicit configuration.
+- No silent disabling of problematic checks.
+- Justified suppressions.
+- No unexplained increase in suppressions.
+- Reproducible local and CI behaviour.
+
+## **10.4 Architecture dependency enforcement**
+
+This deserves its own assurance capability.
+
+The current engineering document already establishes the intended package boundaries.
+
+For example, components should consume another component's public interface rather than accessing its private storage.
+
+I would build automatic checks for:
+
+- Import cycles.
+- Unauthorized package imports.
+- Incorrect dependency directions.
+- Access to private implementation.
+- Unapproved new packages.
+- Missing package ownership.
+- Duplicate responsibility.
+- Prohibited application dependencies.
+
+New packages must be discovered automatically.
+
+The system must not depend on a developer remembering to register every new package.
+
+## **10.5 Security analysis**
+
+I would evaluate:
+
+gosec.
+
+It analyses Go source and SSA representations for security problems, including potential injection and other dangerous data-flow patterns.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+securego/gosec: Go security checker · GitHub+1
+
+
+
+It would complement, not replace, the custom assurance analyzers.
+
+# **11. Type checking, formatting and linting**
+
+These sound ordinary, but I would make them strict.
+
+## **Type checking**
+
+The Go compiler already provides strong static type checking.
+
+We should not introduce unnecessary dynamic typing.
+
+The assurance system should also enforce important project conventions:
+
+- Distinct identifier types.
+- Correct interface usage.
+- No unnecessary `any`.
+- Valid function signatures.
+- Proper context propagation.
+- Controlled external data decoding.
+
+## **Formatting**
+
+`gofmt` remains the formatting authority.
+
+The check must fail if formatting changes are required.
+
+It must not silently format the repository during CI and then report success.
+
+The developer should see that their source is not formatted correctly.
+
+## **Linting**
+
+Linting must not be optional simply because it produces inconvenient findings.
+
+Suppressions need documented reasons.
+
+The system should also prevent an agent from weakening linter settings without approval.
+
+# **12. The quality gate problem — why green must actually mean green**
+
+This is another area where I would be extremely strict.
+
+You mentioned that your old repository sometimes showed green even though important checks were failing.
+
+I consider that a critical engineering failure.
+
+A quality gate that can report success when required checks fail is not a quality gate.
+
+It is a reporting mechanism with a broken decision process.
+
+## **12.1 How I would structure CI**
+
+I would create independent jobs for:
+
+- Formatting and source hygiene.
+- Static analysis.
+- Architecture enforcement.
+- Unit and integration tests.
+- Test-evidence verification.
+- Coverage verification.
+- Mutation testing where appropriate.
+- Hardcoding detection.
+- Security checks.
+- Dependency checks.
+- Workflow integrity.
+
+Then I would establish one required aggregate gate.
+
+**Proposed CI enforcement**
+
+**Pull request or main-branch push**
+
+Formatting
+
+Static analysis
+
+Tests and evidence
+
+Coverage
+
+Hardcoding detection
+
+Architecture
+
+Security
+
+Supply chain
+
+**Required assurance aggregator**
+
+Evaluates the actual result of every required job.
+
+**PASS**
+
+All required checks succeeded.
+
+**FAIL**
+
+Any required check failed, skipped or was cancelled.
+
+The aggregate job must run even when preceding jobs fail.
+
+It must inspect the actual results.
+
+A skipped required job must not accidentally become a successful overall outcome.
+
+GitHub explicitly documents the potential for skipped and conditional jobs to interfere with required status checks, and recommends appropriate `always()` handling for dependent jobs.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://docs.github.com\&sz=32)
+
+GitHub Docs
+
+
+
+## **12.2 No swallowed failures**
+
+I would explicitly test against:
+
+- `continue-on-error` hiding failures.
+- Commands followed by `|| true`.
+- Commands whose exit codes are ignored.
+- Empty test execution.
+- Missing reports.
+- Truncated reports.
+- Skipped tests.
+- Cancelled jobs.
+- Missing required jobs.
+- Misconfigured conditions.
+- Incorrect required-check names.
+
+The gate itself needs adversarial tests.
+
+## **12.3 Gate canaries**
+
+This is one of my strongest recommendations.
+
+Every important gate should have a deliberately broken fixture.
+
+For example:
+
+The formatting gate receives badly formatted source.
+
+It must fail.
+
+The architecture gate receives an illegal import.
+
+It must fail.
+
+The hardcoding detector receives a known prohibited implementation.
+
+It must fail.
+
+The test auditor receives a failed test report.
+
+It must fail.
+
+The security gate receives a known security fixture.
+
+It must detect the issue.
+
+These are not ordinary application tests.
+
+They are tests of the enforcement system itself.
+
+**If a gate cannot prove that it detects a known violation, I would not trust that gate.**
+
+# **13. CI/CD security and GitHub protection**
+
+The CI pipeline is itself part of the attack surface.
+
+A coding agent can modify:
+
+- The workflow.
+- The detector.
+- The thresholds.
+- The lint configuration.
+- The exception ledger.
+- The test harness.
+- The security configuration.
+
+If it can weaken these mechanisms and still merge its changes, the entire assurance system is vulnerable.
+
+Therefore, I would establish a protected assurance boundary.
+
+## **13.1 Workflow security**
+
+Every workflow should have:
+
+- Minimal token permissions.
+- Explicit permissions.
+- Full commit-SHA pinning for third-party actions.
+- Disabled checkout credential persistence.
+- Bounded execution time.
+- Controlled concurrency.
+- No unnecessary secrets.
+- No untrusted pull-request code executing in privileged contexts.
+
+## **13.2 Protected assurance files**
+
+I would establish an owner-controlled list of sensitive paths.
+
+This includes:
+
+- `.github/workflows/`
+- `.wax/`
+- The detector implementation.
+- Detector test fixtures.
+- Exception policies.
+- Threshold configurations.
+- Architecture enforcement configuration.
+- Quality gate definitions.
+
+Any changes to these areas must require the appropriate owner approval.
+
+I would also ensure that the agent identity cannot bypass the protection.
+
+This is essential.
+
+A coding agent should not have administrative authority to rewrite the very rules that constrain its work.
+
+## **13.3 Avoid dangerous workflow privileges**
+
+I would be particularly careful with `pull_request_target`.
+
+It can provide useful privileged workflow behaviour, but GitHub documents it as a high-risk event requiring strict security controls.
+
+My default preference would be to avoid it unless there is a demonstrable requirement.
+
+If it is unavoidable, the workflow must not execute untrusted pull-request code, and permissions and secrets must be tightly restricted.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://docs.github.com\&sz=32)
+
+GitHub Docs+1
+
+
+
+## **13.4 Repository-level settings**
+
+I would verify:
+
+- Main branch protection.
+- Required pull requests.
+- Required assurance status.
+- Owner approval for protected assurance changes.
+- No force pushes.
+- No branch deletion.
+- No agent bypass.
+- Dependabot settings.
+- Secret scanning availability.
+- Code scanning availability.
+
+GitHub's security features have different plan and repository-visibility requirements.
+
+Public repositories have access to some free security capabilities, while other features require additional products. We must verify the actual settings rather than assume everything is available.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://docs.github.com\&sz=32)
+
+GitHub Docs+2
+
+
+
+# **14. Dependency and software supply-chain security**
+
+This is not optional.
+
+A repository can have excellent application code and still become vulnerable through its dependencies or build process.
+
+I would establish a complete dependency assurance process.
+
+## **14.1 Dependency integrity**
+
+The system should verify:
+
+- Dependency versions.
+- Module checksums.
+- Unexpected dependency changes.
+- Unapproved dependencies.
+- Vulnerable dependencies.
+- Unmaintained or abandoned dependencies.
+- Dependency provenance.
+- License compatibility.
+
+`go mod verify` should be part of the verification process.
+
+The checksum database should remain enabled.
+
+No vendoring without approval.
+
+No unexplained dependencies.
+
+## **14.2 Vulnerability analysis**
+
+I would use govulncheck.
+
+It is particularly useful because it analyses whether vulnerable functions are actually reachable through the application's call graph.
+
+That provides more useful information than simply reporting every vulnerable package that appears somewhere in the dependency graph.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://go.dev\&sz=32)
+
+The Go Programming Language+1
+
+
+
+## **14.3 Software Bill of Materials**
+
+I would introduce an SBOM generation process.
+
+An SBOM identifies the software components and dependencies used in a build or release.
+
+My primary candidate would be:
+
+Syft.
+
+[Syft official repository](https://github.com/anchore/syft?utm_source=chatgpt.com)
+
+It supports Go dependency discovery and can produce formats including CycloneDX and SPDX.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub+1
+
+
+
+I would generate an SBOM for release artifacts and retain it as part of release evidence.
+
+## **14.4 License verification**
+
+I would evaluate:
+
+go-licenses.
+
+[go-licenses repository](https://github.com/google/go-licenses?utm_source=chatgpt.com)
+
+It can inspect Go dependency trees and report the licenses associated with packages.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+GitHub
+
+
+
+A license policy should be approved by the owner.
+
+The tool must not invent the project's license policy.
+
+## **14.5 Secret scanning**
+
+WaxPrep's repository is public.
+
+We should assume that repository contents can be inspected by anyone.
+
+I would establish:
+
+- Secret scanning.
+- Credential detection.
+- Push protection where available.
+- Historical secret exposure review.
+- Credential revocation procedures.
+- Environment-variable safety.
+- Log redaction.
+
+An important distinction:
+
+Deleting a leaked secret from a file does not necessarily make the credential safe.
+
+The credential must be revoked or rotated.
+
+# **15. Test-evidence verification**
+
+This is another subsystem I would build rather than rely on raw terminal output.
+
+The assurance system should have a way to establish whether the test run genuinely completed.
+
+I would use Go's JSON test output.
+
+The Go command supports JSON-formatted test events, which can be processed programmatically.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://pkg.go.dev\&sz=32)
+
+Go Packages+1
+
+
+
+The auditor should establish:
+
+- Did the expected packages execute?
+- Did tests actually start?
+- Did every started test reach a terminal result?
+- Did any test fail?
+- Did any test skip?
+- Were there packages without tests?
+- Was the report complete?
+- Was the report truncated?
+- Were there unexpected errors?
+- Did the test command itself exit successfully?
+
+One important improvement over the earlier PR implementation:
+
+I would compare the reported packages against the package inventory expected from the actual test command.
+
+A report that contains five successful packages does not prove that all ten expected packages were tested.
+
+The auditor must not accept incomplete evidence.
+
+I would also ensure the auditor itself is tested with deliberately malformed and incomplete reports.
+
+# **16. Concurrency and race testing**
+
+WaxPrep will eventually contain background jobs, scheduling, messaging, retrieval and other concurrent operations.
+
+Concurrency bugs can be particularly difficult to identify.
+
+I would establish race testing now.
+
+Go's race detector requires cgo and, on non-Darwin systems, a C compiler.
+
+That does not conflict with the current production rule that builds must use cgo off.
+
+We can maintain separate configurations:
+
+- Production builds: cgo disabled.
+- Race-enabled testing: cgo enabled with a suitable compiler.
+
+This is supported by the official Go race detector documentation.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://go.dev\&sz=32)
+
+The Go Programming Language
+
+
+
+I would also investigate goroutine-leak detection.
+
+A candidate is goleak.
+
+It can help identify unexpected goroutines remaining after tests.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://github.com\&sz=32)
+
+uber-go/goleak: Goroutine leak detector · GitHub
+
+
+
+This is especially useful when we eventually introduce workers and scheduling.
+
+# **17. Reproducible builds and integrity**
+
+A build should not produce unexplained differences when the same source and toolchain are used under the same controlled conditions.
+
+I would introduce reproducibility checks.
+
+The objective is to verify that:
+
+- The toolchain is pinned.
+- Dependencies are controlled.
+- Build inputs are known.
+- Unexplained environmental data is excluded.
+- Build outputs can be compared.
+- Module verification succeeds.
+
+Go supports build flags such as `-trimpath`, which are useful in reproducible-build workflows.
+
+I would compare repeated builds in a controlled CI environment.
+
+I would also retain build metadata.
+
+This becomes useful when investigating:
+
+- Supply-chain incidents.
+- Unexpected dependency changes.
+- Build-environment differences.
+- Compromised release processes.
+
+# **18. How I would organize the complete implementation**
+
+Now I want to move from research to construction.
+
+I would not attempt to implement everything in one enormous development operation.
+
+That would introduce the same architectural problems we are trying to eliminate.
+
+I would divide Stage 02 internally into coordinated construction workstreams.
+
+These are not additional roadmap stages.
+
+They are internal implementation units within Stage 02.
+
+## **Workstream A — Assurance architecture**
+
+First, establish:
+
+- Assurance responsibilities.
+- Gate ownership.
+- Test-evidence contracts.
+- Finding representation.
+- Exception representation.
+- Package discovery.
+- Report structure.
+- Enforcement boundaries.
+
+The assurance package should have a clear responsibility.
+
+It should not become an application feature or an alternative architecture framework.
+
+## **Workstream B — Testing infrastructure**
+
+Build:
+
+- Unit-test conventions.
+- Test execution.
+- Test-report generation.
+- Test-evidence auditing.
+- Integration test support.
+- Regression test conventions.
+- E2E test support.
+- Property-testing infrastructure.
+- Fuzz-test infrastructure.
+
+## **Workstream C — Static analysis and architecture enforcement**
+
+Build:
+
+- Formatting enforcement.
+- Type and lint checks.
+- Static analysis.
+- Dependency rules.
+- Package ownership validation.
+- Import-boundary validation.
+- New-package discovery.
+
+## **Workstream D — Universal hardcoding detection**
+
+Build the six-layer architecture described earlier.
+
+This workstream needs its own independent acceptance process.
+
+## **Workstream E — Mutation and coverage assurance**
+
+Build:
+
+- Coverage collection.
+- Per-package coverage reports.
+- Coverage floors.
+- Coverage ratchets.
+- Mutation-testing evaluation.
+- Mutation execution.
+- Surviving-mutant reporting.
+
+## **Workstream F — Security and supply chain**
+
+Build:
+
+- Vulnerability scanning.
+- Secret scanning.
+- Dependency verification.
+- SBOM generation.
+- License verification.
+- Workflow security checks.
+- Reproducible build checks.
+
+## **Workstream G — CI enforcement**
+
+Bring everything together.
+
+Build:
+
+- Pull-request workflows.
+- Main-branch verification.
+- Nightly deep verification.
+- Required aggregate gate.
+- Gate canaries.
+- Protected-path enforcement.
+- Evidence retention.
+
+# **19. The exact order I would follow**
+
+I would use the following internal construction sequence.
+
+1. **Establish the assurance contract**
+
+   Define what the system must detect, what constitutes a pass, what constitutes a failure, and which evidence is required.
+
+   No detector implementation before the detection policy is clear.
+2. **Build the gate foundation**
+
+   Create the assurance runner, result structure, report handling and aggregate failure semantics.
+
+   Test the gate with deliberately failing fixtures.
+3. **Build test-evidence verification**
+
+   Make sure empty, incomplete, failed, skipped and unexpected test executions cannot be accepted as successful.
+4. **Build static and architecture enforcement**
+
+   Establish package discovery, import rules, type checking, formatting and lint enforcement.
+5. **Build the hardcoding detector's structural foundations**
+
+   Implement content boundaries, source analysis, data-flow analysis and repository-wide asset inspection.
+6. **Build adversarial detector verification**
+
+   Create the prohibited implementation corpus, legitimate negative controls and independent evasion tests.
+7. **Build coverage and mutation enforcement**
+
+   Run the tool evaluation, establish package floors and introduce a controlled mutation-score ratchet.
+8. **Build fuzzing and property verification**
+
+   Fuzz the detector, evidence auditor, configuration processing and architecture checks.
+9. **Build security and supply-chain verification**
+
+   Add vulnerability scanning, secret scanning, SBOM and license checks.
+10. **Integrate and attack the complete CI system**
+
+    Test failed jobs, skipped jobs, modified workflows, weakened rules, missing reports and bypass attempts.
+11. **Conduct independent acceptance testing**
+
+    A separate reviewer receives the implementation and attempts to defeat it without relying on the implementation author's explanations.
+
+This order is deliberate.
+
+I want the enforcement foundation established before the more complicated detector is trusted.
+
+Otherwise, we could build an excellent detector and still have no reliable mechanism to ensure it actually runs.
+
+# **20. What I would specifically change from the previous PR #6 and PR #8 implementations**
+
+I want to be very direct here.
+
+I would preserve some ideas but reject several implementation decisions.
+
+**First: Automatic package discovery must replace permissive package registration.**
+
+A newly created package must be protected by default.
+
+Unknown package classifications must fail closed.
+
+**Second: The detector must not exclude itself from every meaningful check.**
+
+The previous structural implementations excluded the assurance package and checker from portions of source scanning.
+
+That is understandable as an attempt to prevent false positives, but it creates a self-protection gap.
+
+I would separate the assurance tool's own technical policy from application-policy analysis.
+
+The detector's implementation must be independently tested.
+
+It should also be checked by an independent source and workflow verification mechanism.
+
+**Third: Behavioural testing must inspect decision traces.**
+
+Counting model calls is insufficient.
+
+The harness must capture meaningful changes in routing, tool selection, templates, classification and other decision behaviour.
+
+**Fourth: Opaque types must be combined with enforceable access restrictions.**
+
+An exported method cannot become restricted merely because its documentation says that only one package should call it.
+
+**Fifth: The detector must inspect more than Go source.**
+
+Prompts, templates, embedded files and configuration need explicit coverage.
+
+**Sixth: Mutation testing must become a real acceptance mechanism.**
+
+A mutation threshold of zero is not meaningful enforcement.
+
+**Seventh: The assurance system must test its own weaknesses.**
+
+Every important gate needs negative controls.
+
+Every detector rule needs adversarial fixtures.
+
+Every known evasion must remain in the regression corpus.
+
+**Eighth: No unverified success claims.**
+
+A local check passing is not evidence that GitHub Actions works.
+
+A GitHub Actions workflow existing is not evidence that the required branch protection is active.
+
+A coverage report is not proof of meaningful testing.
+
+Every acceptance claim must have corresponding evidence.
+
+# **21. What I would consider a successful Stage 02**
+
+I would not accept Stage 02 because the repository contains an assurance folder and a few workflows.
+
+I would require the complete system to demonstrate its effectiveness.
+
+Here are the acceptance requirements I would enforce.
+
+## **A. Testing infrastructure**
+
+- Unit tests execute successfully.
+- Integration test infrastructure works.
+- Contract-testing infrastructure works.
+- Regression scenarios are retained.
+- End-to-end assurance scenarios execute.
+- Property-testing infrastructure is verified.
+- Fuzz-testing infrastructure is verified.
+- Empty test execution is rejected.
+- Skipped tests are accounted for.
+- Incomplete test reports are rejected.
+- Test failures cannot be hidden.
+
+## **B. Coverage and mutation**
+
+- Coverage includes all applicable production packages.
+- Every production package has an explicit testing classification.
+- Coverage floors are enforced.
+- Coverage reductions are controlled.
+- Mutation testing has been evaluated and selected.
+- Mutation execution works.
+- Surviving mutations are reported.
+- Critical assurance components have meaningful mutation thresholds.
+- Mutations cannot be silently excluded.
+
+## **C. Static analysis and architecture**
+
+- Formatting is enforced.
+- Type checking is enforced.
+- Linting is enforced.
+- Static analysis is enforced.
+- Import cycles are rejected.
+- Unauthorized dependencies are rejected.
+- New packages are discovered automatically.
+- Unknown packages cannot silently escape analysis.
+- Architecture violations fail the quality gate.
+
+## **D. Universal hardcoding detector**
+
+- The detector uses multiple independent strategies.
+- Student-derived data flows are investigated.
+- Disguised dictionaries are tested.
+- Encoded and indirect implementations are tested.
+- Helper-function evasions are tested.
+- Cross-package evasions are tested.
+- Prompt-level evasions are tested.
+- External configuration evasions are tested.
+- Legitimate technical policies are accepted.
+- False positives are measured.
+- Known evasions are permanently retained.
+- The detector is tested against attempts to weaken itself.
+- Future relevant packages are protected automatically.
+
+## **E. Security and supply chain**
+
+- Dependency verification works.
+- Vulnerability analysis works.
+- Secret scanning is configured.
+- License verification works.
+- SBOM generation works.
+- Workflow permissions are controlled.
+- Third-party actions are pinned.
+- Build reproducibility is verified.
+
+## **F. CI and enforcement**
+
+- All required workflows execute.
+- Failed jobs cause the aggregate gate to fail.
+- Skipped required jobs cannot produce false success.
+- Cancelled jobs cannot be accepted as successful.
+- Gate canaries pass.
+- Protected assurance files require owner approval.
+- Agent identities cannot bypass the rules.
+- Local and CI checks use consistent enforcement logic.
+
+## **G. Independent verification**
+
+This is non-negotiable.
+
+A separate reviewer must attempt to:
+
+- Introduce a prohibited student classifier.
+- Hide it behind a helper.
+- Hide it behind a data structure.
+- Hide it in configuration.
+- Introduce an unregistered package.
+- Weaken a detector rule.
+- Weaken a CI workflow.
+- Reduce a threshold.
+- Remove a regression fixture.
+- Make a failing test appear successful.
+
+The implementation must demonstrate that these attempts are detected or blocked.
+
+I would also require legitimate negative controls so that the system does not simply reject everything.
+
+# **22. Important technical decisions I would seek approval for**
+
+WaxPrep's engineering rules require owner approval for new third-party dependencies.
+
+I would respect that.
+
+I would not quietly add libraries just because they are convenient.
+
+My initial technology recommendations are:
+
+**Go standard testing**
+
+Standard library
+
+Unit, integration and regression testing foundations.
+
+**Go native fuzzing**
+
+Standard library
+
+Input mutation and fuzz execution.
+
+**go/analysis**
+
+golang.org/x/tools
+
+Custom AST and type-aware analyzers.
+
+**Staticcheck**
+
+Third-party tool
+
+Additional Go static analysis.
+
+**golangci-lint**
+
+Third-party tool
+
+Coordinated lint enforcement.
+
+**Gremlins / Ooze**
+
+Third-party tool
+
+Mutation-testing bake-off.
+
+**govulncheck**
+
+Go security tooling
+
+Go dependency vulnerability analysis.
+
+**gosec**
+
+Third-party tool
+
+Go security static analysis.
+
+**Syft**
+
+Third-party tool
+
+SBOM generation.
+
+**go-licenses**
+
+Third-party tool
+
+License verification.
+
+I would prefer Go's native facilities wherever they are sufficient.
+
+For additional tools, I would evaluate:
+
+- Maintenance activity.
+- Compatibility with Go 1.27.
+- License.
+- Security history.
+- Reproducibility.
+- Performance.
+- Dependency impact.
+- Long-term maintainability.
+
+For the custom analyzer, `golang.org/x/tools` is a particularly relevant candidate. I would request approval for the necessary tooling dependency rather than introduce it silently into the application architecture.
+
+The current repository's dependency policy must remain authoritative.
+
+# **23. The most important long-term consideration: Future-proofing**
+
+Now, let me return to the concern that started this entire discussion.
+
+You do not want a detector that works only for the code that exists today.
+
+You want something that protects systems that have not yet been built.
+
+I agree.
+
+That changes how I would design package discovery and policy enforcement.
+
+## **23.1 No manual registration as the default**
+
+When an agent creates a new package, the assurance system should discover it.
+
+It should not wait for someone to add it to a list.
+
+A new package should automatically receive the conservative default protection profile.
+
+If the assurance system cannot establish its classification, it should fail rather than silently ignore the package.
+
+## **23.2 Protection must follow data, not package names**
+
+Imagine a future component with a name that does not contain the words student, memory, teacher or intelligence.
+
+It might still receive student-derived information.
+
+The detector must recognise its data relationships.
+
+Protection should follow data provenance and actual dependencies, not merely package names.
+
+This is critical.
+
+## **23.3 No single detector technique should become the security boundary**
+
+Suppose we build an excellent AST analyzer.
+
+A developer discovers a way around it.
+
+We should not have to redesign the entire assurance system.
+
+The other layers must still provide protection.
+
+Suppose a developer moves a rule into a prompt.
+
+The repository-wide instruction scanner and behavioural verification should help identify it.
+
+Suppose the developer moves it into a database.
+
+Data provenance and runtime verification should become relevant.
+
+Suppose the developer weakens the detector.
+
+The independent gate and protected-path mechanisms should identify the change.
+
+This is the value of layered protection.
+
+## **23.4 Every evasion should improve the system**
+
+I would make the adversarial corpus cumulative.
+
+A successful attack must result in:
+
+1. A recorded evasion.
+2. A reproducible test.
+3. An analysis of why existing mechanisms failed.
+4. A new or improved detection mechanism.
+5. A permanent regression case.
+6. Verification that legitimate implementations remain accepted.
+
+The detector should become stronger as developers discover new weaknesses.
+
+That is a much better strategy than trying to predict every possible evasion at the beginning.
+
+# **24. What I would actually deliver to WaxPrep**
+
+At the end of implementation, I would expect the following engineering capabilities.
+
+**A central assurance execution system.**
+
+One consistent way to run and evaluate the repository's required quality checks.
+
+**A real test-evidence auditor.**
+
+A system that determines whether tests actually executed and whether the evidence is complete.
+
+**A coverage and mutation verification system.**
+
+A system that measures execution and test effectiveness separately.
+
+**A custom architecture analyser.**
+
+A system that verifies the approved package boundaries.
+
+**A layered universal hardcoding detector.**
+
+A system that examines implementation structure, data flow, repository assets and behaviour.
+
+**A permanent adversarial corpus.**
+
+A collection of known evasions and legitimate negative controls.
+
+**A dependency and security assurance system.**
+
+A system that examines vulnerabilities, licenses, dependencies and supply-chain evidence.
+
+**A protected CI pipeline.**
+
+A system that ensures failed checks cannot silently become successful.
+
+**A reproducible acceptance process.**
+
+A system that records what was checked, what passed, what failed and what remains unverified.
+
+These must work together.
+
+I would not consider them complete merely because their individual commands exist.
+
+# **25. What I would not build**
+
+I want to be equally clear about what I would reject.
+
+I would not build:
+
+- A giant manually maintained student vocabulary dictionary.
+- A list of anticipated student questions.
+- A fixed list of supported nationalities used to infer student behaviour.
+- A predetermined subject-classification engine.
+- A collection of phrase-to-teaching-strategy mappings.
+- A detector that relies exclusively on regular expressions.
+- A detector that only scans Go files.
+- A detector that ignores unknown packages.
+- A detector that trusts its own reports without independent verification.
+- A test suite that pursues 100% coverage without measuring test effectiveness.
+- A mutation-testing system that reports scores but never blocks unacceptable regressions.
+- A CI pipeline that can produce green results after required checks fail.
+- A dependency collection that silently expands the application's architecture.
+- A collection of independent quality scripts with no shared ownership or acceptance mechanism.
+
+I would also avoid premature implementation of Stage 03 or later application infrastructure.
+
+Stage 02 should create the assurance foundation that protects those later stages.
+
+It should not start building their functionality.
+
+# **26. My final engineering assessment**
+
+Bro, if I were presenting this to the leadership of an extremely demanding engineering organisation, this is what I would say.
+
+WaxPrep does not need another ordinary testing setup.
+
+It needs an assurance system designed around the reality of AI-assisted software development.
+
+Traditional engineering checks are necessary, but they are not sufficient.
+
+A compiler can establish that code is valid Go.
+
+A test runner can establish that tests passed.
+
+A coverage tool can establish that statements were executed.
+
+A mutation-testing tool can establish whether particular deliberate changes are detected.
+
+A security scanner can identify known classes of vulnerabilities.
+
+A static analyzer can investigate structural and data-flow properties.
+
+But none of these independently establishes that a future implementation respects every product principle.
+
+That requires a coordinated architecture.
+
+My most important recommendation is to make the universal hardcoding detector a layered, data-flow-aware, adversarially tested subsystem, rather than another collection of word-matching rules.
+
+My second recommendation is to make the quality gates independently verifiable. A system that protects the repository must itself be protected.
+
+My third recommendation is to measure testing effectiveness rather than chase impressive coverage percentages.
+
+My fourth recommendation is to make future-package protection automatic. No future coding agent should be able to escape the assurance system simply by introducing a new directory or moving a decision into another file.
+
+And my fifth recommendation is to treat every successful evasion as an opportunity to improve the system permanently.
+
+**The real objective is not to make it impossible for a developer or coding agent to write bad code. That cannot be guaranteed. The objective is to make prohibited and defective implementations increasingly difficult to introduce, increasingly likely to be detected, and increasingly difficult to merge unnoticed.**
+
+That is what I would build.
+
+# **27. My implementation and repository report**
+
+I want to finish by being completely transparent about what I personally accomplished in this assignment.
+
+**Research and inspection**
+
+Completed
+
+- Examined current `main`.
+- Read the project governance and engineering documents.
+- Inspected previous Stage 02 proposals.
+- Examined actual previous detector implementations.
+- Identified architectural and enforcement weaknesses.
+- Researched Go analysis, fuzzing, mutation testing, security and CI.
+
+  **New implementation**
+
+  Not performed
+- No application files changed.
+- No assurance package added to `main`.
+- No GitHub workflow added.
+- No pull request created.
+- No tests claimed as executed.
+
+  **Stage acceptance**
+
+  Pending
+
+  The complete assurance architecture, detector and independent verification still need to be implemented and tested before Stage 02 can be accepted.
+
+One additional repository issue deserves attention: the earlier PRs #5–#8 are closed and unmerged. Their implementations must be evaluated against this design before any reuse. The existing main branch remains the authoritative starting point.
+
+The repository's current branch is `main`, and the connector reports that the repository is public.
+
+I have not changed anything on GitHub.
+
+# **28. The decision I would defend**
+
+If I had to defend just one decision from this entire research assignment, it would be this:
+
+**Build the detector to investigate how information influences decisions, not to search for particular words.**
+
+That one principle should influence its architecture, testing strategy, data model, package discovery and future improvements.
+
+A developer can change a word.
+
+A developer can change a data structure.
+
+A developer can move logic into another file.
+
+A developer can distribute logic across multiple packages.
+
+But the underlying relationship between student-derived information and a predetermined decision is what we need to investigate.
+
+That is the problem worth solving.
+
+And I would not claim that the first version solves it universally.
+
+I would establish a measurable baseline, attack it, record its weaknesses, improve it and repeat the process throughout WaxPrep's development.
+
+**Stage 02 should become the engineering protection system that every subsequent stage inherits.**
+
+Not another folder.
+
+Not another script.
+
+Not another green badge.
+
+A real assurance system.
+
+That's the work I would put my name behind.
+
+### **Research references**
+
+These are the primary technical references I used to ground the technology recommendations:
+
+1. [Go Analysis Framework](https://golang.org/x/tools/go/analysis?utm_source=chatgpt.com) — custom static analyzers.
+2. [Official Go Fuzzing Documentation](https://go.dev/doc/security/fuzz/?utm_source=chatgpt.com) — native fuzz testing.
+3. [Go Race Detector](https://go.dev/doc/articles/race_detector?utm_source=chatgpt.com) — concurrency verification.
+4. [Gremlins Mutation Testing](https://gremlins.dev/latest/?utm_source=chatgpt.com) — mutation testing.
+5. [Go Vulnerability Management](https://go.dev/doc/security/vuln/?utm_source=chatgpt.com) — dependency vulnerability analysis.
+6. [gosec](https://github.com/securego/gosec?utm_source=chatgpt.com) — Go security analysis.
+7. [Syft](https://github.com/anchore/syft?utm_source=chatgpt.com) — software bill of materials.
+8. [go-licenses](https://github.com/google/go-licenses?utm_source=chatgpt.com) — license verification.
+9. [GitHub Actions Security Guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target?utm_source=chatgpt.com) — privileged workflow protection.
+10. [GitHub Required Status Checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks?utm_source=chatgpt.com) — CI enforcement.
+
+**My final position: Stage 02 deserves to be one of the most rigorously engineered systems in WaxPrep. I would rather spend considerably longer building a detector and quality gate that can withstand deliberate attacks than rush to produce ten impressive-looking checks that a coding agent can bypass.**
+
+
+so bro this is the is for my teammates that is our next face so I'll need you to thank it research then implement it so take your time make use of the sub agent and your skills when needed so you can start so the research has been done now is left for you to know how to implement it so I'll be expecting a lot from you some heavy stuffs from you some crazy fermentations be ambitious Make use of your SOAP agents. Make use of your skills. Like, routine big. You can delete implement as many as you want. Test, test, implement, run, create a new PR. You can also go through the old ones to understand some things. This stuff is a research from my developer. I say this more like a research and implementation plan. So he has done everything for you. Own job now is to know how to write in the code. Please, this is like an open challenge. You have been expecting a lot from you. So take your time. Do not rush, please. Try to understand it first, so I approve. No need to start to make questions.
