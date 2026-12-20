@@ -1,9 +1,17 @@
 package main
 
-import "testing"
+import (
+	"runtime"
+	"strings"
+	"testing"
+)
 
-// TestToolchain is a temporary toolchain check that proves the test runner
-// works. Stage 02 and Stage 03 replace it with real tests.
+// TestToolchain asserts the pinned toolchain family so a toolchain drift is
+// caught by the test suite, not by a surprising build cache. The go.mod pins
+// the exact patch version; this check verifies the major.minor family.
 func TestToolchain(t *testing.T) {
-	t.Log("test runner works")
+	version := runtime.Version()
+	if !strings.HasPrefix(version, "go1.27") {
+		t.Fatalf("toolchain is %s; the module pins the Go 1.27 family", version)
+	}
 }

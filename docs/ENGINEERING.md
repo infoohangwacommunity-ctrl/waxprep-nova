@@ -12,7 +12,7 @@ Go has no separate runtime to install. Production builds run on Linux with cgo o
 
 ## Dependencies
 
-Use Go modules, and commit `go.sum`. Prefer the standard library. Stage 01 has no third-party dependencies. Each later one needs a named stage, a one-line reason and the owner's approval, and is recorded in the approved list below. Do not vendor dependencies. Do not disable the checksum database. `go mod tidy` must leave no changes.
+Use Go modules, and commit `go.sum`. Prefer the standard library. Stages 01 and 02 have no third-party dependencies. Each later one needs a named stage, a one-line reason, a licence on the allow list in `docs/SECURITY-TOOLS.md` and the owner's approval, and is recorded in the approved list below. The `dependencies` map in `.wax/assurance.json` governs every `go.mod` require, and the supply-chain check fails on any disagreement. Do not vendor dependencies. Do not disable the checksum database. `go mod tidy` must leave no changes.
 
 Approved third-party dependencies: none yet.
 
@@ -42,7 +42,25 @@ Never ignore an error. Wrap errors with context as they travel up. Do not log an
 
 ## Commands
 
-Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Linters, race testing and continuous integration arrive in Stage 02.
+Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Race testing runs locally with `go test -race ./...` (a C compiler is needed) and in the nightly workflow.
+
+## Enforcement (Stage 02)
+
+The rules above are enforced, not merely documented. `cmd/waxcheck` runs the assurance system against the contract in `.wax/assurance.json`, and CI runs the same checks through the same code.
+
+- `waxcheck all` runs every source gate, the audited test run, the coverage floors and the supply-chain check locally. Individual checks (`format`, `hygiene`, `architecture`, `hardcoding`, `assets`, `workflow`, `test-evidence`, `coverage`, `ratchet`, `mutate`, `sbom`, `gate`) run alone with the same logic.
+- The aggregate decision is fail-closed: a required check that is missing, duplicated, skipped, cancelled or unknown fails; findings override claimed passes. CI's gate job feeds every job's result through `waxcheck gate`, so a green merge means every check actually ran and passed.
+- Package classification fails closed: a new package that is not in the contract's `packages` map fails the architecture check until it is classified consciously.
+- Coverage floors are per package and may only rise; mutation floors are measured baselines with the same ratchet. Missing evidence is never a pass.
+- Student-derived content is opaque (`internal/assurance/provenance`). Raw content leaves only through the governed `Reveal` (caller verified from the call stack) or the provider transport edge; the architecture check restricts who may reference either.
+- The hardcoding detector combines a taint engine (any string derived from provenance types reaching a fixed decision is a finding, across packages) with structural rules (vocabularies, word-keyed dispatch, word-alternation regexes, encoded and hashed vocabularies, test-literal leaks). The sanctioned patterns are distinct types and named constants; inline word-like literals in plain-string comparisons fail until they are typed, named, excepted or removed. Every exception is a ledger entry with an owner and an expiry, and the ledger may only shrink.
+- The adversarial corpus in `internal/assurance/hardcoding/testdata` binds each evasion fixture to the rule that must catch it. A new evasion becomes a new fixture; a detector regression fails the corpus test.
+- `.wax/**`, `.github/workflows/**`, the gate, the detector and the provenance package are protected paths: changes require owner review (see `.github/CODEOWNERS`).
+- The taint engine runs to a fixed point, bounded by budgets derived from the program's own facts (summary bits, markable variables). Reaching a budget is reported as `HCD-TAINTNONCONVERGENCE` instead of silently stopping short of what content can reach; the same fail-closed rule governs the per-function sweep.
+- Asset inspection fails closed: an asset directory that cannot be walked and a file that cannot be read are findings, not skips, and malformed JSON assets are reported. Discovery walks the whole repository, so a data asset outside the registered roots is a finding until its location is registered or the file is moved.
+- Mutation runs are exclusive and crash-recoverable: the lock marker is created atomically, every mutated file is recorded in a hash manifest with a backup before the first mutant, an interrupted run is recovered and verified on the next start, and a recovery that cannot be completed is a failure, never a successful run.
+- Components that carry student content (the `application` and `contracts` profiles) may not receive it as plain strings: content-shaped parameter and field names must use the opaque provenance types or declared distinct types.
+- Every `go.mod` require needs a governed, licensed approval entry; `waxcheck sbom` verifies the map in both directions and emits the SPDX 2.3 bill of materials. Security-tooling decisions and deferrals are recorded in `docs/SECURITY-TOOLS.md`.
 
 ## Branches and commits
 

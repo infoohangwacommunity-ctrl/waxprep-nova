@@ -1,0 +1,3 @@
+# Owner review is required for changes to the assurance system itself.
+# Agents implement; the owner alone approves changes to enforcement.
+* @infoohangwacommunity-ctrl
