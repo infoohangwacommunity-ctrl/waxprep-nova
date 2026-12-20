@@ -172,8 +172,8 @@ jobs:
         run: |
           go test ./... -count=1 -coverprofile=coverage.out
           BASE_CONFIG=""
-          if git fetch --depth=1 origin main 2>/dev/null; then
-            git show FETCH_HEAD:.wax/assurance.json > /tmp/base-assurance.json
+          if git fetch --depth=1 origin main 2>/dev/null && \
+             git show FETCH_HEAD:.wax/assurance.json > /tmp/base-assurance.json 2>/dev/null; then
             BASE_CONFIG="--base-config /tmp/base-assurance.json"
           fi
           go run ./cmd/waxcheck coverage --profile coverage.out $BASE_CONFIG
