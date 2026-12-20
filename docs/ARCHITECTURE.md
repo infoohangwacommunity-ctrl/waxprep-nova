@@ -59,3 +59,9 @@ Each decision is one dated line. Add a line only after the owner approves the de
 - 2026-12-16 — Stage 01 adds zero third-party dependencies; each later one needs the owner's approval and an entry in `docs/ENGINEERING.md`.
 - 2026-12-16 — Component package names in `docs/ENGINEERING.md` are provisional until the stage that builds each one.
 - 2026-12-16 — The project guide grows from six to seven files by adding `docs/ENGINEERING.md`.
+- 2026-12-20 — The owner directed Stage 02 to begin (task document, PR #9), reconciling the stage pointer while Stage 01 acceptance evidence is recorded in `docs/STATUS.md`.
+- 2026-12-20 — Stage 02 adds `internal/assurance` (with the `gate`, `testevidence`, `provenance`, `hardcoding` and `behavior` packages) and `cmd/waxcheck` as engineering infrastructure; they implement the Stage 02 roadmap responsibility and are not product components.
+- 2026-12-20 — Student-derived content is carried in opaque provenance types; raw content leaves only through stack-verified `Reveal` or the `ProviderRequest` transport edge, and references to both are architecture-checked.
+- 2026-12-20 — Stage 02 adds zero third-party dependencies; the detector and tooling are standard-library only, and external linters and scanners wait for an owner-approved bake-off.
+- 2026-12-20 — Package classification, coverage floors, mutation floors and the exception ledger live in `.wax/assurance.json` (a protected path) and fail closed on unknown packages and missing evidence.
+- 2026-12-20 — CI aggregates nine required jobs through the same `waxcheck gate` library used locally; nightly adds race, fuzz and mutation enforcement.

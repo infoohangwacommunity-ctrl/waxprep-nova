@@ -42,7 +42,20 @@ Never ignore an error. Wrap errors with context as they travel up. Do not log an
 
 ## Commands
 
-Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Linters, race testing and continuous integration arrive in Stage 02.
+Build with `go build ./...`, vet with `go vet ./...`, test with `go test ./...`, and check formatting with `gofmt -l .`, which must print nothing. `go mod tidy` must leave no changes. Race testing runs locally with `go test -race ./...` (a C compiler is needed) and in the nightly workflow.
+
+## Enforcement (Stage 02)
+
+The rules above are enforced, not merely documented. `cmd/waxcheck` runs the assurance system against the contract in `.wax/assurance.json`, and CI runs the same checks through the same code.
+
+- `waxcheck all` runs every source gate, the audited test run and the coverage floors locally. Individual checks (`format`, `hygiene`, `architecture`, `hardcoding`, `assets`, `workflow`, `test-evidence`, `coverage`, `ratchet`, `mutate`, `gate`) run alone with the same logic.
+- The aggregate decision is fail-closed: a required check that is missing, duplicated, skipped, cancelled or unknown fails; findings override claimed passes. CI's gate job feeds every job's result through `waxcheck gate`, so a green merge means every check actually ran and passed.
+- Package classification fails closed: a new package that is not in the contract's `packages` map fails the architecture check until it is classified consciously.
+- Coverage floors are per package and may only rise; mutation floors are measured baselines with the same ratchet. Missing evidence is never a pass.
+- Student-derived content is opaque (`internal/assurance/provenance`). Raw content leaves only through the governed `Reveal` (caller verified from the call stack) or the provider transport edge; the architecture check restricts who may reference either.
+- The hardcoding detector combines a taint engine (any string derived from provenance types reaching a fixed decision is a finding, across packages) with structural rules (vocabularies, word-keyed dispatch, word-alternation regexes, encoded and hashed vocabularies, test-literal leaks). The sanctioned patterns are distinct types and named constants; inline word-like literals in plain-string comparisons fail until they are typed, named, excepted or removed. Every exception is a ledger entry with an owner and an expiry, and the ledger may only shrink.
+- The adversarial corpus in `internal/assurance/hardcoding/testdata` binds each evasion fixture to the rule that must catch it. A new evasion becomes a new fixture; a detector regression fails the corpus test.
+- `.wax/**`, `.github/workflows/**`, the gate, the detector and the provenance package are protected paths: changes require owner review (see `.github/CODEOWNERS`).
 
 ## Branches and commits
 
