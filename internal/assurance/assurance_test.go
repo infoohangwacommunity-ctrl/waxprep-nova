@@ -513,6 +513,94 @@ func TestAssetLegitimateConfigPasses(t *testing.T) {
 	}
 }
 
+// ---- asset inspection fail-closed ----
+
+// TestAssetInspectionFailsClosed proves an unreadable asset file and an
+// unwalkable asset directory are explicit findings, never silent skips: an
+// uninspectable implementation asset must not be counted as clean.
+func TestAssetInspectionFailsClosed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root reads through mode bits; permission test is not meaningful")
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".wax"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unreadable file inside a registered root.
+	unreadable := filepath.Join(root, ".wax", "sealed.json")
+	if err := os.WriteFile(unreadable, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o644) })
+	res := CheckAssets(context.Background(), root, &Config{})
+	if res.Status != gate.StatusFail || !hasRule(res, RuleAssetInspectError) {
+		t.Fatalf("unreadable asset file must fail closed: %+v", res)
+	}
+
+	// Unwalkable directory inside a registered root.
+	vault := filepath.Join(root, ".wax", "vault")
+	if err := os.MkdirAll(vault, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, "x.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unreadable, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(vault, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(vault, 0o755) })
+	res = CheckAssets(context.Background(), root, &Config{})
+	if res.Status != gate.StatusFail || !hasRule(res, RuleAssetInspectError) {
+		t.Fatalf("unwalkable asset directory must fail closed: %+v", res)
+	}
+}
+
+// TestAssetMalformedJSONFailsClosed proves a malformed JSON asset is
+// reported instead of being silently downgraded to the text rules.
+func TestAssetMalformedJSONFailsClosed(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		".wax/rules.json": `{"broken": `,
+	})
+	res := CheckAssets(context.Background(), root, &Config{})
+	if res.Status != gate.StatusFail || !hasRule(res, RuleAssetInspectError) {
+		t.Fatalf("malformed JSON asset must fail closed: %+v", res)
+	}
+}
+
+// TestAssetDiscoveryFindsUnregisteredLocations proves the scanner walks the
+// whole repository tree, so an asset-like file outside every registered root
+// is reported instead of being invisible, and a registered tree stays clean.
+func TestAssetDiscoveryFindsUnregisteredLocations(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"go.mod":                         "module tm\n\ngo 1.27\n",
+		"internal/app/seed/prompts.json": `[{"trigger": "a", "category": "b"}, {"trigger": "c", "category": "d"}]`,
+	})
+	res := CheckAssets(context.Background(), root, &Config{})
+	if res.Status != gate.StatusFail || !hasRule(res, RuleAssetUnregistered) {
+		t.Fatalf("asset outside the registered roots must be reported: %+v", res)
+	}
+
+	clean := writeTree(t, map[string]string{
+		"go.mod":             "module tm\n\ngo 1.27\n",
+		".wax/settings.json": `{"retry-count": 3}`,
+		"README.md":          "# tm\n",
+	})
+	res = CheckAssets(context.Background(), clean, &Config{})
+	if res.Status != gate.StatusPass {
+		t.Fatalf("a tree with only registered assets must pass: %+v", res)
+	}
+}
+
 // ---- config validation canaries ----
 
 func validConfigJSON() string {
