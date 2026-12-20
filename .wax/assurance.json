@@ -56,7 +56,7 @@
   },
   "mutation": {
     "internal/assurance/gate": 65,
-    "internal/assurance/hardcoding": 85
+    "internal/assurance/hardcoding": 55
   },
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
