@@ -65,3 +65,9 @@ Each decision is one dated line. Add a line only after the owner approves the de
 - 2026-12-20 — Stage 02 adds zero third-party dependencies; the detector and tooling are standard-library only, and external linters and scanners wait for an owner-approved bake-off.
 - 2026-12-20 — Package classification, coverage floors, mutation floors and the exception ledger live in `.wax/assurance.json` (a protected path) and fail closed on unknown packages and missing evidence.
 - 2026-12-20 — CI aggregates nine required jobs through the same `waxcheck gate` library used locally; nightly adds race, fuzz and mutation enforcement.
+- 2026-12-21 — The project guide grows from seven to eight files by adding `docs/SECURITY-TOOLS.md`, the Stage 02 security-tool bake-off record, with the owner's approval.
+- 2026-12-21 — Taint analysis is convergence-based: propagation runs to a fixed point bounded by budgets derived from the program's own facts, and non-convergence is the fail-closed finding `HCD-TAINTNONCONVERGENCE`, never a silent stop.
+- 2026-12-21 — Asset inspection fails closed on unwalkable directories, unreadable files and malformed JSON; discovery walks the repository so data assets must live in registered, inspected roots.
+- 2026-12-21 — Mutation runs are exclusive (atomic lock marker) and crash-recoverable (hash manifest, backups, verified restoration); a failed recovery is never reported as a successful run.
+- 2026-12-21 — Student-originated content enters components as opaque provenance types or declared distinct types; content-shaped plain-string parameters and struct fields fail the architecture check in application and contracts packages.
+- 2026-12-21 — Supply-chain enforcement: `go.mod` requires need governed, licensed approvals (permissive allow list in `docs/SECURITY-TOOLS.md`), `waxcheck sbom` emits SPDX 2.3 and becomes the tenth required check, and nightly runs the official govulncheck at v1.11.0.

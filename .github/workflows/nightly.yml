@@ -53,7 +53,7 @@ jobs:
 
   mutation:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -67,11 +67,50 @@ jobs:
       - name: Mutation testing (gate + detector)
         run: go run ./cmd/waxcheck mutate
 
+  vuln:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vulnerability scan (govulncheck, pinned)
+        run: |
+          # Official Go team scanner; call-graph aware so only reachable
+          # vulnerabilities are reported. Version pinned; the go command
+          # verifies the module against the checksum database.
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+
+  sbom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Dependency approvals and SPDX SBOM
+        run: |
+          go run ./cmd/waxcheck sbom --out /tmp/sbom.spdx.json
+          sha256sum /tmp/sbom.spdx.json
+
   gate:
     name: nightly gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [race, fuzz, mutation]
+    needs: [race, fuzz, mutation, vuln, sbom]
     if: always()
     steps:
       - name: Check out source
@@ -101,6 +140,10 @@ jobs:
             --require race \
             --require fuzz \
             --require mutation \
+            --require vuln \
+            --require sbom \
             --check race=$(map '${{ needs.race.result }}') \
             --check fuzz=$(map '${{ needs.fuzz.result }}') \
-            --check mutation=$(map '${{ needs.mutation.result }}')
+            --check mutation=$(map '${{ needs.mutation.result }}') \
+            --check vuln=$(map '${{ needs.vuln.result }}') \
+            --check sbom=$(map '${{ needs.sbom.result }}')

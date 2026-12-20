@@ -139,6 +139,12 @@ func RunAllGates(ctx context.Context, opts RunOptions) ([]gate.CheckResult, erro
 		return results, nil
 	}
 	results = append(results, CheckCoverage(ctx, cfg, profilePath))
+	// Supply-chain: dependency approvals and the SPDX bill of materials.
+	sbom, err := RunSBOM(ctx, opts.Root, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("supply-chain: %w", err)
+	}
+	results = append(results, sbom.Check)
 	return results, nil
 }
 

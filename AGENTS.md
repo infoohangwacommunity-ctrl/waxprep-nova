@@ -24,6 +24,6 @@ Go is the only application language; the rules are in `docs/ENGINEERING.md`. Pyt
 
 ## Documents and handover
 
-The project guide consists of exactly seven files: `README.md`, this file, and `docs/PRODUCT.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/ENGINEERING.md` and `docs/STATUS.md`. Update those files rather than creating extra plans, reports or registries. Ask the owner before expanding the set.
+The project guide consists of exactly eight files: `README.md`, this file, and `docs/PRODUCT.md`, `docs/ROADMAP.md`, `docs/ARCHITECTURE.md`, `docs/ENGINEERING.md`, `docs/SECURITY-TOOLS.md` and `docs/STATUS.md`. Update those files rather than creating extra plans, reports or registries. Ask the owner before expanding the set.
 
 When finishing, update `docs/STATUS.md` with what changed, what was checked and how, what could not be checked, and what remains open. Never claim a check passed without evidence.

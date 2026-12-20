@@ -111,6 +111,24 @@ jobs:
       - name: Workflow security audit
         run: go run ./cmd/waxcheck workflow
 
+  supply-chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Dependency approvals and SPDX SBOM
+        run: |
+          go run ./cmd/waxcheck sbom --out /tmp/sbom.spdx.json
+          sha256sum /tmp/sbom.spdx.json
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -182,7 +200,7 @@ jobs:
     name: assurance gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [format, hygiene, architecture, hardcoding, assets, workflow-audit, build, test-evidence, coverage]
+    needs: [format, hygiene, architecture, hardcoding, assets, workflow-audit, build, test-evidence, coverage, supply-chain]
     if: always()
     steps:
       - name: Check out source
@@ -217,4 +235,5 @@ jobs:
             --check workflow=$(map '${{ needs.workflow-audit.result }}') \
             --check build=$(map '${{ needs.build.result }}') \
             --check test-evidence=$(map '${{ needs.test-evidence.result }}') \
-            --check coverage=$(map '${{ needs.coverage.result }}')
+            --check coverage=$(map '${{ needs.coverage.result }}') \
+            --check supply-chain=$(map '${{ needs.supply-chain.result }}')

@@ -76,6 +76,11 @@ type Config struct {
 	// TransportPackages are packages allowed to reference the opaque
 	// ProviderRequest transport edge (the model gateway, Stage 09).
 	TransportPackages []string `json:"transportPackages"`
+	// Dependencies maps every third-party module required by go.mod to its
+	// SPDX licence identifier. The SBOM check verifies the map against go.mod
+	// exactly: a require without a governed approval, or an approval whose
+	// licence is not on the allow list, fails closed.
+	Dependencies map[string]string `json:"dependencies"`
 	// Exceptions is the governed exception ledger.
 	Exceptions []Exception `json:"exceptions"`
 	// MaxExceptions caps the ledger size so exceptions stay reviewable.
@@ -156,6 +161,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("embeds[%q]: package is not classified", dir)
 		}
 	}
+	for module, licence := range c.Dependencies {
+		if !approvedLicences[licence] {
+			return fmt.Errorf("dependencies[%q]: licence %q is not on the approved licence list", module, licence)
+		}
+	}
 	if c.MaxExceptions < 0 {
 		return errors.New("maxExceptions must not be negative")
 	}
@@ -190,6 +200,19 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// licenceAllowlist is a distinct named type: the declared technical
+// registry of permissive licences a dependency may carry. Copyleft and
+// proprietary licences need an explicit owner decision beyond this list.
+type licenceAllowlist map[string]bool
+
+var approvedLicences = licenceAllowlist{
+	"MIT":          true,
+	"BSD-2-Clause": true,
+	"BSD-3-Clause": true,
+	"Apache-2.0":   true,
+	"ISC":          true,
 }
 
 // Classified returns the profile of a package directory.

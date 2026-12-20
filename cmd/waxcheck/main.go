@@ -5,19 +5,20 @@
 //
 // Subcommands:
 //
-//	all                  run every source gate and aggregate
-//	format               gofmt enforcement
-//	hygiene              source hygiene rules
-//	architecture         package classification and boundaries
-//	hardcoding           universal hardcoding detector
-//	assets               non-Go asset scan
-//	workflow             CI workflow audit
-//	test-evidence        run go test -json and audit the evidence
-//	audit-report FILE    audit an existing go test -json stream
-//	coverage --profile F enforce coverage floors
-//	ratchet --base-config F compare against the base configuration
-//	mutate               mutation testing on configured packages
-//	gate --check NAME=STATUS aggregate external results (CI aggregator)
+//		all                  run every source gate and aggregate
+//		format               gofmt enforcement
+//		hygiene              source hygiene rules
+//		architecture         package classification and boundaries
+//		hardcoding           universal hardcoding detector
+//		assets               non-Go asset scan
+//		workflow             CI workflow audit
+//		test-evidence        run go test -json and audit the evidence
+//		audit-report FILE    audit an existing go test -json stream
+//		coverage --profile F enforce coverage floors
+//		ratchet --base-config F compare against the base configuration
+//	     mutate               mutation testing on configured packages
+//	     sbom                 supply-chain check: verify dependency approvals and emit SPDX
+//	     gate --check NAME=STATUS aggregate external results (CI aggregator)
 package main
 
 import (
@@ -47,6 +48,7 @@ const (
 	subCoverage     = "coverage"
 	subRatchet      = "ratchet"
 	subMutate       = "mutate"
+	subSBOM         = "sbom"
 	subGate         = "gate"
 )
 
@@ -65,7 +67,8 @@ Usage:
   waxcheck audit-report FILE
   waxcheck coverage --profile FILE [--base-config FILE]
   waxcheck ratchet --base-config FILE
-  waxcheck mutate [--max N]
+	waxcheck mutate [--max N]
+  waxcheck sbom [--out FILE]
   waxcheck gate --check NAME=STATUS [--check NAME=STATUS ...]
 `)
 }
@@ -122,6 +125,8 @@ func runFrom(root string, args []string) int {
 		return runRatchet(ctx, root, cfg, args[1:])
 	case subMutate:
 		return runMutate(ctx, root, cfg, args[1:])
+	case subSBOM:
+		return runSBOM(ctx, root, args[1:])
 	case subGate:
 		return runGate(ctx, cfg, args[1:])
 	default:
@@ -254,6 +259,34 @@ func runMutate(ctx context.Context, root string, cfg *assurance.Config, args []s
 		MaxMutantsPerPackage: *max,
 	})
 	return reportOne(result)
+}
+
+// runSBOM verifies dependency approvals and writes the SPDX document.
+func runSBOM(ctx context.Context, root string, args []string) int {
+	fs := flag.NewFlagSet("sbom", flag.ContinueOnError)
+	out := fs.String("out", "", "write the SPDX document to this file instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := assurance.LoadConfigOrDefault(ctx, root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "waxcheck: load config:", err)
+		return 2
+	}
+	res, err := assurance.RunSBOM(ctx, root, cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "waxcheck: sbom:", err)
+		return 2
+	}
+	if *out != "" {
+		if err := os.WriteFile(*out, res.Doc, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "waxcheck: write sbom:", err)
+			return 2
+		}
+	} else {
+		fmt.Print(string(res.Doc))
+	}
+	return reportOne(res.Check)
 }
 
 func runGate(ctx context.Context, cfg *assurance.Config, args []string) int {

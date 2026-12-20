@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -91,6 +92,7 @@ func TestGateCommandPassesWhenAllChecksPass(t *testing.T) {
 		"--check", "assets=pass",
 		"--check", "workflow=pass",
 		"--check", "build=pass",
+		"--check", "supply-chain=pass",
 	)
 	if code != 0 || !strings.Contains(out, "PASS") {
 		t.Fatalf("exit %d, out %q", code, out)
@@ -108,6 +110,7 @@ func TestGateCommandFailsOnSkippedCheck(t *testing.T) {
 		"--check", "assets=pass",
 		"--check", "workflow=pass",
 		"--check", "build=pass",
+		"--check", "supply-chain=pass",
 	)
 	if code != 1 || !strings.Contains(out, "skipped") {
 		t.Fatalf("a skipped required check must fail the gate: exit %d, out %q", code, out)
@@ -137,9 +140,27 @@ func TestGateCommandRequireAddsChecks(t *testing.T) {
 		"--check", "assets=pass",
 		"--check", "workflow=pass",
 		"--check", "build=pass",
+		"--check", "supply-chain=pass",
 	)
 	if code != 1 {
 		t.Fatalf("--require without the result must fail: exit %d", code)
+	}
+}
+
+// TestSBOMCommandOnRepository runs the supply-chain check against the real
+// repository: it must pass, and the written document must be SPDX 2.3 JSON.
+func TestSBOMCommandOnRepository(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "sbom.spdx.json")
+	code, outText := withArgs(t, repoRoot(t), "sbom", "--out", out)
+	if code != 0 {
+		t.Fatalf("sbom must pass on the repository: exit %d, out %q", code, outText)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"spdxVersion": "SPDX-2.3"`) {
+		t.Fatalf("document is not SPDX 2.3:\n%s", data[:200])
 	}
 }
 
@@ -153,6 +174,7 @@ const minimalConfig = `{
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4
 }`

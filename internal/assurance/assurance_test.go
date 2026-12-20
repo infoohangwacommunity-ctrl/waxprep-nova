@@ -222,6 +222,7 @@ func plainContentConfig(t *testing.T, profile string) *Config {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4
 }`, profile)))
@@ -704,6 +705,7 @@ func validConfigJSON() string {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4
 }`
@@ -719,6 +721,7 @@ func TestConfigValidationCanaries(t *testing.T) {
 		{"unknown field", strings.Replace(validConfigJSON(), `"maxExceptions": 4`, `"maxExceptions": 4, "extra": true`, 1)},
 		{"coverage for unclassified", strings.Replace(validConfigJSON(), `"coverage": {"internal/a": 50}`, `"coverage": {"internal/b": 50}`, 1)},
 		{"expired exception", strings.Replace(validConfigJSON(), `"exceptions": []`, `"exceptions": [{"rule": "R", "path": "p", "reason": "r", "owner": "o", "approved": "2026-01-01", "expires": "2026-01-02"}]`, 1)},
+		{"unapproved licence", strings.Replace(validConfigJSON(), `"dependencies": {}`, `"dependencies": {"example.invalid/dep": "GPL-3.0-only"}`, 1)},
 		{
 			"too many exceptions",
 			strings.Replace(strings.Replace(validConfigJSON(), `"exceptions": []`,
@@ -951,6 +954,114 @@ func TestMutationStaleLockWithoutManifestIsHealed(t *testing.T) {
 	}
 	if strings.Contains(res.Detail, "recovered") {
 		t.Fatalf("nothing was mutated, so nothing should be reported recovered: %s", res.Detail)
+	}
+}
+
+// ---- supply-chain canaries ----
+
+// TestSBOMZeroDependenciesPasses proves the supply-chain check passes on a
+// dependency-free module, emits a valid SPDX 2.3 document and reports the
+// module it described.
+func TestSBOMZeroDependenciesPasses(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"go.mod":  "module tmpmod\n\ngo 1.27\n\ntoolchain go1.27.5\n",
+		"LICENSE": "TBD by the owner\n",
+	})
+	res, err := RunSBOM(context.Background(), root, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Check.Status != gate.StatusPass {
+		t.Fatalf("a dependency-free module must pass: %+v", res.Check)
+	}
+	if !strings.Contains(res.Check.Detail, "tmpmod") || !strings.Contains(res.Check.Detail, "SPDX-2.3") {
+		t.Fatalf("unexpected detail: %s", res.Check.Detail)
+	}
+	var doc struct {
+		SPDXVersion string `json:"spdxVersion"`
+		DataLicense string `json:"dataLicense"`
+		Name        string `json:"name"`
+		Packages    []struct {
+			Name             string `json:"name"`
+			LicenseConcluded string `json:"licenseConcluded"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(res.Doc, &doc); err != nil {
+		t.Fatalf("document is not valid JSON: %v", err)
+	}
+	if doc.SPDXVersion != "SPDX-2.3" || doc.DataLicense != "CC0-1.0" || doc.Name != "tmpmod" {
+		t.Fatalf("unexpected SPDX document header: %+v", doc)
+	}
+	if len(doc.Packages) != 1 || doc.Packages[0].Name != "tmpmod" {
+		t.Fatalf("the document must describe exactly the main module: %+v", doc.Packages)
+	}
+}
+
+// TestSBOMUnapprovedRequireFailsClosed proves a go.mod require without a
+// governed approval entry fails the check, and the reverse direction (a
+// stale approval without a require) is reported too.
+func TestSBOMUnapprovedRequireFailsClosed(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"go.mod": "module tmpmod\n\ngo 1.27\n\nrequire example.invalid/lib v1.2.3\n",
+	})
+	res, err := RunSBOM(context.Background(), root, &Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Check.Status != gate.StatusFail || !hasRule(res.Check, RuleSBOMUnapprovedRequire) {
+		t.Fatalf("an unapproved require must fail closed: %+v", res.Check)
+	}
+
+	stale := writeTree(t, map[string]string{
+		"go.mod": "module tmpmod\n\ngo 1.27\n",
+	})
+	res, err = RunSBOM(context.Background(), stale, &Config{Dependencies: map[string]string{"example.invalid/old": "MIT"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Check.Status != gate.StatusFail || !hasRule(res.Check, RuleSBOMStaleApproval) {
+		t.Fatalf("a stale approval entry must be reported: %+v", res.Check)
+	}
+}
+
+// TestSBOMLicencedDependencyPasses proves a governed, licensed dependency
+// lands in the document with its approved licence.
+func TestSBOMLicencedDependencyPasses(t *testing.T) {
+	root := writeTree(t, map[string]string{
+		"go.mod": "module tmpmod\n\ngo 1.27\n\nrequire (\n\texample.invalid/lib v1.2.3 // indirect\n)\n",
+	})
+	cfg := &Config{Dependencies: map[string]string{"example.invalid/lib": "BSD-3-Clause"}}
+	res, err := RunSBOM(context.Background(), root, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Check.Status != gate.StatusPass {
+		t.Fatalf("a licensed approval must pass: %+v", res.Check)
+	}
+	var doc struct {
+		Packages []struct {
+			Name             string `json:"name"`
+			VersionInfo      string `json:"versionInfo"`
+			LicenseConcluded string `json:"licenseConcluded"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(res.Doc, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Packages) != 2 {
+		t.Fatalf("expected the module and the dependency: %+v", doc.Packages)
+	}
+	found := false
+	for _, pkg := range doc.Packages {
+		if pkg.Name == "example.invalid/lib" {
+			found = true
+			if pkg.VersionInfo != "v1.2.3" || pkg.LicenseConcluded != "BSD-3-Clause" {
+				t.Fatalf("dependency package record is wrong: %+v", pkg)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("dependency missing from the document: %+v", doc.Packages)
 	}
 }
 
