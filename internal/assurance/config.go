@@ -1,0 +1,229 @@
+// Package assurance coordinates the Stage 02 engineering-assurance system:
+// one contract, one set of independent checks, one fail-closed aggregate
+// decision. It implements the universal engineering assurance responsibility
+// from docs/ROADMAP.md Stage 02. It is engineering infrastructure, not a
+// product component: it does not teach students, store data or own transport,
+// and it never inspects student content.
+//
+// The checks are: format, hygiene, architecture, hardcoding, test-evidence,
+// coverage, mutation, assets, workflow and the aggregate gate. Every check
+// produces gate.CheckResult values; the gate package owns the decision.
+package assurance
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/gate"
+)
+
+// SchemaVersion is the assurance configuration schema this package reads.
+const SchemaVersion = 2
+
+// profileRegistry is a distinct named type: the declared technical
+// vocabulary of package classifications.
+type profileRegistry map[string]bool
+
+// Known package classifications. Every production package must carry one;
+// unknown packages fail the architecture check closed.
+var knownProfiles = profileRegistry{
+	"command":     true, // cmd/ entry points
+	"tooling":     true, // assurance and build tooling
+	"contracts":   true, // shared content contracts
+	"application": true, // product components from later stages
+}
+
+// Exception is one governed, expiring, owner-approved exception to a rule.
+type Exception struct {
+	Rule     string `json:"rule"`
+	Path     string `json:"path"`
+	Reason   string `json:"reason"`
+	Owner    string `json:"owner"`
+	Approved string `json:"approved"`
+	Expires  string `json:"expires"`
+}
+
+// Config is the machine-readable assurance contract stored at
+// .wax/assurance.json. It embeds the gate contract (required checks,
+// protected paths, failure severity) and adds the assurance configuration:
+// package classification, coverage and mutation floors, embed registration,
+// the provenance access file and the exception ledger. Decoding is strict:
+// unknown fields, trailing data and invalid values are errors, never silent
+// defaults.
+type Config struct {
+	gate.Contract
+	// Packages maps every production package directory to its profile.
+	Packages map[string]string `json:"packages"`
+	// Coverage sets per-package statement-coverage floors. Every internal/
+	// package must have one; a configured package missing from the profile
+	// fails the coverage check closed.
+	Coverage map[string]float64 `json:"coverage"`
+	// Mutation sets per-package mutation-score floors for the nightly
+	// mutation run. Packages without an entry are not mutated.
+	Mutation map[string]float64 `json:"mutation"`
+	// Embeds registers every go:embed target with its governed purpose.
+	Embeds map[string]string `json:"embeds"`
+	// ProvenanceAccessFile names the governed reveal allow list.
+	ProvenanceAccessFile string `json:"provenanceAccessFile"`
+	// TransportPackages are packages allowed to reference the opaque
+	// ProviderRequest transport edge (the model gateway, Stage 09).
+	TransportPackages []string `json:"transportPackages"`
+	// Exceptions is the governed exception ledger.
+	Exceptions []Exception `json:"exceptions"`
+	// MaxExceptions caps the ledger size so exceptions stay reviewable.
+	MaxExceptions int `json:"maxExceptions"`
+}
+
+// LoadConfigFile reads, strictly decodes and validates the assurance
+// configuration from disk.
+func LoadConfigFile(ctx context.Context, path string) (*Config, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("assurance: load config: %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("assurance: read config: %w", err)
+	}
+	cfg, err := DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("assurance: config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// DecodeConfig strictly decodes and validates one configuration document.
+func DecodeConfig(r io.Reader) (*Config, error) {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	if err := dec.Decode(new(struct{})); !errors.Is(err, io.EOF) {
+		return nil, errors.New("decode: trailing data after config")
+	}
+	if err := c.Validate(); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// Validate checks the whole configuration.
+func (c *Config) Validate() error {
+	if c == nil {
+		return errors.New("config is nil")
+	}
+	if c.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("schemaVersion %d is not supported (want %d)", c.SchemaVersion, SchemaVersion)
+	}
+	// Reuse the gate contract rules for the embedded half.
+	embedded := c.Contract
+	embedded.SchemaVersion = gate.SchemaVersion
+	if err := embedded.Validate(); err != nil {
+		return fmt.Errorf("gate contract: %w", err)
+	}
+	if len(c.Packages) == 0 {
+		return errors.New("packages must not be empty")
+	}
+	for dir, profile := range c.Packages {
+		if !strings.HasPrefix(dir, "cmd/") && !strings.HasPrefix(dir, "internal/") {
+			return fmt.Errorf("packages[%q]: directory must live under cmd/ or internal/", dir)
+		}
+		if !knownProfiles[profile] {
+			return fmt.Errorf("packages[%q]: unknown profile %q", dir, profile)
+		}
+	}
+	for dir := range c.Coverage {
+		if _, ok := c.Packages[dir]; !ok {
+			return fmt.Errorf("coverage[%q]: package is not classified", dir)
+		}
+	}
+	for dir := range c.Mutation {
+		if _, ok := c.Packages[dir]; !ok {
+			return fmt.Errorf("mutation[%q]: package is not classified", dir)
+		}
+	}
+	for dir := range c.Embeds {
+		if _, ok := c.Packages[dir]; !ok {
+			return fmt.Errorf("embeds[%q]: package is not classified", dir)
+		}
+	}
+	if c.MaxExceptions < 0 {
+		return errors.New("maxExceptions must not be negative")
+	}
+	if len(c.Exceptions) > c.MaxExceptions {
+		return fmt.Errorf("exception ledger has %d entries but maxExceptions is %d",
+			len(c.Exceptions), c.MaxExceptions)
+	}
+	now := time.Now().UTC()
+	seen := make(map[string]bool, len(c.Exceptions))
+	for i, e := range c.Exceptions {
+		if e.Rule == "" || e.Path == "" {
+			return fmt.Errorf("exceptions[%d]: rule and path are required", i)
+		}
+		if strings.TrimSpace(e.Reason) == "" || strings.TrimSpace(e.Owner) == "" {
+			return fmt.Errorf("exceptions[%d] (%s %s): reason and owner are required", i, e.Rule, e.Path)
+		}
+		key := e.Rule + "|" + e.Path
+		if seen[key] {
+			return fmt.Errorf("exceptions[%d]: duplicate entry %s", i, key)
+		}
+		seen[key] = true
+		if _, err := time.Parse("2006-01-02", e.Approved); err != nil {
+			return fmt.Errorf("exceptions[%d]: approved must be YYYY-MM-DD", i)
+		}
+		expiry, err := time.Parse("2006-01-02", e.Expires)
+		if err != nil {
+			return fmt.Errorf("exceptions[%d]: expires must be YYYY-MM-DD", i)
+		}
+		if !expiry.After(now) {
+			return fmt.Errorf("exceptions[%d] (%s %s): expired on %s; renew or remove it",
+				i, e.Rule, e.Path, e.Expires)
+		}
+	}
+	return nil
+}
+
+// Classified returns the profile of a package directory.
+func (c *Config) Classified(dir string) (string, bool) {
+	profile, ok := c.Packages[dir]
+	return profile, ok
+}
+
+// ExceptionFor returns the active exception for a rule and path prefix.
+func (c *Config) ExceptionFor(rule, path string) *Exception {
+	for i, e := range c.Exceptions {
+		if e.Rule != rule {
+			continue
+		}
+		if path == e.Path || strings.HasPrefix(path, e.Path+"/") {
+			return &c.Exceptions[i]
+		}
+	}
+	return nil
+}
+
+// GateContract returns the embedded gate contract for evaluation.
+func (c *Config) GateContract() *gate.Contract {
+	embedded := c.Contract
+	embedded.SchemaVersion = gate.SchemaVersion
+	return &embedded
+}
+
+// SortedPackageDirs returns the classified package directories in order.
+func (c *Config) SortedPackageDirs() []string {
+	dirs := make([]string, 0, len(c.Packages))
+	for dir := range c.Packages {
+		dirs = append(dirs, dir)
+	}
+	sort.Strings(dirs)
+	return dirs
+}

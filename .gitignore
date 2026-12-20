@@ -4,7 +4,7 @@
 *.exe
 *.test
 *.out
-coverage.*
+/coverage.*
 
 # Editors
 .idea/
