@@ -2,7 +2,10 @@ package assurance
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -671,6 +674,196 @@ func TestSourceGatesOnRepository(t *testing.T) {
 		if res.Status != gate.StatusPass {
 			t.Fatalf("gate %s failed on the repository:\n%s", res.Name, FormatResults([]gate.CheckResult{res}))
 		}
+	}
+}
+
+// ---- mutation locking, recovery and interruption ----
+
+// mutationModule builds a tiny module whose four mutants are all killed by
+// its tests, so a passing run also proves the engine executed end to end.
+func mutationModule(t *testing.T) string {
+	t.Helper()
+	return writeTree(t, map[string]string{
+		"go.mod": "module tmpmod\n\ngo 1.27\n\ntoolchain go1.27.5\n",
+		"internal/decide/decide.go": `package decide
+
+func Threshold(x int) bool { return x > 10 && x < 100 }
+
+func Same(a, b string) bool { return a == b }
+`,
+		"internal/decide/decide_test.go": `package decide
+
+import "testing"
+
+func TestThreshold(t *testing.T) {
+	cases := map[int]bool{10: false, 50: true, 100: false, 200: false}
+	for x, want := range cases {
+		if got := Threshold(x); got != want {
+			t.Fatalf("Threshold(%d) = %v, want %v", x, got, want)
+		}
+	}
+}
+
+func TestSame(t *testing.T) {
+	if !Same("a", "a") || Same("a", "b") {
+		t.Fatal("Same is wrong")
+	}
+}
+`,
+	})
+}
+
+// mutationConfig sets a floor the fully-killed module beats.
+func mutationConfig() *Config {
+	return &Config{Mutation: map[string]float64{"internal/decide": 50}}
+}
+
+// deadProcessPID returns the PID of a process that already exited, so lock
+// files can simulate a crashed holder without PID reuse risk in practice.
+func deadProcessPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command("true")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("reaping helper: %v", err)
+	}
+	if cmd.Process == nil {
+		t.Fatal("no process handle")
+	}
+	return cmd.Process.Pid
+}
+
+func writeMutationMarker(t *testing.T, root string, pid int) {
+	t.Helper()
+	marker := filepath.Join(root, filepath.FromSlash(mutationMarker))
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := json.Marshal(mutationLock{PID: pid, Started: "2026-12-21T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, lock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMutationLockIsExclusive proves a live holder blocks a second run: the
+// check-then-create race of the old marker is closed by atomic creation, and
+// the second run reports a lock error instead of stacking runs.
+func TestMutationLockIsExclusive(t *testing.T) {
+	root := mutationModule(t)
+	writeMutationMarker(t, root, os.Getpid())
+	res := CheckMutation(context.Background(), mutationConfig(), MutationOptions{
+		Root: root, MaxMutantsPerPackage: 4, TestTimeout: "2m",
+	})
+	if res.Status != gate.StatusError || !strings.Contains(res.Detail, "another mutation run holds the lock") {
+		t.Fatalf("a live concurrent holder must refuse to run: %+v", res)
+	}
+}
+
+// TestMutationRecoversInterruptedRun simulates a crash mid-mutant: a dead
+// holder, a mutant left on disk, a manifest recording the original hash and
+// a valid backup. The next run must restore the file, say so, run the
+// mutation suite, pass, and leave no artifacts behind.
+func TestMutationRecoversInterruptedRun(t *testing.T) {
+	root := mutationModule(t)
+	decide := filepath.Join(root, "internal", "decide", "decide.go")
+	orig := []byte("package decide\n\nfunc Threshold(x int) bool { return x > 10 && x < 100 }\n\nfunc Same(a, b string) bool { return a == b }\n")
+	mutated := []byte("package decide\n\nfunc Threshold(x int) bool { return x >= 10 && x < 100 }\n\nfunc Same(a, b string) bool { return a == b }\n")
+	backupRel := mutationBackups + "/000-decide.go.orig"
+	if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(mutationBackups)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(backupRel)), orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(mutationManifestDoc{
+		Schema: mutationSchema,
+		Files:  []mutationFileRecord{{Path: "internal/decide/decide.go", SHA256: fileSHA256Bytes(orig), Backup: backupRel}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(mutationManifest)), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(decide, mutated, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeMutationMarker(t, root, deadProcessPID(t))
+
+	res := CheckMutation(context.Background(), mutationConfig(), MutationOptions{
+		Root: root, MaxMutantsPerPackage: 4, TestTimeout: "2m",
+	})
+	if res.Status != gate.StatusPass {
+		t.Fatalf("a recoverable interruption must not fail the run: %+v", res)
+	}
+	if !strings.Contains(res.Detail, "recovered 1 file(s) from an interrupted run") {
+		t.Fatalf("recovery must be reported in the detail: %s", res.Detail)
+	}
+	restored, err := os.ReadFile(decide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restored) != string(orig) {
+		t.Fatalf("tree not restored:\n%s", restored)
+	}
+	for _, leftover := range []string{mutationMarker, mutationManifest, mutationBackups} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(leftover))); err == nil {
+			t.Fatalf("%s must not survive a successful run", leftover)
+		}
+	}
+	_ = fmt.Sprintf
+}
+
+// TestMutationUnrecoverableRunFailsClosed proves a run whose interrupted
+// state cannot be restored is reported as a failure, never as a successful
+// mutation run: the backup is missing and the file is still mutated.
+func TestMutationUnrecoverableRunFailsClosed(t *testing.T) {
+	root := mutationModule(t)
+	decide := filepath.Join(root, "internal", "decide", "decide.go")
+	orig := []byte("package decide\n\nfunc Threshold(x int) bool { return x > 10 && x < 100 }\n\nfunc Same(a, b string) bool { return a == b }\n")
+	mutated := []byte("package decide\n\nfunc Threshold(x int) bool { return x >= 10 && x < 100 }\n\nfunc Same(a, b string) bool { return a == b }\n")
+	manifest, err := json.Marshal(mutationManifestDoc{
+		Schema: mutationSchema,
+		Files:  []mutationFileRecord{{Path: "internal/decide/decide.go", SHA256: fileSHA256Bytes(orig), Backup: mutationBackups + "/missing.orig"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".wax"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(mutationManifest)), manifest, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(decide, mutated, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeMutationMarker(t, root, deadProcessPID(t))
+
+	res := CheckMutation(context.Background(), mutationConfig(), MutationOptions{
+		Root: root, MaxMutantsPerPackage: 4, TestTimeout: "2m",
+	})
+	if res.Status != gate.StatusError || !strings.Contains(res.Detail, "recovery failed") {
+		t.Fatalf("an unrestorable interruption must fail closed: %+v", res)
+	}
+}
+
+// TestMutationStaleLockWithoutManifestIsHealed proves a holder that died
+// before any mutation leaves a safe state: the next run removes the stale
+// marker, needs no recovery note, and proceeds normally.
+func TestMutationStaleLockWithoutManifestIsHealed(t *testing.T) {
+	root := mutationModule(t)
+	writeMutationMarker(t, root, deadProcessPID(t))
+	res := CheckMutation(context.Background(), mutationConfig(), MutationOptions{
+		Root: root, MaxMutantsPerPackage: 4, TestTimeout: "2m",
+	})
+	if res.Status != gate.StatusPass {
+		t.Fatalf("a stale lock without a manifest must heal and run: %+v", res)
+	}
+	if strings.Contains(res.Detail, "recovered") {
+		t.Fatalf("nothing was mutated, so nothing should be reported recovered: %s", res.Detail)
 	}
 }
 
