@@ -50,13 +50,17 @@ During development the adversarial corpus caught a real defect of this change it
 
 `go run ./cmd/waxcheck all` passes end to end on the repository: format, hygiene, architecture, hardcoding (0 findings after the exception ledger), assets, build (cgo-off, `-trimpath`, byte-identical rebuild), test-evidence (228 tests, complete evidence, no skips) and coverage (all six floors met) aggregate to a gate PASS. The test-evidence total of 228 includes the corpus, canary, fuzz-seed, behavioural and compile-fail suites.
 
+### Verification on GitHub's runners (2026-12-20)
+
+The `assurance` workflow ran on the pull request head (commit 98236cb) and passed: all nine check jobs — format, hygiene, architecture, hardcoding, assets, workflow-audit, build (reproducible double-compile), test-evidence, coverage — succeeded, and the fail-closed aggregate gate job aggregated their results and passed. Two real defects were found and fixed by the CI runs themselves: the coverage job's base-config fetch assumed the contract existed on `main` (it does not yet; the fetch is now tolerant), and the gate job initially fed GitHub's raw job-result vocabulary into the gate library, which correctly refused `success` as an unknown status — the workflows now translate GitHub results into the gate's statuses explicitly. Both fixes are commits on the pull request; both were caught by the system itself rather than by a human reviewer. The run is visible at the repository's Actions tab (run 50650266660).
+
 ### Not verified yet
 
-- GitHub Actions has not run; the two workflows, the required-check wiring and the branch-protection settings are unproven until the owner merges and configures them.
-- The nightly mutation, fuzz and race jobs have not executed on a hosted runner.
+- The required-check wiring (making the `assurance gate` job a required status check) and the branch-protection settings are owner setup after merge; without them, a merge button does not depend on the gate.
+- The nightly workflow (race, fuzz, mutation) has not executed on a hosted runner; it is scheduled and will run on its own cadence.
 - No external tooling (golangci-lint, govulncheck, gosec, SBOM, licence check) is wired in; the research document defers those to an owner-approved tool bake-off, and no third-party dependency was added to `go.mod`.
 - The detector's guarantees are measured, not universal: it fails closed on unknown packages and unreadable evidence, and every evasion found extends the corpus, but no static tool can prove the absence of semantic hardcoding. This is recorded in the research and accepted as the engineering basis.
-- An independent red-team review (fresh session attempting novel evasions) is recommended before stage acceptance; the corpus is designed to grow from exactly such sessions.
+- An independent red-team review happened once (sixteen evasions, all closed); repeat sessions before stage acceptance are recommended, and the corpus is designed to grow from exactly such sessions.
 
 ### Open decisions for later stages
 
