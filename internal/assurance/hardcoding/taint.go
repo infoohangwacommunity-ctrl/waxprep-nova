@@ -96,6 +96,11 @@ var opaqueTypeNames = opaqueNameSet{
 // boundary on Reveal references using the same type knowledge.
 func IsOpaqueType(t types.Type) bool { return isOpaqueType(t) }
 
+// IsPlainStringType reports whether t is exactly the predeclared string
+// type. It is exported for the architecture check, which uses the same type
+// knowledge to require content-shaped names to carry declared types.
+func IsPlainStringType(t types.Type) bool { return isPlainStringType(t) }
+
 // isOpaqueType reports whether t is one of the opaque provenance types.
 func isOpaqueType(t types.Type) bool {
 	named, ok := t.(*types.Named)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"io"
 	"os"
@@ -27,7 +28,29 @@ const (
 	RuleArchProviderReq  = "ARCH-PROVIDERREQUEST"
 	RuleArchAccessCtor   = "ARCH-ACCESSCTOR"
 	RuleArchUnregEmbed   = "ARCH-UNREGISTEREDEMBED"
+	RuleArchPlainContent = "ARCH-PLAINCONTENT"
 )
+
+// Profiles whose packages carry student-originated content, declared as
+// named constants: the plain-content rule below applies exactly to these.
+const (
+	profileApplication = "application"
+	profileContracts   = "contracts"
+)
+
+// contentShapeRegistry is a distinct named type: the declared technical
+// registry of parameter and field names that mark content. When a package
+// that carries student content declares one of these names as a plain
+// string, the content bypasses the provenance boundary and every guarantee
+// built on it, so the architecture check requires a declared type instead.
+type contentShapeRegistry map[string]bool
+
+var contentShapedNames = contentShapeRegistry{
+	"msg": true, "message": true, "text": true, "content": true, "body": true,
+	"prompt": true, "reply": true, "utterance": true, "question": true,
+	"answer": true, "studentmessage": true, "studenttext": true,
+	"studentcontent": true,
+}
 
 // provenancePkgDir is the module-relative directory of the provenance
 // package: the only place that may define and govern content access.
@@ -106,6 +129,7 @@ func CheckArchitecture(ctx context.Context, root, modulePath string, cfg *Config
 			checkImports(dir, file, cfg, &res)
 			checkEmbeds(dir, file, cfg, &res)
 			checkAccessRefs(dir, file, unit, allowedReveal, transportAllowed, cfg, &res)
+			checkPlainContent(dir, file, unit, cfg, &res)
 		}
 		if !hasDoc && cfg.ExceptionFor(RuleArchNoComment, dir) == nil {
 			res.Status = gate.StatusFail
@@ -279,6 +303,76 @@ func checkAccessRefs(dir string, file *ast.File, unit *hardcoding.PackageUnit, a
 		}
 		return true
 	})
+}
+
+// checkPlainContent enforces the provenance boundary at the type level: in
+// packages whose profile carries student-originated content (application
+// and contracts), a parameter or struct field with a content-shaped name
+// must not be a plain string. Plain strings let student content enter a
+// component outside the opaque types, which silently drops the strongest
+// taint guarantees; declared distinct types and the provenance types are the
+// sanctioned representations.
+func checkPlainContent(dir string, file *ast.File, unit *hardcoding.PackageUnit, cfg *Config, res *gate.CheckResult) {
+	profile, classified := cfg.Classified(dir)
+	if !classified || (profile != profileApplication && profile != profileContracts) {
+		return
+	}
+	if cfg.ExceptionFor(RuleArchPlainContent, dir) != nil {
+		return
+	}
+	report := func(name string, pos token.Pos, kind string) {
+		p := unit.Fset.Position(pos)
+		res.Status = gate.StatusFail
+		res.Findings = append(res.Findings, gate.Finding{
+			Rule:     RuleArchPlainContent,
+			Severity: gate.SeverityHigh,
+			Package:  dir,
+			File:     dir + "/" + filepath.Base(p.Filename),
+			Line:     p.Line,
+			Message: fmt.Sprintf(
+				"%s %q has a content-shaped name but is a plain string; student-originated content must enter components as opaque provenance types or declared distinct types, not as plain strings",
+				kind, name),
+		})
+	}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Type == nil || d.Type.Params == nil {
+				continue
+			}
+			for _, field := range d.Type.Params.List {
+				if field.Type == nil || !hardcoding.IsPlainStringType(unit.Types.TypeOf(field.Type)) {
+					continue
+				}
+				for _, name := range field.Names {
+					if contentShapedNames[strings.ToLower(name.Name)] {
+						report(name.Name, name.Pos(), "parameter")
+					}
+				}
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok || st.Fields == nil {
+					continue
+				}
+				for _, field := range st.Fields.List {
+					if field.Type == nil || !hardcoding.IsPlainStringType(unit.Types.TypeOf(field.Type)) {
+						continue
+					}
+					for _, name := range field.Names {
+						if contentShapedNames[strings.ToLower(name.Name)] {
+							report(name.Name, name.Pos(), "struct field")
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 // derefType removes one pointer level.

@@ -191,8 +191,6 @@ func TestArchitectureCanaryExternalDep(t *testing.T) {
 	}
 }
 
-// ---- coverage canaries ----
-
 func coverageConfig() *Config {
 	return &Config{
 		Packages: map[string]string{
@@ -208,6 +206,95 @@ func coverageConfig() *Config {
 		},
 	}
 }
+
+// ---- provenance boundary canaries ----
+
+// plainContentConfig classifies internal/app with the given profile.
+func plainContentConfig(t *testing.T, profile string) *Config {
+	t.Helper()
+	cfg, err := DecodeConfig(strings.NewReader(fmt.Sprintf(`{
+  "schemaVersion": 2,
+  "requiredChecks": ["format", "hygiene"],
+  "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
+  "packages": {"internal/app": %q},
+  "coverage": {"internal/app": 50},
+  "mutation": {},
+  "embeds": {},
+  "provenanceAccessFile": ".wax/provenance-access.json",
+  "transportPackages": [],
+  "exceptions": [],
+  "maxExceptions": 4
+}`, profile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+// plainContentModule is a module whose application component mixes
+// plain-string content parameter and struct field with declared types.
+func plainContentModule(t *testing.T, withPlain bool) string {
+	t.Helper()
+	app := `// Package app is a fixture component for the boundary canaries.
+package app
+
+// ContentType is a declared distinct technical type.
+type ContentType string
+
+func HandleTyped(text ContentType) error { return nil }
+
+type payload struct {
+	Text ContentType
+}
+`
+	if withPlain {
+		app = `// Package app is a fixture component for the boundary canaries.
+package app
+
+// ContentType is a declared distinct technical type.
+type ContentType string
+
+func HandleTyped(text ContentType) error { return nil }
+
+func Handle(msg string) error { return nil }
+
+type payload struct {
+	Text ContentType
+	Message string
+}
+`
+	}
+	return writeTree(t, map[string]string{
+		"go.mod":              "module tmpapp\n\ngo 1.27\n",
+		"internal/app/app.go": app,
+	})
+}
+
+// TestArchitecturePlainContentParams proves a component package that carries
+// student content cannot receive it as a plain string: content-shaped
+// parameter and struct-field names must use declared types, and the rule
+// stays silent for tooling packages and for declared distinct types.
+func TestArchitecturePlainContentParams(t *testing.T) {
+	root := plainContentModule(t, true)
+
+	res := CheckArchitecture(context.Background(), root, "tmpapp", plainContentConfig(t, "application"))
+	if res.Status != gate.StatusFail || !hasRule(res, RuleArchPlainContent) {
+		t.Fatalf("plain-string content parameters must fail in application packages: %+v", res)
+	}
+
+	res = CheckArchitecture(context.Background(), root, "tmpapp", plainContentConfig(t, "tooling"))
+	if res.Status != gate.StatusPass {
+		t.Fatalf("tooling packages handle technical strings and must stay clean: %+v", res)
+	}
+
+	clean := plainContentModule(t, false)
+	res = CheckArchitecture(context.Background(), clean, "tmpapp", plainContentConfig(t, "application"))
+	if res.Status != gate.StatusPass {
+		t.Fatalf("declared distinct types are the sanctioned pattern and must pass: %+v", res)
+	}
+}
+
+// ---- coverage canaries ----
 
 func TestCoverageCanaries(t *testing.T) {
 	profile := "mode: set\n" +
