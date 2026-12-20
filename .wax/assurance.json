@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 2,
+  "requiredChecks": [
+    "format",
+    "hygiene",
+    "architecture",
+    "hardcoding",
+    "test-evidence",
+    "coverage",
+    "assets",
+    "workflow",
+    "build"
+  ],
+  "protectedPaths": [
+    {
+      "path": ".github/workflows/**",
+      "reason": "CI definitions must not be weakened without owner review"
+    },
+    {
+      "path": ".wax/**",
+      "reason": "the assurance contract, floors and exception ledger are owner-governed"
+    },
+    {
+      "path": "internal/assurance/gate/**",
+      "reason": "the aggregate decision logic is the root of enforcement"
+    },
+    {
+      "path": "internal/assurance/hardcoding/**",
+      "reason": "the detector and its adversarial corpus are owner-governed"
+    },
+    {
+      "path": "internal/assurance/provenance/**",
+      "reason": "the Layer 1 content boundary is owner-governed"
+    }
+  ],
+  "failureOnSeverity": "high",
+  "minimumRequiredChecks": 9,
+  "packages": {
+    "cmd/waxprep": "command",
+    "cmd/waxcheck": "tooling",
+    "internal/assurance": "tooling",
+    "internal/assurance/gate": "tooling",
+    "internal/assurance/testevidence": "tooling",
+    "internal/assurance/provenance": "tooling",
+    "internal/assurance/hardcoding": "tooling",
+    "internal/assurance/behavior": "tooling"
+  },
+  "coverage": {
+    "internal/assurance": 65,
+    "internal/assurance/gate": 90,
+    "internal/assurance/testevidence": 85,
+    "internal/assurance/provenance": 65,
+    "internal/assurance/hardcoding": 87,
+    "internal/assurance/behavior": 82
+  },
+  "mutation": {
+    "internal/assurance/gate": 65
+  },
+  "embeds": {},
+  "provenanceAccessFile": ".wax/provenance-access.json",
+  "transportPackages": [],
+  "exceptions": [
+    {
+      "rule": "HCD-REGEXWORDS",
+      "path": "internal/assurance/assets.go",
+      "reason": "The Layer 3 asset scanner's detection patterns enumerate the natural-language verbs a prohibited trigger rule can use; they detect classification rules in assets and never classify students. Review whenever the pattern set changes.",
+      "owner": "infoohangwacommunity-ctrl",
+      "approved": "2026-12-20",
+      "expires": "2027-06-20"
+    }
+  ],
+  "maxExceptions": 8
+}

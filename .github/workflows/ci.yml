@@ -1,0 +1,208 @@
+name: assurance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assurance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify pinned toolchain
+        run: test "$(go version)" = "go version go1.27.5 linux/amd64"
+      - name: Formatting gate
+        run: go run ./cmd/waxcheck format
+
+  hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Hygiene gate
+        run: go run ./cmd/waxcheck hygiene
+
+  architecture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Architecture gate
+        run: go run ./cmd/waxcheck architecture
+
+  hardcoding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Universal hardcoding detector
+        run: go run ./cmd/waxcheck hardcoding
+
+  assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Asset scan
+        run: go run ./cmd/waxcheck assets
+
+  workflow-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Workflow security audit
+        run: go run ./cmd/waxcheck workflow
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Production build (cgo off)
+        run: CGO_ENABLED=0 go build ./...
+      - name: Module hygiene
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          go mod verify
+      - name: Reproducible build check
+        run: |
+          CGO_ENABLED=0 go build -trimpath -o /tmp/wax-build-a ./cmd/waxprep
+          CGO_ENABLED=0 go build -trimpath -o /tmp/wax-build-b ./cmd/waxprep
+          cmp /tmp/wax-build-a /tmp/wax-build-b
+
+  test-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Tests with evidence audit
+        run: go run ./cmd/waxcheck test-evidence
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Coverage floors and ratchet
+        run: |
+          go test ./... -count=1 -coverprofile=coverage.out
+          BASE_CONFIG=""
+          if git fetch --depth=1 origin main 2>/dev/null; then
+            git show FETCH_HEAD:.wax/assurance.json > /tmp/base-assurance.json
+            BASE_CONFIG="--base-config /tmp/base-assurance.json"
+          fi
+          go run ./cmd/waxcheck coverage --profile coverage.out $BASE_CONFIG
+
+  gate:
+    name: assurance gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [format, hygiene, architecture, hardcoding, assets, workflow-audit, build, test-evidence, coverage]
+    if: always()
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Aggregate decision (fail-closed)
+        run: |
+          go run ./cmd/waxcheck gate \
+            --check format=${{ needs.format.result }} \
+            --check hygiene=${{ needs.hygiene.result }} \
+            --check architecture=${{ needs.architecture.result }} \
+            --check hardcoding=${{ needs.hardcoding.result }} \
+            --check assets=${{ needs.assets.result }} \
+            --check workflow=${{ needs.workflow-audit.result }} \
+            --check build=${{ needs.build.result }} \
+            --check test-evidence=${{ needs.test-evidence.result }} \
+            --check coverage=${{ needs.coverage.result }}

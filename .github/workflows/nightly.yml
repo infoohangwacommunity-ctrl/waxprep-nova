@@ -1,0 +1,94 @@
+name: nightly-assurance
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-assurance
+  cancel-in-progress: false
+
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Race suite
+        run: go test -race -count=1 ./...
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Fuzz the test-evidence auditor
+        run: go test -run '^$' -fuzz 'FuzzAuditTestEvidence' -fuzztime 3m ./internal/assurance/testevidence
+      - name: Fuzz the hardcoding loader
+        run: go test -run '^$' -fuzz 'FuzzDetectorSource' -fuzztime 3m ./internal/assurance/hardcoding
+      - name: Fuzz the coverage profile parser
+        run: go test -run '^$' -fuzz 'FuzzCoverageProfile' -fuzztime 2m ./internal/assurance
+      - name: Fuzz the workflow parser
+        run: go test -run '^$' -fuzz 'FuzzWorkflowYAML' -fuzztime 2m ./internal/assurance
+
+  mutation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Mutation testing (gate + detector)
+        run: go run ./cmd/waxcheck mutate
+
+  gate:
+    name: nightly gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [race, fuzz, mutation]
+    if: always()
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Aggregate decision (fail-closed)
+        run: |
+          go run ./cmd/waxcheck gate \
+            --require race \
+            --require fuzz \
+            --require mutation \
+            --check race=${{ needs.race.result }} \
+            --check fuzz=${{ needs.fuzz.result }} \
+            --check mutation=${{ needs.mutation.result }}
