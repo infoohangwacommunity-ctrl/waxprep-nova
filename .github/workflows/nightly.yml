@@ -85,10 +85,22 @@ jobs:
           cache: true
       - name: Aggregate decision (fail-closed)
         run: |
+          # Translate GitHub job results into the gate's status vocabulary.
+          # The gate fails closed on anything it does not recognise, so the
+          # translation must be explicit and total.
+          map() {
+            case "$1" in
+              success)   echo pass      ;;
+              failure)   echo fail      ;;
+              cancelled) echo cancelled ;;
+              skipped)   echo skipped   ;;
+              *)         echo "$1"      ;;
+            esac
+          }
           go run ./cmd/waxcheck gate \
             --require race \
             --require fuzz \
             --require mutation \
-            --check race=${{ needs.race.result }} \
-            --check fuzz=${{ needs.fuzz.result }} \
-            --check mutation=${{ needs.mutation.result }}
+            --check race=$(map '${{ needs.race.result }}') \
+            --check fuzz=$(map '${{ needs.fuzz.result }}') \
+            --check mutation=$(map '${{ needs.mutation.result }}')
