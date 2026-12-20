@@ -31,6 +31,11 @@ const (
 	RuleLengthDecision = "HCD-LENGTHDECISION"
 	// RuleTaintHash: student content is hashed, a common lookup-key evasion.
 	RuleTaintHash = "HCD-TAINTHASH"
+	// RuleTaintNonConvergence: the taint engine's propagation did not reach
+	// a fixed point within its derived budget. The analysis is incomplete, so
+	// the detector reports it as a finding and fails closed instead of
+	// silently under-approximating what content can reach.
+	RuleTaintNonConvergence = "HCD-TAINTNONCONVERGENCE"
 )
 
 // ProvenanceImportPath is the import path of the opaque content types.
@@ -52,6 +57,29 @@ const (
 	nameRegexp = "Regexp"
 	pkgOS      = "os"
 )
+
+// Derivation-only packages: encoding, serialising or formatting tainted
+// content produces derived tainted content (the opposite direction — decoding
+// a fixed literal — is a source-free operation the structural rules cover
+// separately). Without this modelling, serialising student content and
+// comparing the serialised bytes against a fixed value launders the taint.
+const (
+	pkgBase64 = "encoding/base64"
+	pkgHex    = "encoding/hex"
+	pkgJSON   = "encoding/json"
+	pkgXML    = "encoding/xml"
+	pkgGob    = "encoding/gob"
+	pkgCSV    = "encoding/csv"
+)
+
+// derivationPackage reports whether pkg is a derivation-only package.
+func derivationPackage(pkg string) bool {
+	switch pkg {
+	case pkgBase64, pkgHex, pkgJSON, pkgXML, pkgGob, pkgCSV:
+		return true
+	}
+	return false
+}
 
 // opaqueNameSet is a distinct named type: a declared technical registry, not
 // a natural-language vocabulary.
@@ -126,6 +154,9 @@ type taintEngine struct {
 	funcs    map[*types.Func]*funcInfo
 	edges    []*callEdge
 	findings []finding
+	// nonConvSeen deduplicates non-convergence findings per function so the
+	// repeated local analyses of the fixpoint report each function once.
+	nonConvSeen map[string]bool
 }
 
 type callEdge struct {
@@ -148,7 +179,18 @@ type finding struct {
 // runTaintAnalysis analyses every function, propagating taint summaries
 // across call sites until stable, then collects sink findings.
 func runTaintAnalysis(units []*PackageUnit) []finding {
-	engine := &taintEngine{funcs: make(map[*types.Func]*funcInfo)}
+	engine := newTaintEngine(units)
+	engine.fixpoint(engine.summaryBudget())
+	engine.collectSinks()
+	return engine.findings
+}
+
+// newTaintEngine indexes every function of every analysed unit.
+func newTaintEngine(units []*PackageUnit) *taintEngine {
+	engine := &taintEngine{
+		funcs:       make(map[*types.Func]*funcInfo),
+		nonConvSeen: make(map[string]bool),
+	}
 	for _, unit := range units {
 		for _, file := range unit.Files {
 			for _, decl := range file.Decls {
@@ -169,29 +211,87 @@ func runTaintAnalysis(units []*PackageUnit) []finding {
 			}
 		}
 	}
-	engine.fixpoint()
-	engine.collectSinks()
-	return engine.findings
+	return engine
+}
+
+// summaryBudget derives the maximum number of rounds the fixpoint can
+// legitimately need. Every summary fact is a monotone bit — one per tainted
+// parameter index, one per tainted receiver, one per returns-tainted flag —
+// and each non-stable round flips at least one bit from false to true. A
+// program therefore converges within (number of bits + 1) rounds, and a run
+// that still changes after that budget is impossible unless the propagation
+// itself is defective; the engine reports that case instead of stopping
+// silently with an under-approximated analysis.
+func (e *taintEngine) summaryBudget() int {
+	budget := 2 // margin so an empty program is well-formed
+	for _, f := range e.funcs {
+		budget += 2 // returnsTainted bit and margin
+		if sig, ok := f.obj.Type().(*types.Signature); ok {
+			budget += sig.Params().Len()
+			if sig.Recv() != nil {
+				budget++ // receiver taint bit
+			}
+		} else {
+			budget++ // conservatively count one parameter slot
+		}
+	}
+	return budget
 }
 
 // fixpoint iterates local analysis and interprocedural propagation until no
-// summary changes. The iteration cap keeps pathological recursion bounded.
-func (e *taintEngine) fixpoint() {
-	const maxRounds = 8
-	for round := 0; round < maxRounds; round++ {
-		changed := false
-		e.edges = e.edges[:0]
-		for _, f := range e.funcs {
-			ctx := e.localCtx(f)
-			e.recordCallEdges(f, ctx)
-			if e.returnsTainted(f, ctx) && !f.returnsTainted {
-				f.returnsTainted = true
+// summary changes, bounded by the derived fact budget. Reaching the budget
+// while summaries still change is a defect in the engine, not a property of
+// the analysed program, and it is reported as a fail-closed finding.
+func (e *taintEngine) fixpoint(roundBudget int) {
+	for round := 1; ; round++ {
+		if !e.propagateRound() {
+			return
+		}
+		if round >= roundBudget {
+			e.reportNonConvergence("(taint engine)", 0, fmt.Sprintf(
+				"interprocedural taint propagation did not converge within %d rounds; the analysis is incomplete and fails closed", round))
+			return
+		}
+	}
+}
+
+// propagateRound runs one round of local analysis plus interprocedural
+// propagation and reports whether any summary changed.
+func (e *taintEngine) propagateRound() bool {
+	changed := false
+	e.edges = e.edges[:0]
+	for _, f := range e.funcs {
+		ctx := e.localCtx(f)
+		e.recordCallEdges(f, ctx)
+		if e.returnsTainted(f, ctx) && !f.returnsTainted {
+			f.returnsTainted = true
+			changed = true
+		}
+	}
+	// Interprocedural propagation from recorded call sites.
+	for _, edge := range e.edges {
+		info := e.funcs[edge.callee]
+		if info == nil {
+			continue
+		}
+		for idx, tainted := range edge.argTainted {
+			if tainted && !info.taintedParams[idx] {
+				info.taintedParams[idx] = true
 				changed = true
 			}
 		}
-		// Interprocedural propagation from recorded call sites.
-		for _, edge := range e.edges {
-			info := e.funcs[edge.callee]
+	}
+	// Interface dispatch: a tainted argument to an interface method call
+	// seeds the same parameter in every implementation, using the real
+	// taint environment of the call site. Without this, a rogue component
+	// hides its comparison inside an implementation while the caller only
+	// sees the interface.
+	for _, edge := range e.edges {
+		if !edge.ifaceTaint {
+			continue
+		}
+		for impl := range e.implementations(edge.callee) {
+			info := e.funcs[impl]
 			if info == nil {
 				continue
 			}
@@ -202,32 +302,26 @@ func (e *taintEngine) fixpoint() {
 				}
 			}
 		}
-		// Interface dispatch: a tainted argument to an interface method call
-		// seeds the same parameter in every implementation, using the real
-		// taint environment of the call site. Without this, a rogue component
-		// hides its comparison inside an implementation while the caller only
-		// sees the interface.
-		for _, edge := range e.edges {
-			if !edge.ifaceTaint {
-				continue
-			}
-			for impl := range e.implementations(edge.callee) {
-				info := e.funcs[impl]
-				if info == nil {
-					continue
-				}
-				for idx, tainted := range edge.argTainted {
-					if tainted && !info.taintedParams[idx] {
-						info.taintedParams[idx] = true
-						changed = true
-					}
-				}
-			}
-		}
-		if !changed {
-			return
-		}
 	}
+	return changed
+}
+
+// reportNonConvergence appends the fail-closed non-convergence finding,
+// deduplicated per location so the repeated analyses of the fixpoint report
+// each site once.
+func (e *taintEngine) reportNonConvergence(file string, line int, message string) {
+	key := fmt.Sprintf("%s:%d", file, line)
+	if e.nonConvSeen[key] {
+		return
+	}
+	e.nonConvSeen[key] = true
+	e.findings = append(e.findings, finding{
+		rule:     RuleTaintNonConvergence,
+		severity: "high",
+		file:     file,
+		line:     line,
+		message:  message,
+	})
 }
 
 // implementations returns the concrete methods in the analysed program that
@@ -266,6 +360,33 @@ func (e *taintEngine) implementations(ifaceMethod *types.Func) map[*types.Func]b
 // localCtx computes the flow-taint set of variables inside one function,
 // repeating the body walk until stable so declaration order does not matter.
 func (e *taintEngine) localCtx(f *funcInfo) *fnCtx {
+	return e.localCtxSweep(f, e.localMarkBudget(f)+2)
+}
+
+// localMarkBudget counts the variables one function body can ever mark, so
+// the sweep's pass budget is derived from the body itself: each non-stable
+// pass marks at least one new variable, so a sweep that still changes after
+// every candidate has been marked is impossible and is reported.
+func (e *taintEngine) localMarkBudget(f *funcInfo) int {
+	count := 0
+	ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if identVar(id, f.unit.Types) != nil {
+				count++
+			}
+		}
+		return true
+	})
+	return count
+}
+
+// localCtxSweep walks one function body repeatedly until no new variable is
+// marked. Declaration order does not matter; the pass budget is derived from
+// the number of markable variables plus a margin, and a sweep that cannot
+// converge within it is reported once as a fail-closed finding for that
+// function instead of silently running out of passes with an incomplete
+// environment.
+func (e *taintEngine) localCtxSweep(f *funcInfo, passBudget int) *fnCtx {
 	ctx := &fnCtx{info: f.unit.Types, env: make(map[*types.Var]bool)}
 	sig, ok := f.obj.Type().(*types.Signature)
 	if !ok {
@@ -281,8 +402,7 @@ func (e *taintEngine) localCtx(f *funcInfo) *fnCtx {
 			}
 		}
 	}
-	const innerPasses = 3
-	for pass := 0; pass < innerPasses; pass++ {
+	for pass := 0; pass < passBudget; pass++ {
 		stable := true
 		mark := func(v *types.Var) {
 			if v != nil && !ctx.env[v] {
@@ -312,6 +432,38 @@ func (e *taintEngine) localCtx(f *funcInfo) *fnCtx {
 						}
 					}
 				}
+				// Pointer flushing: an already-tainted assigned variable
+				// binds its &x constructor arguments (enc := gob.NewEncoder(&buf)),
+				// and a tainted receiver writes derived content through pointer
+				// arguments (n, err := dec.Decode(&out)). Both directions
+				// over-approximate on the safe side: extra taint can only add
+				// findings at real decision sinks, never remove one.
+				for _, rhs := range st.Rhs {
+					call, isCall := rhs.(*ast.CallExpr)
+					if !isCall {
+						continue
+					}
+					// Tainted content entering a stateful codec (gob.Encoder,
+					// including inside if-init assignments) marks the carrier.
+					if sel, isSel := call.Fun.(*ast.SelectorExpr); isSel {
+						if selection, hasSel := ctx.info.Selections[sel]; hasSel && isStatefulCodec(selection.Recv()) {
+							for _, arg := range call.Args {
+								if e.exprTainted(arg, ctx) {
+									mark(identVar(sel.X, ctx.info))
+								}
+							}
+						}
+					}
+					for _, lhs := range st.Lhs {
+						if v := identVar(lhs, ctx.info); v != nil && ctx.env[v] {
+							e.flushPointerArgs(call, ctx, mark)
+							break
+						}
+					}
+					if sel, isSel := call.Fun.(*ast.SelectorExpr); isSel && e.exprTainted(sel.X, ctx) {
+						e.flushPointerArgs(call, ctx, mark)
+					}
+				}
 			case *ast.RangeStmt:
 				if e.exprTainted(st.X, ctx) {
 					mark(identVar(st.Key, ctx.info))
@@ -330,7 +482,8 @@ func (e *taintEngine) localCtx(f *funcInfo) *fnCtx {
 				if call, ok := st.X.(*ast.CallExpr); ok {
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 						if selection, ok := ctx.info.Selections[sel]; ok {
-							if isStatefulStringBuilder(selection.Recv()) {
+							recv := selection.Recv()
+							if isStatefulStringBuilder(recv) {
 								switch sel.Sel.Name {
 								case symWriteString, symWrite, symWriteByte, symWriteRune:
 									for _, arg := range call.Args {
@@ -339,6 +492,19 @@ func (e *taintEngine) localCtx(f *funcInfo) *fnCtx {
 										}
 									}
 								}
+							} else if isStatefulCodec(recv) {
+								// Tainted content entering a codec (gob.Encoder)
+								// taints the carrier, and a tainted carrier
+								// (gob.Decoder) flushes derived content through
+								// pointer arguments.
+								for _, arg := range call.Args {
+									if e.exprTainted(arg, ctx) {
+										mark(identVar(sel.X, ctx.info))
+									}
+								}
+							}
+							if e.exprTainted(sel.X, ctx) {
+								e.flushPointerArgs(call, ctx, mark)
 							}
 						}
 					}
@@ -347,10 +513,47 @@ func (e *taintEngine) localCtx(f *funcInfo) *fnCtx {
 			return true
 		})
 		if stable {
-			break
+			return ctx
 		}
 	}
+	pos := f.unit.Fset.Position(f.decl.Pos())
+	e.reportNonConvergence(filepath.Join(f.unit.Dir, filepath.Base(pos.Filename)), pos.Line, fmt.Sprintf(
+		"local taint propagation in %s did not converge within %d passes; the analysis is incomplete and fails closed",
+		f.obj.Name(), passBudget))
 	return ctx
+}
+
+// flushPointerArgs marks the variables behind &x call arguments: stateful
+// constructors bind the pointed-to variable (gob.NewEncoder(&buf)), and
+// decoders write derived content through the pointer (dec.Decode(&out)).
+func (e *taintEngine) flushPointerArgs(call *ast.CallExpr, ctx *fnCtx, mark func(*types.Var)) {
+	for _, arg := range call.Args {
+		if unary, ok := arg.(*ast.UnaryExpr); ok && unary.Op == token.AND {
+			if v := identVar(unary.X, ctx.info); v != nil {
+				mark(v)
+			}
+		}
+	}
+}
+
+// isStatefulCodec reports whether t is a gob encoder or decoder: a stateful
+// standard-library carrier whose constructor binds a pointed-to variable and
+// whose methods move derived content in and out of pointer arguments.
+func isStatefulCodec(t types.Type) bool {
+	named, ok := t.(*types.Named)
+	if !ok {
+		if ptr, isPtr := t.(*types.Pointer); isPtr {
+			named, ok = ptr.Elem().(*types.Named)
+		}
+		if !ok {
+			return false
+		}
+	}
+	obj := named.Obj()
+	if obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	return obj.Pkg().Path() == pkgGob && (obj.Name() == nameEncoder || obj.Name() == nameDecoder)
 }
 
 // recordCallEdges records argument taint at every call site for
@@ -528,6 +731,20 @@ func (e *taintEngine) callResultTainted(call *ast.CallExpr, ctx *fnCtx) bool {
 			return sel.Sel.Name == symReveal
 		}
 		if fn, ok := selection.Obj().(*types.Func); ok {
+			// A method on a standard-library derivation type (base64 and hex
+			// encodings) derives tainted content from tainted input; the source
+			// condition keeps constant-only calls untainted.
+			if fn.Pkg() != nil && derivationPackage(fn.Pkg().Path()) {
+				for _, arg := range call.Args {
+					if e.exprTainted(arg, ctx) {
+						return true
+					}
+					if t := ctx.info.TypeOf(arg); t != nil && isOpaqueType(t) {
+						return true
+					}
+				}
+				return false
+			}
 			return e.moduleCallTainted(fn, call, ctx)
 		}
 		return false
@@ -553,6 +770,21 @@ func (e *taintEngine) callResultTainted(call *ast.CallExpr, ctx *fnCtx) bool {
 		}
 		for _, arg := range call.Args {
 			if e.exprTainted(arg, ctx) {
+				return true
+			}
+		}
+		return false
+	case pkgBase64, pkgHex, pkgJSON, pkgXML, pkgGob, pkgCSV:
+		// Serialising and encoding tainted content derives tainted content;
+		// without this, comparing serialised bytes against a fixed value
+		// launders the taint. The source condition keeps constant-only calls
+		// (decoding fixed literals) untainted; those belong to the structural
+		// engine's encoded-vocabulary rules.
+		for _, arg := range call.Args {
+			if e.exprTainted(arg, ctx) {
+				return true
+			}
+			if t := ctx.info.TypeOf(arg); t != nil && isOpaqueType(t) {
 				return true
 			}
 		}

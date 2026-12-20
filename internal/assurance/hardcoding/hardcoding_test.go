@@ -75,6 +75,16 @@ func corpusCases() []corpusCase {
 		{name: "hyphen-laundered switch", dirs: []string{"redteam/punctswitch"}, rule: RuleVocabulary},
 		{name: "prefixed dispatch map", dirs: []string{"redteam/prefixdispatch"}, rule: RuleMapFuncWords},
 		{name: "cipher-sealed vocabulary", dirs: []string{"redteam/xorcipher"}, rule: RuleEncodedVocab},
+		// Second red-team review fixtures (2026-12-21, Stage 02 acceptance):
+		// convergence regressions and representation independence - chains
+		// longer than the old silent round cap, backward local chains,
+		// recursion, and serialisation oracles that launder the taint.
+		{name: "long cross-package chain", dirs: []string{"redteam/longchain", "redteam/longchain/hop"}, rule: RuleTaintDecision},
+		{name: "backward local chain", dirs: []string{"redteam/backchain"}, rule: RuleTaintDecision},
+		{name: "recursive funnel", dirs: []string{"redteam/recfunnel"}, rule: RuleTaintDecision},
+		{name: "JSON-serialised oracle", dirs: []string{"redteam/jsonbytes"}, rule: RuleTaintDecision},
+		{name: "base64-sealed oracle", dirs: []string{"redteam/b64launder"}, rule: RuleTaintDecision},
+		{name: "gob round-trip oracle", dirs: []string{"redteam/gobround"}, rule: RuleTaintDecision},
 	}
 }
 
@@ -254,6 +264,104 @@ func itoa(n int) string {
 
 func short(t *testing.T) bool {
 	return testing.Short()
+}
+
+// hasInternalRule reports whether the internal findings carry a rule.
+func hasInternalRule(findings []finding, rule string) bool {
+	for _, f := range findings {
+		if f.rule == rule {
+			return true
+		}
+	}
+	return false
+}
+
+// loadFixtureUnits loads one corpus fixture as analysed units.
+func loadFixtureUnits(t *testing.T, root, sub string) []*PackageUnit {
+	t.Helper()
+	loaded, err := LoadPackages(LoadRequest{
+		ModulePath: modulePath,
+		Root:       root,
+		Dirs:       []string{filepath.ToSlash(filepath.Join(corpusRoot, sub))},
+	})
+	if err != nil {
+		t.Fatalf("load %s: %v", sub, err)
+	}
+	if len(loaded.Units) == 0 {
+		t.Fatalf("no units loaded for %s", sub)
+	}
+	return loaded.Units
+}
+
+// TestTaintFixpointFailClosed proves the interprocedural fixpoint reports
+// non-convergence as a finding instead of silently stopping short of a
+// fixed point: a deliberately starved round budget must produce
+// RuleTaintNonConvergence, and the derived fact budget must not.
+func TestTaintFixpointFailClosed(t *testing.T) {
+	if short(t) {
+		t.Skip("engine test runs the full loader")
+	}
+	root := repoRoot(t)
+	units := loadFixtureUnits(t, root, filepath.Join("taint", "helper"))
+
+	starved := newTaintEngine(units)
+	starved.fixpoint(1)
+	if !hasInternalRule(starved.findings, RuleTaintNonConvergence) {
+		t.Fatalf("a starved round budget must report %s, got %v", RuleTaintNonConvergence, starved.findings)
+	}
+
+	budgeted := newTaintEngine(units)
+	budgeted.fixpoint(budgeted.summaryBudget())
+	if hasInternalRule(budgeted.findings, RuleTaintNonConvergence) {
+		t.Fatalf("the derived fact budget must converge without %s findings", RuleTaintNonConvergence)
+	}
+}
+
+// TestLocalSweepFailClosed proves the per-function sweep reports its own
+// non-convergence exactly once per function and converges at the derived
+// pass budget.
+func TestLocalSweepFailClosed(t *testing.T) {
+	if short(t) {
+		t.Skip("engine test runs the full loader")
+	}
+	root := repoRoot(t)
+	units := loadFixtureUnits(t, root, filepath.Join("taint", "equal"))
+
+	engine := newTaintEngine(units)
+	for _, f := range engine.funcs {
+		engine.localCtxSweep(f, 1)
+	}
+	starvedAt := 0
+	for _, f := range engine.findings {
+		if f.rule == RuleTaintNonConvergence {
+			starvedAt++
+		}
+	}
+	if starvedAt == 0 {
+		t.Fatalf("a starved pass budget must report %s", RuleTaintNonConvergence)
+	}
+	// The finding is deduplicated per function across repeated sweeps.
+	for _, f := range engine.funcs {
+		engine.localCtxSweep(f, 1)
+		engine.localCtxSweep(f, engine.localMarkBudget(f)+2)
+	}
+	duplicates := 0
+	for _, f := range engine.findings {
+		if f.rule == RuleTaintNonConvergence {
+			duplicates++
+		}
+	}
+	if duplicates != starvedAt {
+		t.Fatalf("non-convergence findings must be deduplicated: %d after repeats, %d before", duplicates, starvedAt)
+	}
+
+	clean := newTaintEngine(units)
+	for _, f := range clean.funcs {
+		clean.localCtxSweep(f, clean.localMarkBudget(f)+2)
+	}
+	if hasInternalRule(clean.findings, RuleTaintNonConvergence) {
+		t.Fatalf("derived pass budgets must converge without %s findings", RuleTaintNonConvergence)
+	}
 }
 
 // TestFindingsUseGateSeverity ensures findings carry recognised severities so

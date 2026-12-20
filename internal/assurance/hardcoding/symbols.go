@@ -106,4 +106,6 @@ const (
 	symFindSubmatchIndex = "FindStringSubmatchIndex"
 	nameBuilder          = "Builder"
 	nameBuffer           = "Buffer"
+	nameEncoder          = "Encoder"
+	nameDecoder          = "Decoder"
 )
