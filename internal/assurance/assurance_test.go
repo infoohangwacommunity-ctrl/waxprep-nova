@@ -3,6 +3,7 @@ package assurance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -213,8 +214,9 @@ func coverageConfig() *Config {
 func plainContentConfig(t *testing.T, profile string) *Config {
 	t.Helper()
 	cfg, err := DecodeConfig(strings.NewReader(fmt.Sprintf(`{
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
   "packages": {"internal/app": %q},
   "coverage": {"internal/app": 50},
@@ -245,7 +247,7 @@ type ContentType string
 func HandleTyped(text ContentType) error { return nil }
 
 type payload struct {
-	Text ContentType
+        Text ContentType
 }
 `
 	if withPlain {
@@ -260,8 +262,8 @@ func HandleTyped(text ContentType) error { return nil }
 func Handle(msg string) error { return nil }
 
 type payload struct {
-	Text ContentType
-	Message string
+        Text ContentType
+        Message string
 }
 `
 	}
@@ -696,8 +698,9 @@ func TestAssetDiscoveryFindsUnregisteredLocations(t *testing.T) {
 
 func validConfigJSON() string {
 	return `{
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
   "packages": {"internal/a": "tooling"},
   "coverage": {"internal/a": 50},
@@ -716,7 +719,7 @@ func TestConfigValidationCanaries(t *testing.T) {
 		name string
 		json string
 	}{
-		{"wrong schema", strings.Replace(validConfigJSON(), `"schemaVersion": 2`, `"schemaVersion": 1`, 1)},
+		{"wrong schema", strings.Replace(validConfigJSON(), `"schemaVersion": 3`, `"schemaVersion": 1`, 1)},
 		{"unknown profile", strings.Replace(validConfigJSON(), `"internal/a": "tooling"`, `"internal/a": "mystery"`, 1)},
 		{"unknown field", strings.Replace(validConfigJSON(), `"maxExceptions": 4`, `"maxExceptions": 4, "extra": true`, 1)},
 		{"coverage for unclassified", strings.Replace(validConfigJSON(), `"coverage": {"internal/a": 50}`, `"coverage": {"internal/b": 50}`, 1)},
@@ -786,18 +789,18 @@ func Same(a, b string) bool { return a == b }
 import "testing"
 
 func TestThreshold(t *testing.T) {
-	cases := map[int]bool{10: false, 50: true, 100: false, 200: false}
-	for x, want := range cases {
-		if got := Threshold(x); got != want {
-			t.Fatalf("Threshold(%d) = %v, want %v", x, got, want)
-		}
-	}
+        cases := map[int]bool{10: false, 50: true, 100: false, 200: false}
+        for x, want := range cases {
+                if got := Threshold(x); got != want {
+                        t.Fatalf("Threshold(%d) = %v, want %v", x, got, want)
+                }
+        }
 }
 
 func TestSame(t *testing.T) {
-	if !Same("a", "a") || Same("a", "b") {
-		t.Fatal("Same is wrong")
-	}
+        if !Same("a", "a") || Same("a", "b") {
+                t.Fatal("Same is wrong")
+        }
 }
 `,
 	})
@@ -1102,4 +1105,217 @@ func FuzzAssetScan(f *testing.F) {
 		scanAssetFile(".wax/fuzz.json", []byte(data), nil, &res)
 		scanAssetFile(".wax/fuzz.txt", []byte(data), nil, &res)
 	})
+}
+
+// ---- job-level permission elevation canaries ----
+
+// elevatedWorkflow carries the audited job-level permission grant: only the
+// contents and pull-requests scopes may ever be elevated, and only to read
+// or write. The gate's needs list grows to cover the appended job so the
+// aggregate-gate rule stays satisfied.
+func elevatedWorkflow() string {
+	extended := strings.Replace(goodWorkflow,
+		"    needs: [build, test, lint]",
+		"    needs: [build, test, lint, release]", 1)
+	return extended + `
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Publish
+        run: echo publish
+`
+}
+
+func TestWorkflowJobPermissionElevationPasses(t *testing.T) {
+	root := writeTree(t, map[string]string{".github/workflows/bot.yml": elevatedWorkflow()})
+	res := CheckWorkflow(context.Background(), root)
+	for _, finding := range res.Findings {
+		if finding.Rule == RuleWorkflowJobPerm {
+			t.Fatalf("governed job elevation must pass, got finding: %+v", finding)
+		}
+	}
+	if res.Status != gate.StatusPass {
+		t.Fatalf("workflow with only governed elevation must pass: %+v", res)
+	}
+}
+
+func TestWorkflowJobPermissionCanaries(t *testing.T) {
+	mutate := func(replacement string) string {
+		return strings.Replace(elevatedWorkflow(),
+			"    permissions:\n      contents: write\n      pull-requests: write\n",
+			replacement, 1)
+	}
+	cases := []struct {
+		name     string
+		workflow string
+	}{
+		{"secrets inherit", mutate("    permissions:\n      secrets: inherit\n")},
+		{"packages write", mutate("    permissions:\n      packages: write\n")},
+		{"admin scope", mutate("    permissions:\n      contents: admin\n")},
+		{"deployments write", mutate("    permissions:\n      deployments: write\n")},
+		{"id-token write", mutate("    permissions:\n      id-token: write\n")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := writeTree(t, map[string]string{".github/workflows/bot.yml": tc.workflow})
+			res := CheckWorkflow(context.Background(), root)
+			if res.Status != gate.StatusFail {
+				t.Fatalf("ungoverned job elevation must fail")
+			}
+			found := false
+			for _, finding := range res.Findings {
+				if finding.Rule == RuleWorkflowJobPerm {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected an %s finding, got %+v", RuleWorkflowJobPerm, res.Findings)
+			}
+		})
+	}
+}
+
+// ---- suite validation canaries ----
+
+func suiteConfigJSON(suites string) string {
+	return `{
+  "schemaVersion": 3,
+  "requiredChecks": ["format", "hygiene"],
+  "suites": ` + suites + `,
+  "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
+  "packages": {"internal/a": "tooling"},
+  "coverage": {"internal/a": 50},
+  "mutation": {},
+  "embeds": {},
+  "provenanceAccessFile": ".wax/provenance-access.json",
+  "transportPackages": [],
+  "dependencies": {},
+  "exceptions": [],
+  "maxExceptions": 4
+}`
+}
+
+func TestSuiteValidationPasses(t *testing.T) {
+	cfg, err := DecodeConfig(strings.NewReader(suiteConfigJSON(
+		`{"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checks, ok := cfg.Suite("nightly"); !ok || len(checks) != 2 {
+		t.Fatalf("Suite(nightly) = %v, %v", checks, ok)
+	}
+	if _, ok := cfg.Suite("missing"); ok {
+		t.Fatal("Suite must report a missing suite")
+	}
+}
+
+func TestSuiteValidationCanaries(t *testing.T) {
+	cases := []struct {
+		name   string
+		suites string
+	}{
+		{"no suites at all", `{}`},
+		{"ci missing", `{"nightly": ["race"]}`},
+		{"ci drift", `{"ci": ["format"], "nightly": ["race"]}`},
+		{"ci superset", `{"ci": ["format", "hygiene", "extra"], "nightly": ["race"]}`},
+		{"empty suite", `{"ci": ["format", "hygiene"], "nightly": []}`},
+		{"invalid suite name", `{"ci": ["format", "hygiene"], "Nightly": ["race"]}`},
+		{"invalid check name", `{"ci": ["format", "hygiene"], "nightly": ["Race"]}`},
+		{"duplicate check in suite", `{"ci": ["format", "hygiene"], "nightly": ["race", "race"]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeConfig(strings.NewReader(suiteConfigJSON(tc.suites))); err == nil {
+				t.Fatalf("suites %s must fail validation", tc.suites)
+			}
+		})
+	}
+}
+
+// ---- governed import boundary canaries ----
+
+func TestApprovedImportsPassArchitecture(t *testing.T) {
+	cfg, err := DecodeConfig(strings.NewReader(`{
+  "schemaVersion": 3,
+  "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race"]},
+  "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
+  "packages": {"internal/app": "tooling"},
+  "coverage": {"internal/app": 50},
+  "mutation": {},
+  "embeds": {},
+  "provenanceAccessFile": ".wax/provenance-access.json",
+  "transportPackages": [],
+  "dependencies": {"example.org/lib": "MIT"},
+  "exceptions": [],
+  "maxExceptions": 4
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := writeTree(t, map[string]string{
+		"go.mod": "module example.test/dep\n\ngo 1.27\n",
+		"internal/app/app.go": `// Package app consumes an approved third-party module.
+package app
+
+import (
+        _ "example.org/lib"
+        _ "example.org/lib/subpkg"
+)
+
+var _ = true
+`,
+	})
+	res := CheckArchitecture(context.Background(), root, "example.test/dep", cfg)
+	for _, finding := range res.Findings {
+		if finding.Rule == RuleArchExternalDep {
+			t.Fatalf("an import of an approved module must not be a finding: %+v", finding)
+		}
+	}
+	// And an unapproved import outside the map must still fail.
+	root2 := writeTree(t, map[string]string{
+		"go.mod": "module example.test/dep\n\ngo 1.27\n",
+		"internal/app/app.go": `// Package app also imports something unapproved.
+package app
+
+import (
+        _ "example.org/lib"
+        _ "other.example.org/pkg"
+)
+
+var _ = true
+`,
+	})
+	res2 := CheckArchitecture(context.Background(), root2, "example.test/dep", cfg)
+	found := false
+	for _, finding := range res2.Findings {
+		if finding.Rule == RuleArchExternalDep {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("an unapproved third-party import must be a finding")
+	}
+}
+
+func TestSchemaVersionMismatchIsTyped(t *testing.T) {
+	_, err := DecodeConfig(strings.NewReader(`{"schemaVersion": 2, "requiredChecks": []}`))
+	var schemaErr *SchemaVersionMismatch
+	if !errors.As(err, &schemaErr) {
+		t.Fatalf("decoding an older schema must surface the typed mismatch, got %v", err)
+	}
+	if schemaErr.Have != 2 || schemaErr.Want != SchemaVersion {
+		t.Fatalf("mismatch fields = %d, %d", schemaErr.Have, schemaErr.Want)
+	}
+	if got := schemaErr.Error(); !strings.Contains(got, "schemaVersion 2") {
+		t.Fatalf("error text changed and logs would lose their greppable shape: %q", got)
+	}
+	// A different load failure stays a plain error, not the tolerated case.
+	if errors.As(fmt.Errorf("wrap: %w", errors.New("plain")), &schemaErr) {
+		t.Fatal("unrelated errors must not match the typed mismatch")
+	}
 }

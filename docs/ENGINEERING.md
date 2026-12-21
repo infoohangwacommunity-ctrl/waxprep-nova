@@ -12,13 +12,16 @@ Go has no separate runtime to install. Production builds run on Linux with cgo o
 
 ## Dependencies
 
-Use Go modules, and commit `go.sum`. Prefer the standard library. Stages 01 and 02 have no third-party dependencies. Each later one needs a named stage, a one-line reason, a licence on the allow list in `docs/SECURITY-TOOLS.md` and the owner's approval, and is recorded in the approved list below. The `dependencies` map in `.wax/assurance.json` governs every `go.mod` require, and the supply-chain check fails on any disagreement. Do not vendor dependencies. Do not disable the checksum database. `go mod tidy` must leave no changes.
+Use Go modules, and commit `go.sum`. Prefer the standard library. Stages 01 and 02 added no third-party dependencies; Stage 03 approved the OpenTelemetry set below. Each later addition needs a named stage, a one-line reason, a licence on the allow list in `docs/SECURITY-TOOLS.md` and the owner's approval, and is recorded in the approved list below. The `dependencies` map in `.wax/assurance.json` governs every `go.mod` require and every third-party import (an approved module and its subpackages may be imported; nothing else), and the supply-chain check fails on any disagreement. Do not vendor dependencies. Do not disable the checksum database. `go mod tidy` must leave no changes.
 
-Approved third-party dependencies: none yet.
+Approved third-party dependencies:
+
+- Stage 03 (2026-12-21), Apache-2.0: `go.opentelemetry.io/otel` and the trace/metric API packages, the SDK and its metric half, and the two OTLP-over-HTTP exporters — the one approved third-party group, solving vendor-neutral tracing and metrics for every later stage.
+- The transitive requirements of those modules (all permissive licences, all listed with their SPDX identifiers in `.wax/assurance.json`): go-logr, stdr, cenkalti/backoff, cespare/xxhash, google/uuid, grpc-ecosystem/grpc-gateway, protobuf, grpc, the genproto API/RPC packages, golang.org/x/net, x/sys and x/text, the OTLP proto modules and go.opentelemetry.io/auto/sdk — recorded in one governed map that the supply-chain check verifies in both directions.
 
 ## Layout
 
-One Go module at the repository root. `cmd/` has one folder per executable. `internal/` holds all application code. There is no `pkg/` folder. Documents are in `docs/`. Each component in the responsibility map in `docs/ARCHITECTURE.md` gets one top-level package under `internal/`, created by the stage that builds it. Never create empty placeholder packages. Reserved names, spelled in full and provisional until built: conversationhistory, studentmemory, relationshipdiscovery, knowledge, contextintelligence, maintutor, qualityjudge, messaging, channels, modelgateway, identity, datalifecycle, retrieval, persistence, config, logging, observability, contracts, composition, jobs and scheduler. Renaming one needs a decisions-log entry. The retired terms ECI, CMT and Teacher must not appear in names or comments.
+One Go module at the repository root. `cmd/` has one folder per executable. `internal/` holds all application code. There is no `pkg/` folder. Documents are in `docs/`. Each component in the responsibility map in `docs/ARCHITECTURE.md` gets one top-level package under `internal/`, created by the stage that builds it. Never create empty placeholder packages. Reserved names, spelled in full and provisional until built: conversationhistory, studentmemory, relationshipdiscovery, knowledge, contextintelligence, maintutor, qualityjudge, messaging, channels, modelgateway, identity, datalifecycle, retrieval, persistence, config, logging, observability, contracts, composition, jobs, scheduler; added by Stage 03: faults, secrets, runtime. Renaming one needs a decisions-log entry. The retired terms ECI, CMT and Teacher must not appear in names or comments.
 
 ## Boundaries and new components
 
@@ -38,7 +41,7 @@ Package names are short, lowercase and have no underscores. Do not repeat the pa
 
 ## Errors
 
-Never ignore an error. Wrap errors with context as they travel up. Do not log and also return the same error. Panic only for programmer bugs, never for expected failures. Never put student message content into error text. Error classification is designed in Stage 03.
+Never ignore an error. Wrap errors with context as they travel up. Do not log and also return the same error. Panic only for programmer bugs, never for expected failures. Never put student message content into error text. Error classification and retry advice are owned by `internal/faults` (Stage 03): operational errors carry a stable category and machine-readable code, and no component invents its own taxonomy or infers meaning from error-message text.
 
 ## Commands
 

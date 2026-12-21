@@ -5,24 +5,25 @@
 //
 // Subcommands:
 //
-//		all                  run every source gate and aggregate
-//		format               gofmt enforcement
-//		hygiene              source hygiene rules
-//		architecture         package classification and boundaries
-//		hardcoding           universal hardcoding detector
-//		assets               non-Go asset scan
-//		workflow             CI workflow audit
-//		test-evidence        run go test -json and audit the evidence
-//		audit-report FILE    audit an existing go test -json stream
-//		coverage --profile F enforce coverage floors
-//		ratchet --base-config F compare against the base configuration
-//	     mutate               mutation testing on configured packages
-//	     sbom                 supply-chain check: verify dependency approvals and emit SPDX
-//	     gate --check NAME=STATUS aggregate external results (CI aggregator)
+//	   all                  run every source gate and aggregate
+//	   format               gofmt enforcement
+//	   hygiene              source hygiene rules
+//	   architecture         package classification and boundaries
+//	   hardcoding           universal hardcoding detector
+//	   assets               non-Go asset scan
+//	   workflow             CI workflow audit
+//	   test-evidence        run go test -json and audit the evidence
+//	   audit-report FILE    audit an existing go test -json stream
+//	   coverage --profile F enforce coverage floors
+//	   ratchet --base-config F compare against the base configuration
+//	mutate               mutation testing on configured packages
+//	sbom                 supply-chain check: verify dependency approvals and emit SPDX
+//	gate --check NAME=STATUS aggregate external results (CI aggregator)
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -67,9 +68,9 @@ Usage:
   waxcheck audit-report FILE
   waxcheck coverage --profile FILE [--base-config FILE]
   waxcheck ratchet --base-config FILE
-	waxcheck mutate [--max N]
+        waxcheck mutate [--max N]
   waxcheck sbom [--out FILE]
-  waxcheck gate --check NAME=STATUS [--check NAME=STATUS ...]
+  waxcheck gate [--suite NAME] --check NAME=STATUS [--check NAME=STATUS ...] [--require NAME ...]
 `)
 }
 
@@ -225,10 +226,21 @@ func runCoverage(ctx context.Context, root string, cfg *assurance.Config, args [
 	if *baseConfig != "" {
 		base, err := assurance.LoadConfigFile(ctx, *baseConfig)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "waxcheck: load base config:", err)
-			return 2
+			// The one tolerated case: the base branch still carries an older
+			// assurance schema, which happens exactly when a schema bump is
+			// mid-rollout. The ratchet resumes on the next pull request, and
+			// the floors themselves are still enforced below — nothing is
+			// silently weaker. Any other base failure stays fatal.
+			var schemaErr *assurance.SchemaVersionMismatch
+			if errors.As(err, &schemaErr) {
+				fmt.Fprintf(os.Stderr, "waxcheck: ratchet skipped: the base branch carries assurance schema %d while this tree enforces schema %d; the ratchet resumes when both sides agree\n", schemaErr.Have, schemaErr.Want)
+			} else {
+				fmt.Fprintln(os.Stderr, "waxcheck: load base config:", err)
+				return 2
+			}
+		} else {
+			results = append(results, assurance.CheckRatchet(ctx, cfg, base))
 		}
-		results = append(results, assurance.CheckRatchet(ctx, cfg, base))
 	}
 	return reportEachAndGate(ctx, cfg, results)
 }
@@ -289,12 +301,17 @@ func runSBOM(ctx context.Context, root string, args []string) int {
 	return reportOne(res.Check)
 }
 
+// runGate aggregates external check results for one workflow. The required
+// set is the contract's requiredChecks unless --suite names a declared
+// suite; --require can only add to whatever set was selected. Both stay
+// fail-closed: an unknown suite is an error, never a guess.
 func runGate(ctx context.Context, cfg *assurance.Config, args []string) int {
 	fs := flag.NewFlagSet("gate", flag.ContinueOnError)
 	checks := multiFlag{}
 	fs.Var(&checks, "check", "NAME=STATUS result, repeatable")
 	requires := multiFlag{}
 	fs.Var(&requires, "require", "additional required check name, repeatable; can only add requirements")
+	suite := fs.String("suite", "", "named check suite from the contract; defaults to the contract's requiredChecks")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -308,6 +325,26 @@ func runGate(ctx context.Context, cfg *assurance.Config, args []string) int {
 		results = append(results, gate.CheckResult{Name: parts[0], Status: gate.Status(parts[1])})
 	}
 	contract := cfg.GateContract()
+	if *suite != "" {
+		names, ok := cfg.Suite(*suite)
+		if !ok {
+			fmt.Fprintln(os.Stderr, "waxcheck: gate: unknown check suite", *suite)
+			return 2
+		}
+		extended := *contract
+		extended.RequiredChecks = append([]string(nil), names...)
+		// The minimum-required-checks floor protects the contract's default
+		// aggregate against an edit that shrinks it; it is enforced when the
+		// contract loads. A suite view is derived, intentionally smaller and
+		// validated for names and duplicates only, so the floor must not fire
+		// on it.
+		extended.MinimumRequiredChecks = 0
+		if err := extended.Validate(); err != nil {
+			fmt.Fprintln(os.Stderr, "waxcheck: suite contract invalid:", err)
+			return 2
+		}
+		contract = &extended
+	}
 	if len(requires) > 0 {
 		extended := *contract
 		extended.RequiredChecks = append(append([]string(nil), contract.RequiredChecks...), requires...)

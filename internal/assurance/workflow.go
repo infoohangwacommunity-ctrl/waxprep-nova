@@ -17,6 +17,7 @@ import (
 const (
 	RuleWorkflowPin     = "WF-PIN"
 	RuleWorkflowPerms   = "WF-PERMISSIONS"
+	RuleWorkflowJobPerm = "WF-JOBPERMISSIONS"
 	RuleWorkflowTimeout = "WF-TIMEOUT"
 	RuleWorkflowCred    = "WF-CREDENTIALS"
 	RuleWorkflowNoCont  = "WF-CONTINUEONERROR"
@@ -30,8 +31,12 @@ const (
 const (
 	permRead    = "read"
 	permNone    = "none"
+	permWrite   = "write"
 	credPersist = "persist-credentials"
 	credFalse   = "false"
+
+	scopeContents     = "contents"
+	scopePullRequests = "pull-requests"
 )
 
 // workflowFile is one parsed workflow.
@@ -170,6 +175,19 @@ func auditWorkflow(wf workflowFile, res *gate.CheckResult) {
 			fail(RuleWorkflowTimeout, gate.SeverityMedium,
 				"job %q has no timeout-minutes; unbounded jobs can hang CI", jobName)
 		}
+		// Job-level permission elevation is audited like the
+		// workflow default: only contents and pull-requests may be
+		// granted, and only read or write, so a job cannot smuggle
+		// in a broader scope the top-level block already denied.
+		if perms := job.child("permissions"); perms != nil && perms.isMapping() {
+			for _, scope := range perms.mappingKeys() {
+				value := strings.TrimSpace(perms.childValue(scope))
+				if !jobPermissionAllowed(scope, value) {
+					fail(RuleWorkflowJobPerm, gate.SeverityHigh,
+						"job %q grants permission %q: %q; only contents and pull-requests may be granted, and only read or write", jobName, scope, value)
+				}
+			}
+		}
 		// Any checkout step must disable credential persistence.
 		for _, step := range job.list("steps") {
 			uses := strings.TrimSpace(step.childValue("uses"))
@@ -182,6 +200,18 @@ func auditWorkflow(wf workflowFile, res *gate.CheckResult) {
 			}
 		}
 	}
+}
+
+// jobPermissionAllowed reports whether a job-level permission grant stays
+// inside the governed surface: only the contents and pull-requests scopes may
+// be elevated, only to read or write. Everything else, including secrets:
+// inherit and any package, deployment or administration scope, is denied so
+// the least-privilege audit covers the whole file, not only its header.
+func jobPermissionAllowed(scope, value string) bool {
+	if value != permRead && value != permWrite {
+		return false
+	}
+	return scope == scopeContents || scope == scopePullRequests
 }
 
 func isFullSHA(ref string) bool {

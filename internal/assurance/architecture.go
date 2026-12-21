@@ -175,6 +175,12 @@ func checkImports(dir string, file *ast.File, cfg *Config, res *gate.CheckResult
 		if strings.HasPrefix(path, "github.com/infoohangwacommunity-ctrl/waxprep-nova") || isStdlibPath(path) {
 			continue
 		}
+		if cfg.approvesImport(path) {
+			// The governed, licensed dependency map is the import boundary:
+			// an approved module and its subpackages may be imported without a
+			// per-package exception, and nothing else may.
+			continue
+		}
 		if cfg.ExceptionFor(RuleArchExternalDep, dir) == nil {
 			res.Status = gate.StatusFail
 			res.Findings = append(res.Findings, gate.Finding{

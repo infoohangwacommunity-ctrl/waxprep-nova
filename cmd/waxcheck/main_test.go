@@ -165,8 +165,9 @@ func TestSBOMCommandOnRepository(t *testing.T) {
 }
 
 const minimalConfig = `{
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
   "packages": {"internal/a": "tooling"},
   "coverage": {"internal/a": 50},
@@ -178,3 +179,45 @@ const minimalConfig = `{
   "exceptions": [],
   "maxExceptions": 4
 }`
+
+func TestGateSuiteNightlyPasses(t *testing.T) {
+	code, out := withArgs(t, repoRoot(t), "gate",
+		"--suite", "nightly",
+		"--check", "race=pass",
+		"--check", "fuzz=pass",
+		"--check", "mutation=pass",
+		"--check", "vuln=pass",
+		"--check", "sbom=pass",
+		"--check", "secrets=pass",
+	)
+	if code != 0 || !strings.Contains(out, "PASS") {
+		t.Fatalf("nightly suite with all results passing must pass: exit %d, out %q", code, out)
+	}
+}
+
+func TestGateSuiteNightlyMissingResultFails(t *testing.T) {
+	code, out := withArgs(t, repoRoot(t), "gate",
+		"--suite", "nightly",
+		"--check", "race=pass",
+		"--check", "fuzz=pass",
+		"--check", "mutation=pass",
+		"--check", "vuln=pass",
+		"--check", "sbom=pass",
+	)
+	if code != 1 {
+		t.Fatalf("a missing nightly result must fail the suite gate: exit %d", code)
+	}
+	if !strings.Contains(out, "did not report a result") {
+		t.Fatalf("the gate must name the missing check: %q", out)
+	}
+}
+
+func TestGateSuiteUnknownFails(t *testing.T) {
+	code, out := withArgs(t, repoRoot(t), "gate",
+		"--suite", "weekly",
+		"--check", "race=pass",
+	)
+	if code != 2 || !strings.Contains(out, "unknown check suite") {
+		t.Fatalf("an unknown suite must be a usage error: exit %d, out %q", code, out)
+	}
+}

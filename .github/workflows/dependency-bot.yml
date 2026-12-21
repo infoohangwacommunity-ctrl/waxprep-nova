@@ -1,0 +1,143 @@
+name: dependency-bot
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-bot
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Dependency status report
+        run: |
+          # The report is informational and read-only: it surfaces every
+          # available update and marks which ones the governed contract
+          # approves. It never modifies the tree.
+          {
+            echo "## Dependency status report"
+            echo
+            echo "Governed updates available (approved modules, \`waxdep outdated\`):"
+            echo
+            echo '```'
+            go run ./cmd/waxdep outdated
+            echo '```'
+            echo
+            echo "Approved module count and licences are enforced by \`waxcheck sbom\`; the SPDX bill of materials regenerates below."
+            echo
+            go run ./cmd/waxcheck sbom --out /tmp/sbom.spdx.json
+            echo
+            echo "SBOM sha256: \`$(sha256sum /tmp/sbom.spdx.json | cut -d' ' -f1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: report
+    permissions:
+      # Job-level elevation, audited by the WF-JOBPERMISSIONS rule: only
+      # these two scopes may ever be granted, because only a dependency
+      # branch and its pull request are ever written.
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Apply governed patch updates
+        run: |
+          # Patch-level updates of approved modules only: minor and major
+          # version steps and every unapproved module are left for a human
+          # review, because the licence and architecture approvals are the
+          # owner's decision, not the bot's.
+          COUNT="$(go run ./cmd/waxdep outdated --count)"
+          if [ "$COUNT" = "0" ]; then
+            echo "No governed patch updates available; nothing to do."
+            exit 0
+          fi
+          echo "Governed patch updates available: $COUNT"
+          go run ./cmd/waxdep update --patch | tee /tmp/waxdep-applied.txt
+      - name: Verify the updated tree (fail-closed)
+        run: |
+          # A dependency change that cannot pass the full assurance aggregate
+          # never becomes a pull request: the same gate that protects main
+          # runs here first. This includes the race suite and the official
+          # vulnerability scanner, so an update that introduces a data race
+          # or a reachable vulnerability dies in this job, and the owner
+          # sees the failed run instead of a red pull request.
+          if ! git diff --quiet; then
+            go run ./cmd/waxcheck all
+            go test -race -count=1 ./...
+            go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+            govulncheck ./...
+          else
+            echo "The applied updates changed no files; nothing to verify."
+          fi
+      - name: Commit and open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet; then
+            echo "No changes to publish."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B deps/automated
+          {
+            echo "dependency bot: patch updates for approved modules"
+            echo
+            echo "Automated by the \`dependency-bot\` workflow. Only governed, "
+            echo "approved modules are updated, and only within their current "
+            echo "major.minor patch line. Every update passed the full assurance "
+            echo "aggregate (\`waxcheck all\`), the race suite and govulncheck "
+            echo "in the bot's verify step before this pull request was opened."
+            echo
+            echo "### Applied updates"
+            echo
+            echo '```'
+            cat /tmp/waxdep-applied.txt
+            echo '```'
+            echo
+            echo "Merge only when the \`assurance gate\` check is green, like every other change to main."
+          } > /tmp/pr-body.md
+          git add go.mod go.sum
+          git commit -m "deps: apply governed patch updates for approved modules"
+          gh auth setup-git
+          git push --force origin deps/automated
+          if EXISTING="$(gh pr list --head deps/automated --state open --json number --jq '.[0].number')"; then
+            if [ -n "$EXISTING" ]; then
+              echo "Updating existing pull request #$EXISTING"
+              gh pr edit "$EXISTING" --title "dependency bot: patch updates for approved modules" --body-file /tmp/pr-body.md
+            fi
+          else
+            gh pr create \
+              --base main \
+              --head deps/automated \
+              --title "dependency bot: patch updates for approved modules" \
+              --body-file /tmp/pr-body.md
+          fi
