@@ -2,19 +2,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
 )
 
 // Test vocabulary: fixed budgets, environment keys, endpoint paths and the
@@ -33,6 +37,21 @@ const (
 	testEnvLogLevel      = "WAXPREP_LOG_LEVEL"
 	testEnvHealthAddress = "WAXPREP_HEALTH_ADDRESS"
 	testBadLogLevel      = "not-a-level"
+
+	testEnvEnvironment          = "WAXPREP_ENV"
+	testEnvironmentDevelopment  = "development"
+	codeMissingRequiredSetting  = "CFG-MISSING-REQUIRED"
+	testEnvTelemetryInsecure    = "WAXPREP_TELEMETRY_INSECURE"
+	testTelemetryIntervalFast   = "100ms"
+	testTelemetryTimeoutShort   = "2s"
+	testTraceProbeName          = "waxprep/test/endpoint-contract"
+	testTraceProbeSpan          = "telemetry contract probe"
+	testMetricProbeName         = "waxprep/test/endpoint-contract"
+	testMetricProbeCounter      = "waxprep.test.endpoint_contract_requests"
+	collectorTracesPath         = "/v1/traces"
+	collectorMetricsPath        = "/v1/metrics"
+	collectorContentTypeHeader  = "Content-Type"
+	collectorContentTypePayload = "application/x-protobuf"
 
 	testHealthLivePath = "/health/live"
 	schemeHTTPLocal    = "http://"
@@ -232,6 +251,7 @@ func TestGracefulLifecycleExitsClean(t *testing.T) {
 	address := freePort(t)
 	cmd, stderr := startChild(t, map[string]string{
 		envWaxprepInternal:   envWaxprepInternalOn,
+		testEnvEnvironment:   testEnvironmentDevelopment,
 		testEnvHealthAddress: address,
 	})
 	pollHealthLive(t, address, testChildDeadline)
@@ -265,6 +285,7 @@ func TestOccupiedHealthPortFailsStartupAndExitsOne(t *testing.T) {
 	defer listener.Close()
 	cmd, stderr := startChild(t, map[string]string{
 		envWaxprepInternal:   envWaxprepInternalOn,
+		testEnvEnvironment:   testEnvironmentDevelopment,
 		testEnvHealthAddress: listener.Addr().String(),
 	})
 	if code := waitChild(t, cmd, stderr, testChildDeadline); code != exitFailed {
@@ -330,9 +351,11 @@ func TestTelemetryFlushFailureIsLoggedNotFatal(t *testing.T) {
 	address := freePort(t)
 	cmd, stderr := startChild(t, map[string]string{
 		envWaxprepInternal:            envWaxprepInternalOn,
+		testEnvEnvironment:            testEnvironmentDevelopment,
 		testEnvHealthAddress:          address,
 		testEnvTelemetryEnabled:       testTelemetryOn,
 		testEnvTelemetryEndpoint:      deadEndpointURL,
+		testEnvTelemetryInsecure:      testTelemetryOn,
 		testEnvTelemetryExportTimeout: "1s",
 		testEnvStopTimeout:            "5s",
 	})
@@ -360,6 +383,7 @@ func TestDoubleSignalExitsForcedOrClean(t *testing.T) {
 	address := freePort(t)
 	cmd, stderr := startChild(t, map[string]string{
 		envWaxprepInternal:   envWaxprepInternalOn,
+		testEnvEnvironment:   testEnvironmentDevelopment,
 		testEnvHealthAddress: address,
 	})
 	pollHealthLive(t, address, testChildDeadline)
@@ -391,4 +415,100 @@ func TestDoubleSignalExitsForcedOrClean(t *testing.T) {
 	}
 	t.Fatalf("child exited %v, want a clean exit, the forced code %d or a SIGTERM death, not a fault; stderr:\n%s",
 		exitErr, exitForced, stderr.String())
+}
+
+// TestMissingEnvironmentExitsFailed runs the child with no WAXPREP_ENV at
+// all: the environment identity has no default now, so the configuration
+// must fault with the missing-required code naming the key, exit 1, and
+// never reach the runtime — a production deployment that forgets the
+// selection can never silently run as development.
+func TestMissingEnvironmentExitsFailed(t *testing.T) {
+	address := freePort(t)
+	cmd, stderr := startChild(t, map[string]string{
+		envWaxprepInternal:   envWaxprepInternalOn,
+		testEnvHealthAddress: address,
+	})
+	if code := waitChild(t, cmd, stderr, testChildDeadline); code != exitFailed {
+		t.Fatalf("child exited %d, want %d; stderr:\n%s", code, exitFailed, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), codeMissingRequiredSetting) {
+		t.Fatalf("child stderr must carry the stable code %s; stderr:\n%s",
+			codeMissingRequiredSetting, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), testEnvEnvironment) {
+		t.Fatalf("child stderr must name the missing setting key %s; stderr:\n%s",
+			testEnvEnvironment, stderr.String())
+	}
+	if strings.Contains(stderr.String(), testEventStartupComplete) {
+		t.Fatalf("child must never report startup complete on a failed startup; stderr:\n%s",
+			stderr.String())
+	}
+}
+
+// TestConfiguredTelemetryReachesCollectorSignalPaths is the two owners'
+// integration test: the endpoint is produced by the real configuration
+// loader, mapped onto the observability system by the executable's own
+// telemetrySettings, and exported to a live test collector. The collector
+// must receive the trace and metric exports at exactly the base address
+// plus the standard signal paths, which is the one contract both sides
+// claim — and the http base address carries the explicit insecure
+// permission the configuration now demands.
+func TestConfiguredTelemetryReachesCollectorSignalPaths(t *testing.T) {
+	var requestsMu sync.Mutex
+	signalHits := make(map[string]int)
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestsMu.Lock()
+		signalHits[r.URL.Path]++
+		requestsMu.Unlock()
+		w.Header().Set(collectorContentTypeHeader, collectorContentTypePayload)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer collector.Close()
+
+	cfg, err := config.Load(context.Background(), config.Map{
+		testEnvEnvironment:            testEnvironmentDevelopment,
+		testEnvTelemetryEnabled:       testTelemetryOn,
+		testEnvTelemetryEndpoint:      collector.URL,
+		testEnvTelemetryInsecure:      testTelemetryOn,
+		testEnvTelemetryExportTimeout: testTelemetryTimeoutShort,
+	})
+	if err != nil {
+		t.Fatalf("configuration with a base-address endpoint must load: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), testChildDeadline)
+	defer cancel()
+	system, err := observability.New(ctx, telemetrySettings(cfg.Telemetry()))
+	if err != nil {
+		t.Fatalf("the configured telemetry settings must build a system: %v", err)
+	}
+	defer func() { _ = system.Shutdown(context.Background()) }()
+
+	tracer := system.Tracer(testTraceProbeName)
+	_, span := tracer.Start(ctx, testTraceProbeSpan)
+	span.End()
+	meter := system.Meter(testMetricProbeName)
+	counter, err := meter.Int64Counter(testMetricProbeCounter)
+	if err != nil {
+		t.Fatalf("probe instrument could not be created: %v", err)
+	}
+	counter.Add(ctx, 1)
+	if err := system.ForceFlush(ctx); err != nil {
+		t.Fatalf("flush to the live collector must succeed: %v", err)
+	}
+
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
+	if signalHits[collectorTracesPath] == 0 {
+		t.Fatalf("collector received no trace export at %s; saw %v", collectorTracesPath, signalHits)
+	}
+	if signalHits[collectorMetricsPath] == 0 {
+		t.Fatalf("collector received no metric export at %s; saw %v", collectorMetricsPath, signalHits)
+	}
+	for path := range signalHits {
+		if path != collectorTracesPath && path != collectorMetricsPath {
+			t.Fatalf("collector received an export on %q, outside the two standard signal paths; saw %v",
+				path, signalHits)
+		}
+	}
 }
