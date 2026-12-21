@@ -1,0 +1,1477 @@
+Worked for 5m 39s
+
+Bro, I went through the actual `main` branch of WaxPrep Nova, including the project instructions, roadmap, product definition, architecture, engineering rules, current status, assurance configuration, Stage 03 implementation and the latest GitHub Actions results.
+
+I'm going to approach this as an engineering responsibility, not as a general explanation of what dependency injection means.
+
+There is one important fact I need to put on the table before the technical work.
+
+Your message identifies Stage 04 as the stage we are working on. However, the repository's current source of truth, `docs/STATUS.md`, still declares Stage 03 active. Stage 03 PR #13 has been merged into `main`, but the status document does not yet record Stage 03 as formally accepted or Stage 04 as active. PR #12, which contains the Stage 03 research, remains open. PR #9 is actually closed, despite the status document still describing it as open.
+
+I will treat your instruction as the assignment to research and design Stage 04. I will not pretend the repository has officially advanced when its own status document says otherwise. That discrepancy must be reconciled before Stage 04 implementation begins.
+
+I have not changed the repository, created a branch, committed anything or pushed code. I have inspected the source and checked the latest hosted assurance workflow. The current `main` commit is `3c489991713422ad1e4c724e67fb1cd2589cad27`, and its latest assurance run, #50851717901, completed successfully, including the architecture, hardcoding, build, test-evidence, coverage, supply-chain and aggregate-gate jobs.
+
+Here is how I would approach the assignment.
+
+### Stage 04 — Internal Communication, Contracts and Dependency Composition
+
+### 1\. What I believe this stage must actually achieve
+
+I would not approach Stage 04 as an exercise in creating interfaces, writing a few structs and installing a dependency injection library.
+
+That would be too small a view of the problem.
+
+I would approach it as the construction of the system that makes every future part of WaxPrep fit together without depending on another part's private implementation.
+
+There are two problems we must solve.
+
+The first is communication.
+
+When one subsystem needs something from another, there must be an agreed way to ask for it, describe the information being sent, receive the answer, handle failure and understand the meaning of the contract.
+
+The second is composition.
+
+Once these subsystems exist, something must construct them, select their implementations, provide their dependencies, establish their lifecycle and verify that the complete application graph is valid.
+
+These two problems are related, but they are not the same.
+
+A contract can be beautifully designed and still be useless if nobody connects the implementation that fulfils it.
+
+Equally, an application can successfully start after connecting several components, while those components are secretly coupled to each other's databases, private structures and internal implementation details.
+
+Stage 04 must prevent both situations.
+
+My target would be this:
+
+Every subsystem must know exactly what it owns, what capability it requires from another subsystem, what contract it uses to obtain that capability, and what it is allowed to depend on. One controlled composition root must connect the approved implementations. The resulting dependency graph must be verifiable rather than dependent on developer memory.
+
+That is the foundation I would build.
+
+### 2\. The most important decision: do not build a giant central system
+
+There is a tempting approach here.
+
+Create a large `contracts` package, put every interface, DTO, message, event, error and shared type inside it, then make every subsystem import that package.
+
+It looks organised initially.
+
+It can become a disaster.
+
+Imagine that the retrieval subsystem needs to expose a search result. The Context Intelligence subsystem needs to consume that result. The Main Tutor needs to consume the context supplied by Context Intelligence. The Quality Judge needs to evaluate the result.
+
+A developer might decide that all these types belong in one universal contracts package.
+
+Soon, that package knows about everything.
+
+It begins importing other application packages. Those packages begin depending on it. A change to one feature becomes a reason to modify a central package used by almost everything.
+
+We would have recreated a tightly coupled architecture under the label of clean architecture.
+
+I would explicitly prohibit that design.
+
+The `contracts` package should not become a warehouse for every type in WaxPrep.
+
+There should be a clear distinction between:
+
+* The subsystem that owns a capability.
+
+* The subsystem that needs that capability.
+
+* The data types required to communicate.
+
+* The technical envelope needed when information is transported as a message or event.
+
+* The composition root that connects the implementation to the consumer.
+
+This distinction matters because the best place to define an interface in Go is generally the package that consumes it, not the package that implements it. The Go team explicitly recommends consumer-owned interfaces and concrete types returned by implementations. It also discourages defining interfaces before a real consumer demonstrates the need for them. The Go Programming Language +1
+
+That guidance is extremely relevant to WaxPrep.
+
+I would make it one of the central architectural rules of Stage 04.
+
+### 3\. The contract architecture I would establish
+
+Before discussing tools, I would establish what we mean by a contract.
+
+A contract is not simply a Go interface.
+
+It is the complete agreement governing a boundary between two independently owned parts of the application.
+
+It has several dimensions.
+
+Responsibility: Which subsystem owns the capability?
+
+Consumer: Which subsystem needs the capability?
+
+Request: What information must the consumer provide?
+
+Response: What information can the provider return?
+
+Failure: What errors can occur, and how are they represented?
+
+Validation: What must be true before the request or response can be accepted?
+
+Ownership: Who can change the contract?
+
+Compatibility: What happens when one side changes its implementation or data structure?
+
+Lifecycle: Does the capability have resources that must be started, monitored and stopped?
+
+Dependencies: Which packages are allowed to participate in the boundary?
+
+The important thing is that these dimensions must not be scattered across developers' assumptions.
+
+They must be discoverable from the actual source, enforced where possible, and documented where necessary.
+
+### Consumer-owned interfaces
+
+I would make the interface as small as the consumer's actual requirement.
+
+Take the future relationship between Context Intelligence and Retrieval.
+
+Context Intelligence needs to obtain relevant information. It should not need to know whether Retrieval uses exact search, lexical search, semantic search, embeddings or a hybrid ranking mechanism.
+
+It should not need to know which database stores the information.
+
+It should not construct a vector-store client.
+
+It should not open database connections.
+
+It should not access private retrieval tables.
+
+It needs a capability: search for relevant information and return an appropriate result.
+
+The interface should describe that capability, not the internal structure of Retrieval.
+
+Retrieval should implement the capability with its concrete implementation. The composition root should connect the implementation to the Context Intelligence consumer.
+
+There is an important detail here: the interface belongs to the consumer, but the request and response types must have a clear semantic owner. If a request structure represents Retrieval's search semantics, it should not be independently reinvented by every consumer. If multiple subsystems genuinely need the same transport-level representation, a shared contract type can make sense.
+
+I would not create an interface for every type or every method.
+
+I would not create `IUserRepository`, `IMessageService`, `IStudentService` and twenty other abstractions merely because an engineer believes interfaces make code cleaner.
+
+An interface should exist because a consumer genuinely needs to depend on a behaviour that can be supplied by an implementation.
+
+That is the distinction between useful abstraction and architectural decoration.
+
+### 4\. DTOs: define what crosses the boundary, not what the entire system looks like
+
+Data-transfer objects are another area where I would be very strict.
+
+A DTO exists to communicate information across a boundary.
+
+It should not automatically become the database model, the internal domain model, the external API representation and the state model of the entire application.
+
+Those are different responsibilities.
+
+Suppose a future subsystem needs to request information about a student.
+
+The request should contain precisely the information required for that operation.
+
+It should not expose every internal field of the student-memory system merely because those fields already exist.
+
+That matters for security, privacy and architectural independence.
+
+A consumer should receive only the information it needs.
+
+A provider should not expose its private storage model to another subsystem.
+
+The contract should also make data ownership clear.
+
+For example, when a future subsystem returns a result, the consumer should understand whether it is receiving:
+
+* An independent value it can retain.
+
+* A read-only representation.
+
+* An identifier used to request more information.
+
+* A reference to an object whose lifecycle belongs elsewhere.
+
+* A proposed result that still requires verification.
+
+Those meanings must not be left to interpretation.
+
+### The Student Notebook connection
+
+I understand the notebook analogy you previously gave me.
+
+The Student Notebook is not supposed to be a fixed form where the application fills in a predetermined set of fields and assumes that those fields represent the student's entire identity.
+
+It is meant to preserve useful understanding that can evolve as the student learns and interacts.
+
+Stage 04 must not undermine that philosophy.
+
+I would therefore distinguish between the technical structure of a contract and the educational structure of the information being carried.
+
+A contract may require a student identifier, a provenance reference, a version or an operation identifier.
+
+That does not mean the educational information itself must be restricted to a fixed list of student attributes.
+
+The contract should carry the appropriate typed information without deciding what the student must be, what they know or what they should ask.
+
+This is particularly important because the current Stage 02 architecture already protects student-originated and student-derived content.
+
+The `contracts` profile is explicitly included in the provenance-related rules. Content-shaped fields and parameters cannot simply be plain strings where the relevant protection applies.
+
+I would preserve that protection as a non-negotiable Stage 04 requirement.
+
+No developer should be able to introduce a convenient `string` field for student messages, questions, answers or other content and quietly bypass the existing provenance boundary.
+
+The new contracts must inherit the protection, not weaken it.
+
+### 5\. Message envelopes and event envelopes
+
+This requires more thought than simply defining a struct named `Message`.
+
+I would first distinguish three things.
+
+A command is a request for an action.
+
+A response is the result of an operation.
+
+An event is a statement that something has happened.
+
+They are not interchangeable.
+
+For example, asking a subsystem to perform an operation is not the same as publishing an event that the operation has completed.
+
+An event should represent a fact, not merely an instruction waiting to be executed.
+
+Combining all three into one universal message type creates unnecessary ambiguity.
+
+### What an envelope should be responsible for
+
+When WaxPrep eventually needs an actual internal or cross-process event envelope, I would give it a small, clearly defined responsibility.
+
+It should carry technical metadata that allows the message to be identified, interpreted, correlated and validated independently of its payload.
+
+I would consider these concepts:
+
+Event identity. A unique identifier for one event.
+
+Source. The component or context that produced it.
+
+Event type. The precise technical kind of event.
+
+Schema version. The version of the event's data structure and meaning.
+
+Occurrence time. The time the event occurred, represented consistently in UTC.
+
+Correlation identity. The wider operation or conversation flow to which it belongs, where that relationship is genuinely required.
+
+Causation identity. The preceding message or event that caused it, where that relationship is genuinely required.
+
+Payload. The actual event data, represented by a specific type.
+
+A generic envelope must not turn the payload into an unrestricted collection of arbitrary values.
+
+That is one of the most important points.
+
+I would avoid making `map[string]any` the normal mechanism for communicating between WaxPrep subsystems. It sacrifices compile-time guarantees and forces consumers to guess what fields exist.
+
+A typed payload gives the compiler and tests something concrete to verify.
+
+### Should we use CloudEvents?
+
+I researched CloudEvents as a candidate standard.
+
+CloudEvents is an established specification for describing event data consistently across services and platforms. Its core metadata includes attributes such as `id`, `source`, `specversion` and `type`. It is useful when events need interoperability across different systems and transports. cloudevents.io +2
+
+My recommendation is not to introduce CloudEvents as a dependency immediately.
+
+The reason is simple: WaxPrep is currently a single Go application with a small operational runtime. We have not yet built the actual distributed event infrastructure or the product subsystems that would produce and consume those events.
+
+Adopting a complete interoperability standard before a real event transport exists would create unnecessary work.
+
+I would adopt the CloudEvents model as the reference when we reach a genuinely interoperable event boundary.
+
+At that point, we can either implement the necessary subset using approved Go types or adopt an implementation library if it provides measurable value and receives approval.
+
+I would not build an event bus simply because we have introduced an envelope.
+
+A direct in-process function call is often the correct way for one subsystem to request a capability from another.
+
+An envelope is appropriate when we have a real message or event transport, especially when the event needs durable identity, serialization, replay or cross-process delivery.
+
+That is an important distinction.
+
+Stage 04 should establish the contract principles and the first real contracts. It should not prematurely build the asynchronous execution infrastructure that belongs to Stage 05 or the messaging lifecycle that belongs to Stage 14.
+
+### 6\. Contract versioning and compatibility
+
+This is one of the most important pieces of Stage 04.
+
+Without a versioning policy, developers can produce a system that works today but becomes increasingly fragile as different components evolve.
+
+I would distinguish three kinds of change.
+
+### Internal Go API changes
+
+When two packages are part of the same Go application and are built and released together, the compiler already provides useful compatibility protection.
+
+If one package changes an exported method and the consumer still expects the old method, the build will fail.
+
+We do not need to attach a `Version: 1` field to every internal Go method.
+
+That would be ceremony without a real compatibility problem to solve.
+
+### Serialized contract changes
+
+The situation changes when the information crosses a serialization boundary.
+
+For example, if a message is persisted, delivered through an external channel, sent to another process or consumed by an older version of a component, the Go compiler cannot guarantee that the old representation will still be understood.
+
+That is where schema versioning becomes necessary.
+
+The contract needs to identify which version of its structure and semantics it represents.
+
+It also needs a compatibility policy.
+
+A change may be additive, such as adding an optional field that old consumers can safely ignore.
+
+It may be incompatible, such as changing the meaning of an existing field, removing a required field, changing an identifier's semantics or altering the representation expected by existing consumers.
+
+We must not classify every addition as safe or every deletion as unsafe without considering the actual format and readers.
+
+Compatibility must be tested against the versions we promise to support.
+
+### Public or independently released module APIs
+
+Go module versioning has its own rules.
+
+The official Go documentation explains that a `v0` module makes no backward-compatibility guarantee, while later stable module versions communicate compatibility expectations through semantic versioning. A major version change can also require a different module import path. The Go Programming Language +1
+
+That is not the same thing as the version of an event schema.
+
+I would keep these concepts separate.
+
+A package version, application release and message schema version must never be casually treated as the same number.
+
+### How I would handle incompatible changes
+
+When an established serialized contract must change incompatibly, I would require a deliberate migration.
+
+That may involve:
+
+* Introducing a new schema version.
+
+* Supporting the previous version for an agreed period.
+
+* Converting an old representation into the current internal representation.
+
+* Testing both old and new representations.
+
+* Defining when the old version can be retired.
+
+I would not allow a developer to silently change a field's meaning and hope that all consumers are updated at the same time.
+
+If we eventually select Protocol Buffers for a real cross-language contract, Buf provides breaking-change detection with different compatibility levels. Its `WIRE_JSON` category is particularly relevant when both binary and JSON encodings must remain compatible. Buf Docs +2
+
+The Protocol Buffers guidance also demonstrates why field identities matter: deleted field numbers should be reserved rather than reused, and changing a field number is not a safe way to evolve an established wire contract. Protocol Buffers Documentation +1
+
+But I would not introduce Protocol Buffers simply to create a versioning system for a Go monolith.
+
+We should select the contract format based on the real transport and interoperability needs.
+
+### 7\. Schema validation: make invalid structures difficult to introduce
+
+A contract is not reliable just because its fields have names and types.
+
+It must also define what makes a particular value valid.
+
+Consider a request containing an identifier, a version and a timestamp.
+
+The Go compiler can confirm that the identifier is a string-based type, that the version is an integer and that the timestamp is a `time.Time`.
+
+It cannot automatically guarantee that the identifier is non-empty, that the version is supported, or that the timestamp is appropriate for the operation.
+
+Those are validation responsibilities.
+
+I would establish a strict validation pattern:
+
+First, decode or construct the incoming representation.
+
+Second, validate its structural requirements.
+
+Third, validate its technical invariants.
+
+Fourth, convert it into the appropriate trusted internal representation.
+
+Only then should the consumer execute the operation.
+
+Validation should occur at trust boundaries, not as meaningless repeated checks scattered through every internal method.
+
+### What validation must not become
+
+It must not become a mechanism for predicting student behaviour.
+
+It should not decide whether the student is a beginner because a message contains certain words.
+
+It should not enforce a predefined collection of subjects, nationalities, student types or educational intentions.
+
+It should not introduce a hidden classification engine into the contract layer.
+
+Stage 04 validation is concerned with the validity of information structures and technical operations.
+
+It is not an educational interpreter.
+
+That distinction is essential.
+
+### Technology choice
+
+For the first version, I would use the Go standard library and typed structures with explicit validation methods or constructors.
+
+The standard `encoding/json` package supports `Decoder.DisallowUnknownFields`, which can reject unknown JSON fields when decoding into structs. That is useful for strict configuration and specific versioned payloads. Go Packages +1
+
+But I would not apply strict unknown-field rejection indiscriminately to every future network contract.
+
+An older reader may need to tolerate an additive field introduced by a newer sender. Strictness must follow the compatibility agreement of that contract, not a universal setting.
+
+I would evaluate more advanced schema systems only when the actual contracts justify them.
+
+CUE, for example, can validate Go values against declarative constraints through its Go integration. It is powerful when multiple data formats and complex shared constraints need to be governed. CUE +1
+
+I do not believe WaxPrep needs to introduce that dependency now.
+
+The existing project has a policy of preferring the standard library and requiring owner approval for new dependencies. We should not add a validation framework merely to avoid writing clear Go validation logic.
+
+### 8\. Dependency injection: I would use explicit Go construction, not a hidden container
+
+Now we reach dependency injection.
+
+This is where I would make a very deliberate technology decision.
+
+There are several approaches available.
+
+One is manual constructor injection.
+
+Another is a reflection-based dependency container.
+
+Another is compile-time dependency injection or code generation.
+
+I would choose manual, explicit constructor injection for WaxPrep at this stage.
+
+Here is why.
+
+### Manual dependency injection
+
+In this approach, a subsystem receives the capabilities it needs through its constructor or methods.
+
+The implementation does not secretly construct its own database connection, model client, logger or other subsystem.
+
+The composition root creates the concrete implementations and supplies them.
+
+The dependency relationships are visible in ordinary Go code.
+
+That means:
+
+* The compiler can check the types.
+
+* Engineers can inspect the construction path.
+
+* Tests can substitute a controlled implementation.
+
+* There is no reflection-based resolution at runtime.
+
+* We introduce no dependency for the container itself.
+
+* Errors during construction can be handled explicitly.
+
+* Resource ownership remains visible.
+
+This aligns with the Go guidance on small consumer-owned interfaces and concrete provider implementations. The Go Programming Language +1
+
+### Why I would not use Uber Fx immediately
+
+Uber Fx provides dependency injection and lifecycle management. It can be useful when a large application has an extensive graph of constructors and lifecycle hooks. Its lifecycle documentation describes ordered startup and reverse-order shutdown behaviour. uber-go.github.io +1
+
+Uber Dig provides another dependency-resolution approach based on a container.
+
+These are legitimate tools.
+
+But the existence of a tool does not establish that WaxPrep needs it.
+
+Introducing a container now would add another system that developers and coding agents must understand. It would also create a second lifecycle or registration model that must be carefully reconciled with the lifecycle owner already implemented in Stage 03.
+
+I would consider a framework only when measured complexity makes manual construction genuinely difficult.
+
+Not because it looks more sophisticated.
+
+### Why I would reject Google Wire
+
+I also investigated Google Wire.
+
+It was attractive because it generates dependency-injection code at build time rather than relying on runtime reflection.
+
+However, its repository was archived by Google on August 25, 2025, and is read-only. It is no longer maintained. GitHub +1
+
+I would not introduce an unmaintained foundational dependency into a new project that is still building its architecture.
+
+That would be a poor long-term decision.
+
+My decision is simple:
+
+No external dependency-injection framework in Stage 04. Use ordinary Go constructors, concrete implementations and explicit composition.
+
+### 9\. The composition root: one place where the application becomes a working system
+
+This is probably the most important implementation responsibility in the stage.
+
+A composition root is the place that constructs and connects the application's components.
+
+It is not a place where business logic lives.
+
+It is not a service locator.
+
+It is not a package from which every subsystem can dynamically request anything it wants.
+
+It has one responsibility: construct the approved application graph.
+
+I would introduce a carefully bounded `internal/composition` responsibility.
+
+The project already reserves that package name in its engineering rules, but it does not currently exist.
+
+I would create it only as part of the active Stage 04 implementation, with a proper package responsibility comment and architecture registration.
+
+### Why the current executable needs this
+
+I inspected `cmd/waxprep/main.go`.
+
+At present, the executable performs the operational construction sequence.
+
+It creates the bootstrap logger, loads configuration, creates the configured logger, creates observability, creates the runtime, creates the health service, binds the health service to the runtime and attaches it.
+
+That works for the current small application.
+
+However, it is already a composition process.
+
+As the application grows, allowing every executable boundary to become responsible for constructing every concrete subsystem will become difficult to maintain.
+
+The executable should own operating-system concerns.
+
+It should handle signals, process entry, process exit codes and the decision to start or stop the application.
+
+The composition root should own the construction of the dependency graph.
+
+I would separate those responsibilities.
+
+`cmd/waxprep` should remain the outer process boundary.
+
+`internal/composition` should construct the approved operational and application components and connect them.
+
+The executable should not become the place where future developers manually assemble CI, MT, QJ, Retrieval, persistence, messaging, model providers and channel adapters.
+
+That would create an enormous and fragile entry point.
+
+### What the composition root should do
+
+I would expect it to:
+
+* Receive validated configuration rather than independently re-reading environment variables.
+
+* Construct approved concrete implementations.
+
+* Supply shared dependencies such as logging and observability.
+
+* Connect consumer interfaces to their implementations.
+
+* Register lifecycle-owning components with the existing runtime.
+
+* Validate required dependencies and component identities.
+
+* Reject missing or conflicting selections.
+
+* Return one fully constructed application object with a clear owner for its shutdown.
+
+* Clean up partially created resources if construction fails.
+
+That last responsibility deserves special attention.
+
+A composition root must not merely connect everything when construction succeeds.
+
+It must also handle construction failure safely.
+
+Imagine the telemetry system is constructed successfully, but creation of a later component fails.
+
+Who shuts down the telemetry system?
+
+Who releases any other resources already acquired?
+
+Who ensures a partially assembled application cannot be mistaken for a complete one?
+
+I would require reverse-order cleanup of successfully acquired resources.
+
+A component whose own `Start` operation fails must continue to respect the existing runtime contract: the component itself owns cleanup of partial resources acquired during its failed start.
+
+The composition root must not silently invent a competing lifecycle policy.
+
+### 10\. Do not confuse component registration with dependency registration
+
+I paid particular attention to the Stage 03 runtime.
+
+It already has an actual lifecycle component contract.
+
+The existing `runtime.Component` interface defines four operations:
+
+`Name`, `Start`, `Report` and `Stop`.
+
+The runtime attaches components before execution, starts them in registration order, checks their readiness and stops them in reverse order.
+
+It also prevents late attachment after execution begins.
+
+This is valuable work, and I would preserve it.
+
+However, there is an important distinction.
+
+The runtime's component registry is a lifecycle registry. It is not a general dependency-injection container.
+
+A component being registered with the runtime does not mean every other package should be able to retrieve it by name.
+
+It also does not mean that component registration should become responsible for finding arbitrary implementations at runtime.
+
+I would keep these responsibilities separate.
+
+Dependency composition determines which implementation is supplied to a consumer.
+
+Lifecycle registration determines which constructed components are started, monitored and stopped by the application runtime.
+
+That distinction will prevent a great deal of confusion later.
+
+### 11\. Adapter selection: the composition root decides, not the subsystem
+
+Adapter selection must also follow the same principle.
+
+Suppose a future capability has multiple approved implementations.
+
+The consuming subsystem should not contain a collection of hidden rules deciding which implementation to construct.
+
+The composition root should select the appropriate implementation from validated technical configuration or an explicitly approved deployment choice.
+
+For example, a future model gateway may have multiple provider adapters.
+
+The gateway's consumer should depend on the capability it needs.
+
+The composition root should construct the selected provider adapter and supply it to the gateway.
+
+The same pattern can apply to future channel adapters.
+
+But I would not build WhatsApp and Telegram integrations inside Stage 04.
+
+Your roadmap deliberately places those integrations in Stage 15.
+
+Stage 04 should establish the composition mechanism that allows those adapters to connect later without creating separate messaging architectures.
+
+### Selection must fail honestly
+
+I would reject the following design:
+
+The application cannot identify the requested adapter, so it silently chooses a default implementation and continues.
+
+That can make a deployment appear successful while using the wrong provider or communication channel.
+
+An unknown implementation selection should fail during application construction, with a stable operational fault.
+
+A component should never silently substitute a different implementation unless that fallback is explicitly part of the approved contract.
+
+### 12\. Dependency graph validation: this is where I would strengthen the existing assurance system
+
+This is one area where my repository inspection uncovered an opportunity.
+
+Stage 02 already has a substantial architecture checker.
+
+I inspected `internal/assurance/architecture.go`.
+
+It performs valuable checks, including:
+
+* New package classification.
+
+* Package responsibility comments.
+
+* Third-party dependency approval.
+
+* Cgo restrictions.
+
+* Student-content provenance access boundaries.
+
+* Provider-request access restrictions.
+
+* Registered embedded assets.
+
+* Plain-string student-content protection.
+
+However, the existing architecture check does not yet provide a full explicit allowlist for internal package-to-package dependencies.
+
+That is a real gap relative to Stage 04's dependency graph validation responsibility.
+
+Go itself prevents import cycles, but avoiding import cycles is not the same as enforcing a good dependency architecture.
+
+A system can have no import cycle and still have an unhealthy graph.
+
+For example, a future Teacher package might directly import database infrastructure, a channel adapter and a model provider implementation.
+
+The application may compile.
+
+But the architectural boundary is already compromised.
+
+The Teacher should depend on the capabilities it needs, not construct or control the infrastructure beneath those capabilities.
+
+### My proposed solution
+
+I would extend the existing architecture enforcement mechanism instead of creating a competing dependency checker.
+
+The existing `waxcheck architecture` command already runs in the required CI workflow.
+
+The `.wax/assurance.json` file already governs package classification and other architecture restrictions.
+
+I would investigate and implement an explicit internal dependency policy in that existing assurance system.
+
+Every classified internal package should declare which other internal packages it is permitted to import.
+
+An empty permitted-dependency list should mean exactly that: no internal package dependency is permitted.
+
+A missing dependency declaration should be an error, not an invitation to guess.
+
+An import that is not in the approved list should fail the architecture check.
+
+This should cover the actual direct imports in production code, not merely the package names developers write in documentation.
+
+The enforcement must be derived from the repository's source, not from a developer's claim that the graph is correct.
+
+### What the graph should protect
+
+I would establish rules such as:
+
+* Executable packages may depend on the composition root.
+
+* The composition root may construct concrete implementations and connect them.
+
+* Ordinary application components must not import the composition root.
+
+* Application components must not import `cmd` packages.
+
+* Consumer components must not reach into other components' private implementation.
+
+* Contracts must not become dependent on the application features that consume them.
+
+* Infrastructure packages must not acquire dependencies on future educational intelligence components.
+
+* A component must not import another component's private database or storage implementation.
+
+* New internal dependencies must be explicitly reviewed rather than silently accepted.
+
+The actual allowlist must be based on the real packages and their responsibility boundaries.
+
+I would not manufacture a large future import matrix for packages that do not exist yet.
+
+I would establish the rule and apply it to the packages that exist now, then extend it when subsequent stages create actual components.
+
+This is also where the Stage 02 assurance configuration needs to be extended carefully.
+
+The checker remains owned by the assurance system. Stage 04 supplies the architectural policy it needs to enforce.
+
+We should not create `waxgraph`, `waximports` and three more competing tools that each independently interpret the dependency graph.
+
+One approved checker should provide the authoritative result.
+
+### 13\. Contract ownership and the formal contract registry
+
+The roadmap says that the formal contract registry should be created here when real contracts exist.
+
+I agree with that condition.
+
+I would be careful not to confuse a registry with a giant list of every possible future interface.
+
+The registry should record actual contracts.
+
+For each real contract, it should establish:
+
+* Its stable identity.
+
+* Its owning responsibility.
+
+* Its consuming responsibilities.
+
+* The request and response types.
+
+* Its versioning policy, where applicable.
+
+* Its validation rules.
+
+* Its error behaviour.
+
+* Whether it crosses a process or serialization boundary.
+
+* Its compatibility obligations.
+
+* The tests proving that it remains valid.
+
+The registry must not duplicate the implementation.
+
+The Go types and interfaces remain the source of the actual compile-time agreement.
+
+The registry records ownership and compatibility decisions that cannot always be inferred from the types alone.
+
+There is an additional project constraint: `AGENTS.md` says the project guide is deliberately limited to eight files and prohibits additional plans, reports and registries without owner approval.
+
+I would therefore update the existing `docs/ARCHITECTURE.md` with the contract ownership and registry information rather than introduce a ninth project guide document.
+
+I would not create an empty `internal/contracts` package merely to satisfy the roadmap's reserved package name.
+
+A package should exist because real shared contract responsibilities justify it.
+
+### Where should contract types live?
+
+My rule would be:
+
+If a type belongs to one subsystem's capability, keep it with that subsystem.
+
+If a type genuinely represents a shared boundary used by multiple independent consumers, give it an appropriate shared owner.
+
+If a type exists only to describe an external transport representation, keep it near the adapter or transport boundary that owns it.
+
+Do not move every type into `internal/contracts`.
+
+The registry should point to the real owner.
+
+It should not become an excuse to remove ownership from the components.
+
+### 14\. How Stage 04 must integrate with the existing Stage 03 operational system
+
+This is non-negotiable.
+
+I would not allow Stage 04 to create a second configuration system, a second logging system, another fault taxonomy or another lifecycle manager.
+
+Stage 03 has already established owners for those responsibilities.
+
+Every new contract must use them.
+
+### Configuration
+
+`internal/config` owns the application's typed, immutable configuration.
+
+New components should receive validated configuration values from the approved construction path.
+
+They must not independently read environment variables.
+
+The configuration namespace is already governed, and the environment selection has no default.
+
+I would preserve those behaviours.
+
+### Faults
+
+`internal/faults` owns the operational error vocabulary.
+
+A new subsystem must not invent a separate retry classification system or parse error-message text to determine what happened.
+
+It should use the shared fault categories, codes and retry advice.
+
+It is particularly important that Stage 04 does not begin executing retries merely because the fault model contains retry advice.
+
+Stage 03 classifies.
+
+Stage 05 owns the actual background job, retry and scheduling system.
+
+### Logging
+
+`internal/logging` owns structured logging and redaction.
+
+A new subsystem should receive the existing logger and use it.
+
+It must not create its own global logger or bypass the sanitizer.
+
+It should not log student messages, credentials or private information.
+
+### Observability
+
+`internal/observability` owns tracing and metrics.
+
+The current system provides explicit tracer and meter providers, supports a disabled no-op system, uses bounded OTLP/HTTP exporters and deliberately excludes baggage propagation.
+
+Stage 04 should use that system rather than create its own tracing abstraction.
+
+OpenTelemetry's context-propagation model carries trace identity between operations and services, and its documentation warns against propagating credentials and personally identifying information through baggage. OpenTelemetry +1
+
+This is particularly relevant to future communication contracts.
+
+Trace correlation is not a reason to put student identities or private educational data into message metadata.
+
+The logging system already correlates records with `trace_id` and `span_id` from the context. That is the convention to preserve.
+
+### Secrets
+
+`internal/secrets` owns credential acquisition and controlled use.
+
+A subsystem should receive only the credentials it owns through the approved scope mechanism.
+
+It should not receive the entire secrets vault and search through it.
+
+The current root-confined file loading, temporary secret-copy clearing and vault cleanup must remain intact.
+
+### Runtime
+
+`internal/runtime` owns lifecycle coordination.
+
+Every future component that owns resources must have a clear lifecycle owner.
+
+The existing runtime's readiness and shutdown behaviour should remain authoritative.
+
+This integration is essential because Stage 04 is not allowed to replace Stage 03 merely because the new architecture needs to connect more components.
+
+The whole point of the redesign is to give every responsibility one owner.
+
+### 15\. How I would evaluate schema technologies
+
+I would not select a technology just because it is popular.
+
+I would match the tool to the actual communication boundary.
+
+Go types and explicit validation: This is my recommended starting point for internal contracts. It is type-safe, works with the existing Go-only project and adds no dependency.
+
+Go JSON: Appropriate for small, real serialization boundaries where JSON is required. Use typed decoding and explicit validation. Unknown-field behaviour should follow the contract's compatibility policy, not be applied blindly. Go Packages
+
+Protocol Buffers: Worth evaluating when WaxPrep has a real cross-language or independently deployed service boundary, or when compact durable binary messages are justified.
+
+Buf: Worth adopting alongside Protocol Buffers if we need automated schema compatibility checking. Its compatibility categories allow us to choose the degree of protection appropriate to the contract. Buf Docs +1
+
+CloudEvents: Worth adopting when events must travel through different systems or transports and need a standard envelope. cloudevents.io +1
+
+CUE: Worth evaluating if contract constraints become sufficiently complex that a shared declarative schema is more reliable than maintaining them separately in Go code. CUE
+
+I would not adopt all these technologies now.
+
+That would be the opposite of disciplined engineering.
+
+For the current WaxPrep architecture, my decision is to begin with typed Go contracts, explicit validation and a carefully governed composition root.
+
+A later stage may justify a different wire format.
+
+That decision should be made when the real communication requirements are known.
+
+### 16\. What I would actually implement in the repository
+
+I would divide implementation into controlled engineering milestones.
+
+Not because every milestone is an independent stage, but because the entire system must remain integrated as it grows.
+
+### First: reconcile the Stage 03 handover
+
+Before changing the architecture, I would reconcile the actual repository status.
+
+PR #13 is merged.
+
+The current main branch has a successful assurance workflow.
+
+But `docs/STATUS.md` still identifies Stage 03 as active.
+
+The outstanding Stage 03 evidence also includes the first scheduled nightly run and the first weekly dependency-bot run. The production telemetry collector is intentionally deferred to Stage 19, and there is currently no real credential consumer.
+
+These items must be classified correctly.
+
+Some may be legitimate deferred items rather than reasons to block acceptance, but that decision must be recorded honestly.
+
+I would not silently rewrite the status to make the stage look accepted.
+
+### Second: establish the actual Stage 04 architecture
+
+I would update the existing responsibility map and record the approved boundaries.
+
+The new composition responsibility should be clear.
+
+The contract responsibility should be clear.
+
+The existing lifecycle, configuration, logging, fault, secrets and observability owners should remain unchanged.
+
+I would also record the distinction between:
+
+* Service capability contracts.
+
+* Data-transfer structures.
+
+* Serialized message contracts.
+
+* Event envelopes.
+
+* Lifecycle contracts.
+
+* Composition and implementation selection.
+
+That gives every future agent a common technical vocabulary.
+
+### Third: inspect every existing boundary before creating new ones
+
+I would inspect the exported APIs and package relationships of:
+
+* `internal/config`
+
+* `internal/faults`
+
+* `internal/secrets`
+
+* `internal/logging`
+
+* `internal/observability`
+
+* `internal/runtime`
+
+I would identify which interfaces already exist, which concrete types are exposed and which responsibilities are already satisfied.
+
+I would not rewrite a working interface simply to make the Stage 04 implementation look new.
+
+I would record which existing APIs are actual contracts and identify any genuine deficiencies.
+
+### Fourth: build the composition root
+
+I would introduce the `internal/composition` responsibility.
+
+I would move the construction responsibilities that belong to the application graph out of the executable boundary.
+
+I would preserve the executable's ownership of signals, process exit codes and operating-system interaction.
+
+The composition root would build the approved Stage 03 components and return a coherent application with an explicit cleanup owner.
+
+Construction failure must release resources already acquired.
+
+No component should be able to start the application by secretly constructing another component.
+
+### Fifth: formalise the actual contracts
+
+I would establish the first genuine contract inventory.
+
+I would not create speculative interfaces for future systems that are not yet implemented.
+
+Where a consumer needs a capability, its minimal interface should describe that need.
+
+Where DTOs genuinely cross package boundaries, their ownership and semantics should be explicit.
+
+Where serialized messages or events exist, their versions and validation rules should be defined.
+
+Where no real event boundary exists, I would not invent an event bus.
+
+### Sixth: implement internal dependency enforcement
+
+This is a major implementation task.
+
+I would extend the existing `waxcheck architecture` mechanism to check explicitly declared internal package dependencies.
+
+I would add strict configuration validation for the dependency policy.
+
+Every internal package must have an explicit permitted-dependency declaration.
+
+An unknown package or undeclared dependency must fail.
+
+I would add tests proving that:
+
+* A permitted import passes.
+
+* A prohibited import fails.
+
+* A newly introduced package without a dependency policy fails.
+
+* A missing dependency declaration fails.
+
+* An invalid package reference fails.
+
+* The architecture checker itself does not silently skip unexamined packages.
+
+This work should integrate with the existing assurance command and CI job.
+
+It should not establish a second architecture enforcement tool.
+
+### Seventh: add contract and composition verification
+
+I would test the real construction path, not just isolated constructors.
+
+The tests must prove that the composition root constructs the intended implementations and passes them to the correct consumers.
+
+They must also prove that missing implementations, invalid configuration, duplicate component identities and constructor failures are handled honestly.
+
+Resource cleanup must be tested.
+
+Lifecycle order must be tested.
+
+Readiness must still reflect the actual component state.
+
+The composition root must not create a second lifecycle manager.
+
+### Eighth: close the stage with evidence
+
+The final Stage 04 evidence must record:
+
+* What contracts were actually introduced.
+
+* Which interfaces were retained.
+
+* Which packages were created or modified.
+
+* The approved dependency graph.
+
+* The composition root's construction behaviour.
+
+* The component registration and lifecycle integration.
+
+* Validation and compatibility tests.
+
+* Failure-path cleanup tests.
+
+* Security and provenance checks.
+
+* Build, test, race, architecture and mutation results.
+
+* Remaining limitations and deferred decisions.
+
+The stage must not be accepted merely because the code compiles.
+
+### 17\. The tests I would insist on
+
+I would make testing a central part of Stage 04, not something added after implementation.
+
+### Contract conformance tests
+
+Every real provider should be tested against the behaviour its consumer expects.
+
+Where an implementation claims to fulfil a consumer interface, there should be compile-time evidence that its methods satisfy that interface.
+
+The consumer should also be testable using a small fake implementation.
+
+The fake belongs in the consumer's tests.
+
+I would avoid production interfaces created solely to make mocking easier.
+
+### Validation tests
+
+Every contract validator should be tested against:
+
+* Valid data.
+
+* Missing required data.
+
+* Invalid identifiers.
+
+* Unsupported versions.
+
+* Invalid timestamps where applicable.
+
+* Malformed serialized representations.
+
+* Unexpected values.
+
+* Boundary conditions.
+
+* Conflicting values.
+
+* Empty or incomplete envelopes.
+
+These tests should establish the exact behaviour, not just show that a function returns an error occasionally.
+
+### Compatibility tests
+
+Where a serialized contract has more than one supported version, the tests must verify the versions we claim to support.
+
+I would include old payload fixtures and demonstrate that the current reader handles them according to the compatibility policy.
+
+I would test incompatible changes deliberately.
+
+The goal is to detect a breaking change before it reaches a consumer or persisted message.
+
+### Composition tests
+
+These are particularly important.
+
+I would test:
+
+* Every required dependency is supplied.
+
+* The correct concrete implementation is selected.
+
+* An unknown selection fails.
+
+* Duplicate component registrations fail.
+
+* An invalid dependency graph fails.
+
+* Startup occurs in the required order.
+
+* Shutdown occurs in reverse order.
+
+* A failed construction cleans up resources already acquired.
+
+* A failed component start follows the existing runtime contract.
+
+* A shutdown failure remains visible.
+
+* Readiness changes continue to be reflected by the existing health system.
+
+### Fuzz testing
+
+The contract parsers and validators should have fuzz targets where their inputs are externally controlled or serialized.
+
+I would fuzz the envelope decoder, version parser and any non-trivial validation logic.
+
+This should be integrated into the existing Stage 02 nightly fuzz suite rather than creating an unrelated fuzzing system.
+
+### Mutation testing
+
+I would use the existing mutation infrastructure to verify that the new tests actually detect broken behaviour.
+
+For example, intentionally change a validation condition, remove a dependency check, alter the selected implementation, reverse an expected registration order or bypass a compatibility rule.
+
+The tests should fail for the right reason.
+
+A high statement-coverage percentage does not prove that these behaviours are protected.
+
+I would preserve the current coverage and mutation ratchets, establish appropriate floors for genuinely new packages and increase them as evidence justifies.
+
+I would not impose a meaningless 100% coverage target just to produce an impressive number.
+
+The question is whether an important defect can slip through undetected.
+
+### 18\. The coding-agent problem: Stage 04 must make architectural drift difficult
+
+This is where I would connect the technical design to your experience with different developers and coding agents producing disconnected systems.
+
+The problem is not necessarily that a coding agent cannot write a good interface.
+
+The problem is that several agents can independently make reasonable local decisions that are globally incompatible.
+
+One agent creates a new retrieval interface.
+
+Another agent creates a different retrieval interface.
+
+A third agent decides that the easiest way to obtain information is to import a database package directly.
+
+Each implementation may compile independently.
+
+Together, they produce an architecture nobody deliberately designed.
+
+Stage 04 must prevent this.
+
+### Contract-first development
+
+For work involving multiple components, the contract must be agreed before parallel implementation begins.
+
+The contract owner should establish the actual consumer requirements and provider responsibilities.
+
+The consumer and provider should then work against that same definition.
+
+An agent must not create a substitute contract simply because it cannot find the existing one immediately.
+
+The agent must inspect the actual repository and responsibility map.
+
+If the required capability already has an owner, the agent uses that owner.
+
+If the contract genuinely does not exist, the agent must identify the missing ownership or architecture decision rather than silently inventing a competing subsystem.
+
+### One owner for each responsibility
+
+The project already has this rule in `AGENTS.md`.
+
+I would strengthen the practical enforcement through Stage 04.
+
+Retrieval owns retrieval.
+
+Database infrastructure owns database mechanics.
+
+Context Intelligence owns investigation and context selection.
+
+The Main Tutor owns teaching.
+
+The Quality Judge owns independent evaluation.
+
+Messaging orchestration owns message and tutoring-turn lifecycles.
+
+Channel adapters own channel-specific details.
+
+The composition root connects them.
+
+No subsystem is allowed to become the accidental owner of another subsystem's private responsibilities.
+
+### Agents must inspect the construction path
+
+Every agent working on a component must inspect:
+
+* The current architecture.
+
+* The actual package interfaces.
+
+* The composition root.
+
+* The registered implementation.
+
+* The existing lifecycle contract.
+
+* The allowed package dependencies.
+
+A coding agent should not be allowed to say, "I needed a database client, so I created another database helper."
+
+That is exactly how disconnected systems appear.
+
+The approved interface and composition mechanism must already be the first place it looks.
+
+### 19\. What I would explicitly refuse to build during Stage 04
+
+This is just as important as the things I would build.
+
+I would not introduce a message broker just because the roadmap mentions message envelopes.
+
+I would not introduce a universal event bus before real asynchronous events exist.
+
+I would not introduce Kafka, RabbitMQ, NATS or another messaging infrastructure without a specific approved requirement.
+
+Background job execution, scheduling, retry execution, leases and recovery belong to Stage 05.
+
+I would not select a database or build database repositories during Stage 04.
+
+Persistence, schema design and transactions belong to Stage 06.
+
+I would not build authentication or an identity system during Stage 04.
+
+That belongs to Stage 07.
+
+I would not implement the model gateway or provider adapters.
+
+That belongs to Stage 09.
+
+I would not implement Conversation History, Student Memory, Knowledge or the Student Notebook.
+
+Those belong to Stage 10.
+
+I would not implement Retrieval or embeddings.
+
+That belongs to Stage 11.
+
+I would not implement Context Intelligence, Main Tutor or Quality Judge.
+
+Those belong to Stage 12.
+
+I would not implement messaging orchestration or WhatsApp and Telegram adapters.
+
+Those belong to Stages 14 and 15.
+
+Stage 04 should prepare the technical boundaries needed by those components without beginning their implementation prematurely.
+
+That is how we avoid turning one foundational stage into an uncontrolled attempt to build the entire product.
+
+### 20\. The acceptance standard I would set
+
+I would not accept Stage 04 until the following claims are demonstrably true.
+
+Contracts have real ownership. Every new contract has a responsible owner, and no contract is duplicated across packages.
+
+Interfaces are consumer-driven. They describe the smallest capability a consumer needs and are not created speculatively.
+
+DTOs are controlled. Data-transfer structures expose only the information required by their boundary.
+
+Validation is explicit. Invalid contract representations cannot silently become trusted internal values.
+
+Versioning is appropriate. Internal compile-time interfaces are not burdened with unnecessary version fields, while genuinely serialized and durable contracts have explicit compatibility policies.
+
+Envelopes have a purpose. Commands, responses and events are not confused, and no message-broker infrastructure is introduced without an actual requirement.
+
+Composition is explicit. Concrete implementations are constructed and connected through one controlled root, not discovered through hidden global state or a service locator.
+
+Adapter selection is controlled. The composition root makes approved selections, and unknown selections fail rather than silently falling back.
+
+Dependency direction is enforced. Internal package dependencies are explicitly governed and checked by the existing architecture gate.
+
+Lifecycle ownership is preserved. Stage 03 runtime remains the authoritative lifecycle owner.
+
+Security and provenance remain intact. New contracts cannot bypass the existing student-content or secrets boundaries.
+
+Integration is tested. The real composition path is verified, including failure and cleanup behaviour.
+
+Quality gates cannot be bypassed. The existing assurance workflow remains fail-closed, and new packages receive the appropriate classification, coverage and mutation requirements.
+
+I would also require the final pull request's evidence to show that the actual merged candidate passed the hosted assurance workflow. A green result from an earlier commit is not evidence that a later, different commit is safe.
+
+### 21\. My final architectural decisions
+
+After considering the repository's existing design, the Go ecosystem and the technologies available, these are the decisions I would put forward for approval.
+
+Use Go interfaces at the point of consumption. Keep interfaces small and based on real needs.
+
+Use concrete implementations returned by their owning packages. Do not force every provider to expose a large interface of its own.
+
+Use typed DTOs and explicit validation. Do not make unrestricted dynamic maps the normal contract mechanism.
+
+Use versioning for actual serialized compatibility boundaries. Do not version every internal method.
+
+Define event envelopes only for genuine event contracts. Use CloudEvents as the interoperability reference when a real cross-process event boundary needs it.
+
+Use manual constructor injection. No new DI framework is necessary at this stage.
+
+Create one controlled composition root. The executable should retain operating-system responsibility; composition should own application assembly.
+
+Extend the existing architecture checker. Internal dependency direction must be explicit and fail-closed.
+
+Preserve the Stage 03 ownership boundaries. Configuration, secrets, logging, observability, faults and lifecycle must not be duplicated.
+
+Preserve Stage 02 enforcement. New contracts must remain inside the provenance and assurance protections already built.
+
+Create the formal contract inventory from real contracts. Do not create empty packages or speculative future APIs merely to make the repository look complete.
+
+Those are the decisions I believe give WaxPrep the strongest foundation without introducing unnecessary complexity.
+
+### 22\. What I found in the repository that matters to this decision
+
+I want to make sure you understand that this recommendation is based on the actual code, not just the roadmap.
+
+The current codebase already has a meaningful foundation.
+
+Stage 02 has a substantial assurance system. Its hardcoding detector uses multiple analysis strategies, including provenance-based taint analysis, structural checks, repository asset inspection and behavioural testing. Its adversarial corpus has 51 documented evasion fixtures. The assurance system also has a fail-closed aggregate gate and governed coverage, mutation and dependency checks.
+
+Stage 03 then established six important operational owners:
+
+`internal/config`, `internal/secrets`, `internal/logging`, `internal/observability`, `internal/faults` and `internal/runtime`.
+
+The executable already uses these systems together.
+
+That means Stage 04 should not be designed as though WaxPrep is an empty repository.
+
+There is already an operational composition process to preserve and improve.
+
+I also found that the architecture checker currently has package classification and several important structural checks, but not the explicit internal dependency allowlist I described above. That is the clearest opportunity I found for Stage 04 to strengthen architectural enforcement.
+
+There is another small repository-management issue: GitHub currently shows multiple branch references, not only `main`. The default branch is protected, and the latest `main` assurance run succeeded. PR #13 is merged; PR #12 remains open. This is worth reconciling as part of the handover so that the status documents and GitHub records describe the same reality.
+
+Useful repository references:
+
+* [WaxPrep repository](https://github.com/infoohangwacommunity-ctrl/waxprep-nova?utm_source=chatgpt.com)
+
+* [Current status](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/STATUS.md?utm_source=chatgpt.com)
+
+* [Construction roadmap](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/ROADMAP.md?utm_source=chatgpt.com)
+
+* [Architecture and responsibility map](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/ARCHITECTURE.md?utm_source=chatgpt.com)
+
+* [Engineering rules](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/ENGINEERING.md?utm_source=chatgpt.com)
+
+* [Coding-agent instructions](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/AGENTS.md?utm_source=chatgpt.com)
+
+* [Architecture assurance checker](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/internal/assurance/architecture.go?utm_source=chatgpt.com)
+
+* [Current assurance contract](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/.wax/assurance.json?utm_source=chatgpt.com)
+
+* [Application executable](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/cmd/waxprep/main.go?utm_source=chatgpt.com)
+
+### Final position
+
+I would not impress an ambitious engineering leader by introducing ten dependencies, creating thirty interfaces and producing a complicated container.
+
+I would impress them by solving the actual problem.
+
+The problem is that WaxPrep will eventually contain many independently developed systems, and those systems must work together without losing ownership, security, consistency or control.
+
+Stage 04 is where I would make that possible.
+
+I would build a system in which a developer cannot casually invent a competing retrieval interface, a coding agent cannot quietly bypass an existing subsystem and access its private storage, a component cannot secretly construct its own infrastructure, an invalid contract cannot pass unnoticed, and a dependency cannot enter the architecture without an explicit decision.
+
+I would make construction visible, ownership explicit, validation testable and architectural rules enforceable.
+
+And I would resist the temptation to build future product functionality before its stage.
+
+One final point: the most important output of Stage 04 is not the `contracts` package or the `composition` package. It is the guarantee that every future package can be added to WaxPrep without having to invent its own way of communicating and connecting to the rest of the application.
+
+That is what I would stake the assignment on.
