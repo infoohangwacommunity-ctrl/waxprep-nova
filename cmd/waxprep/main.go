@@ -1,8 +1,11 @@
 // Command waxprep is the WaxPrep application executable. It owns the
-// operating-system boundary — signals, process exit codes — and starts the
-// Stage 03 operational runtime. It does not own component responsibilities.
+// operating-system boundary — signals, process entry, process exit codes —
+// and hands construction of the application graph to the composition root
+// (internal/composition), which builds the approved Stage 03 components from
+// the validated configuration. It does not own component responsibilities
+// and assembles nothing itself.
 //
-// Startup sequence, seven steps, and nothing else:
+// Startup sequence, five steps, and nothing else:
 //
 //  1. Bootstrap logger: a diagnostics channel at the fixed info level to
 //     process stderr, used only until the configured logger exists and for
@@ -15,17 +18,17 @@
 //  3. Configuration: config.Load reads the process environment. A fault is
 //     logged once, on the bootstrap logger, carrying the fault's stable
 //     code, and the process exits 1 — never more than the fault summary.
-//  4. Configured logger: replaces the bootstrap channel; one "configuration
-//     loaded" event carries the safe configuration summary.
-//  5. Observability: the telemetry system built from the configuration's
-//     telemetry settings; a fault is logged and the process exits 1.
-//  6. Runtime assembly: the runtime with the configured lifecycle budgets
-//     and its own meter scope, plus the health service on the configured
-//     address, bound to the runtime as its prober and attached as its only
-//     Stage 03 component. Stage 03 registers no secret requirements: no
-//     credential consumer exists yet, so the runtime wires none.
-//  7. Run: the runtime owns startup, readiness and shutdown. Afterwards
-//     telemetry is flushed with its own stop-timeout budget — a flush
+//  4. Composition: composition.Compose receives the validated configuration
+//     and the log destination and constructs the whole approved graph — the
+//     configured logger, the telemetry system, the runtime with its
+//     lifecycle budgets and meter scope, and the health service bound to
+//     the runtime as its prober and attached as its only Stage 03
+//     component, releasing every resource it acquired when construction
+//     fails partway. A construction fault is logged and the process exits
+//     1; one "configuration loaded" event carries the safe configuration
+//     summary on the configured logger.
+//  5. Run: the runtime owns startup, readiness and shutdown. Afterwards
+//     telemetry is released with its own stop-timeout budget — a flush
 //     failure is logged, not fatal — and the process exits 0 on a clean
 //     shutdown, 1 on a startup or shutdown fault.
 package main
@@ -38,11 +41,10 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/composition"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
-	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
-	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/runtime"
 )
 
 // Exit codes, named constants: the executable's contract with its caller.
@@ -72,16 +74,17 @@ const (
 	eventConfigurationLoaded  = "configuration loaded"
 	eventTelemetryFlushFailed = "telemetry flush failed"
 	eventRunFailed            = "run failed"
+)
 
+const (
 	attrConfigSummary = "config_summary"
 	attrFault         = "fault"
 )
 
-// Remaining fixed technical strings of the executable boundary: the runtime
-// meter scope, the signal channel's budget, the forced-exit and bootstrap
-// diagnostics, and the fallback code for an unclassified failure.
+// Remaining fixed technical strings of the executable boundary: the signal
+// channel's budget, the forced-exit and bootstrap diagnostics, and the
+// fallback code for an unclassified failure.
 const (
-	scopeRuntime              = "waxprep/runtime"
 	signalChanCapacity        = 2
 	forcedExitDiagnostic      = "waxprep: second termination signal received, exiting immediately"
 	bootstrapLoggerDiagnostic = "waxprep: bootstrap logger construction failed"
@@ -93,7 +96,7 @@ func main() {
 	os.Exit(run())
 }
 
-// run executes the seven-step startup sequence and returns the exit code.
+// run executes the five-step startup sequence and returns the exit code.
 // It is the only place besides main that decides process behaviour; every
 // component below it communicates through returned faults and the parent
 // context.
@@ -123,55 +126,28 @@ func run() int {
 		return exitFailed
 	}
 
-	// 4. Configured logger: replaces the bootstrap channel from here on.
-	logger, err := logging.New(cfg.Logging().Level, os.Stderr)
+	// 4. Composition: the root builds the approved graph from the
+	// validated configuration and releases what it acquired when
+	// construction fails partway. The executable owns the log
+	// destination; the root owns construction.
+	app, err := composition.Compose(signalCtx, composition.Settings{
+		Config:    cfg,
+		LogWriter: os.Stderr,
+	})
 	if err != nil {
 		logFault(signalCtx, bootstrap, err)
 		return exitFailed
 	}
+	logger := app.Logger()
 	logger.Info(signalCtx, eventConfigurationLoaded,
 		slog.String(attrConfigSummary, cfg.Summary()))
 
-	// 5. Observability system.
-	system, err := observability.New(signalCtx, telemetrySettings(cfg.Telemetry()))
-	if err != nil {
-		logFault(signalCtx, logger, err)
-		return exitFailed
-	}
+	// 5. Run, then release telemetry within its own budget.
+	runErr := app.Run(signalCtx)
 
-	// 6. Runtime assembly. Stage 03 wires no secret requirements: no
-	// credential consumer exists yet.
-	lifecycleCfg := cfg.Lifecycle()
-	rt, err := runtime.New(runtime.Options{
-		Lifecycle: runtime.Lifecycle{
-			StartupTimeout: lifecycleCfg.StartupTimeout,
-			DrainTimeout:   lifecycleCfg.DrainTimeout,
-			StopTimeout:    lifecycleCfg.StopTimeout,
-		},
-		Logger: logger,
-		Meter:  system.Meter(scopeRuntime),
-	})
-	if err != nil {
-		logFault(signalCtx, logger, err)
-		return exitFailed
-	}
-	health, err := runtime.NewHealthService(cfg.Health().Address)
-	if err != nil {
-		logFault(signalCtx, logger, err)
-		return exitFailed
-	}
-	health.Bind(rt)
-	if err := rt.Attach(health); err != nil {
-		logFault(signalCtx, logger, err)
-		return exitFailed
-	}
-
-	// 7. Run, then flush telemetry within its own budget.
-	runErr := rt.Run(signalCtx)
-
-	flushCtx, cancelFlush := context.WithTimeout(context.Background(), lifecycleCfg.StopTimeout)
+	flushCtx, cancelFlush := context.WithTimeout(context.Background(), cfg.Lifecycle().StopTimeout)
 	defer cancelFlush()
-	if err := system.Shutdown(flushCtx); err != nil {
+	if err := app.Shutdown(flushCtx); err != nil {
 		logger.Warn(flushCtx, eventTelemetryFlushFailed, slog.Any(attrFault, err))
 	}
 	if runErr != nil {
@@ -211,20 +187,4 @@ func logFault(ctx context.Context, logger *logging.Logger, err error) {
 		code = codeUnclassifiedFailure
 	}
 	logger.Error(ctx, code, slog.Any(attrFault, err))
-}
-
-// telemetrySettings maps the validated configuration onto the observability
-// system's settings. The insecure flag has no counterpart: the endpoint
-// scheme alone decides transport security, and the configuration enforces
-// its own production restriction at load time.
-func telemetrySettings(tel config.Telemetry) observability.Settings {
-	return observability.Settings{
-		Enabled:        tel.Enabled,
-		Endpoint:       tel.Endpoint,
-		SampleRatio:    tel.SampleRatio,
-		ExportInterval: tel.ExportInterval,
-		ExportTimeout:  tel.ExportTimeout,
-		QueueLimit:     tel.QueueLimit,
-		BatchLimit:     tel.BatchLimit,
-	}
 }

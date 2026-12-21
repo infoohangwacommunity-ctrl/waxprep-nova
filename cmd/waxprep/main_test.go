@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"net"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
-	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
 )
 
 // Test vocabulary: fixed budgets, environment keys, endpoint paths and the
@@ -445,70 +443,53 @@ func TestMissingEnvironmentExitsFailed(t *testing.T) {
 	}
 }
 
-// TestConfiguredTelemetryReachesCollectorSignalPaths is the two owners'
-// integration test: the endpoint is produced by the real configuration
-// loader, mapped onto the observability system by the executable's own
-// telemetrySettings, and exported to a live test collector. The collector
-// must receive the trace and metric exports at exactly the base address
-// plus the standard signal paths, which is the one contract both sides
-// claim — and the http base address carries the explicit insecure
-// permission the configuration now demands.
-func TestConfiguredTelemetryReachesCollectorSignalPaths(t *testing.T) {
+// TestConfiguredTelemetryShipsTheAppMetricToTheCollector is the
+// executable-level integration test for telemetry: the child runs the real
+// run() with an enabled telemetry configuration pointing at a live test
+// collector, and the application's own runtime metric must reach the
+// collector at the base address plus the standard metrics path before the
+// process exits clean — which proves the executable's exit flush ships
+// what the composed graph produced. The two-signal-path endpoint contract
+// (base address plus /v1/traces and /v1/metrics) is proven on the real
+// composition path by the composition package's collector test.
+func TestConfiguredTelemetryShipsTheAppMetricToTheCollector(t *testing.T) {
 	var requestsMu sync.Mutex
-	signalHits := make(map[string]int)
+	metricHits := 0
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestsMu.Lock()
-		signalHits[r.URL.Path]++
+		if r.URL.Path == collectorMetricsPath {
+			metricHits++
+		}
 		requestsMu.Unlock()
 		w.Header().Set(collectorContentTypeHeader, collectorContentTypePayload)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer collector.Close()
 
-	cfg, err := config.Load(context.Background(), config.Map{
+	address := freePort(t)
+	cmd, stderr := startChild(t, map[string]string{
+		envWaxprepInternal:            envWaxprepInternalOn,
 		testEnvEnvironment:            testEnvironmentDevelopment,
+		testEnvHealthAddress:          address,
 		testEnvTelemetryEnabled:       testTelemetryOn,
 		testEnvTelemetryEndpoint:      collector.URL,
 		testEnvTelemetryInsecure:      testTelemetryOn,
 		testEnvTelemetryExportTimeout: testTelemetryTimeoutShort,
 	})
-	if err != nil {
-		t.Fatalf("configuration with a base-address endpoint must load: %v", err)
+	pollHealthLive(t, address, testChildDeadline)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("SIGTERM could not be delivered: %v", err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), testChildDeadline)
-	defer cancel()
-	system, err := observability.New(ctx, telemetrySettings(cfg.Telemetry()))
-	if err != nil {
-		t.Fatalf("the configured telemetry settings must build a system: %v", err)
+	if code := waitChild(t, cmd, stderr, testChildDeadline); code != exitClean {
+		t.Fatalf("child exited %d, want %d; stderr:\n%s", code, exitClean, stderr.String())
 	}
-	defer func() { _ = system.Shutdown(context.Background()) }()
-
-	tracer := system.Tracer(testTraceProbeName)
-	_, span := tracer.Start(ctx, testTraceProbeSpan)
-	span.End()
-	meter := system.Meter(testMetricProbeName)
-	counter, err := meter.Int64Counter(testMetricProbeCounter)
-	if err != nil {
-		t.Fatalf("probe instrument could not be created: %v", err)
+	if !strings.Contains(stderr.String(), testEventStartupComplete) {
+		t.Fatalf("child stderr must contain the startup-complete event; stderr:\n%s", stderr.String())
 	}
-	counter.Add(ctx, 1)
-	if err := system.ForceFlush(ctx); err != nil {
-		t.Fatalf("flush to the live collector must succeed: %v", err)
-	}
-
 	requestsMu.Lock()
 	defer requestsMu.Unlock()
-	if signalHits[collectorTracesPath] == 0 {
-		t.Fatalf("collector received no trace export at %s; saw %v", collectorTracesPath, signalHits)
-	}
-	if signalHits[collectorMetricsPath] == 0 {
-		t.Fatalf("collector received no metric export at %s; saw %v", collectorMetricsPath, signalHits)
-	}
-	for path := range signalHits {
-		if path != collectorTracesPath && path != collectorMetricsPath {
-			t.Fatalf("collector received an export on %q, outside the two standard signal paths; saw %v",
-				path, signalHits)
-		}
+	if metricHits == 0 {
+		t.Fatalf("collector received no metric export at %s; the exit flush must ship the runtime metric",
+			collectorMetricsPath)
 	}
 }
