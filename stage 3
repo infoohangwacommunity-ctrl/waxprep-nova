@@ -1,0 +1,2163 @@
+Worked for 3m 40s
+
+Good morning, bro.
+
+I have gone through the redesigned roadmap, inspected the connected `waxprep-nova` repository, examined the Stage 02 implementation and its assurance workflows, checked the engineering rules, and researched the technologies relevant to Stage 03.
+
+I want to approach this as an engineering responsibility, not as an exercise in producing an impressive document.
+
+The assignment is to build the operational foundation that every subsequent part of WaxPrep will depend on. A beautiful configuration system that cannot communicate with the logging system is a failure. An excellent logging system that exposes student information is a failure. A graceful shutdown system that abandons an active tutoring operation is a failure.
+
+Everything must work together.
+
+And I have one central engineering position:
+
+Stage 03 must make WaxPrep operationally observable, securely configurable, recoverable from failure, and capable of controlling its own lifecycle without creating dependencies that future stages will have to work around.
+
+I am treating your latest instruction as authorization to begin Stage 03. I am not treating Stage 01 as an active construction task, and I am not proposing to rebuild Stage 02.
+
+### 1\. What I found in the repository
+
+First, I want to establish exactly what exists, because I do not want to design something that duplicates an existing subsystem.
+
+Repository: [infoohangwacommunity-ctrl/waxprep-nova](https://github.com/infoohangwacommunity-ctrl/waxprep-nova?utm_source=chatgpt.com)
+
+### Stage 02 is substantially implemented
+
+The repository contains a much stronger engineering assurance foundation than a basic testing setup.
+
+I inspected the following:
+
+* [docs/STATUS.md](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/STATUS.md?utm_source=chatgpt.com)
+
+* [docs/ENGINEERING.md](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/ENGINEERING.md?utm_source=chatgpt.com)
+
+* [docs/ARCHITECTURE.md](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/ARCHITECTURE.md?utm_source=chatgpt.com)
+
+* [docs/ROADMAP.md](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/ROADMAP.md?utm_source=chatgpt.com)
+
+* [AGENTS.md](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/AGENTS.md?utm_source=chatgpt.com)
+
+* [.wax/assurance.json](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/.wax/assurance.json?utm_source=chatgpt.com)
+
+* [.github/workflows/ci.yml](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/.github/workflows/ci.yml?utm_source=chatgpt.com)
+
+* [.github/workflows/nightly.yml](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/.github/workflows/nightly.yml?utm_source=chatgpt.com)
+
+* [docs/SECURITY-TOOLS.md](https://github.com/infoohangwacommunity-ctrl/waxprep-nova/blob/main/docs/SECURITY-TOOLS.md?utm_source=chatgpt.com)
+
+The implementation includes several important systems.
+
+The assurance gate: It rejects missing, duplicated, cancelled, skipped and unrecognized check results. A check cannot declare itself successful while its evidence contradicts that claim.
+
+The hardcoding detector: It combines provenance-based taint analysis, structural analysis, implementation-asset inspection and behavioral non-interference testing.
+
+The content boundary: Student-originated and student-derived content is represented through opaque provenance types, with controlled mechanisms for disclosure and transport.
+
+The test evidence auditor: It checks the actual JSON output of Go's test runner rather than merely trusting an exit code.
+
+Coverage enforcement: It maintains package-specific coverage floors and prevents those floors from silently decreasing.
+
+Mutation testing: The repository has its own mutation engine, including protections for interrupted runs and restoration verification.
+
+Supply-chain controls: New dependencies must be approved and licensed. The repository generates an SPDX 2.3 SBOM and runs a vulnerability scan.
+
+Continuous integration: The ordinary workflow has ten required assurance jobs and an aggregate gate. The nightly workflow adds race testing, fuzzing, mutation testing, vulnerability scanning and SBOM verification.
+
+This is important because I do not want Stage 03 to create a second engineering assurance system.
+
+Stage 02 already owns that responsibility.
+
+Stage 03 must build application infrastructure that is governed by Stage 02.
+
+### The actual application is still essentially a starting point
+
+There is one particularly important observation.
+
+The current `cmd/waxprep/main.go` is effectively an empty application entry point. Its comment explicitly says that it is a temporary toolchain check that Stage 03 replaces with real startup.
+
+Its associated test checks the Go toolchain family.
+
+I did not find an existing application configuration subsystem, application logging subsystem, observability subsystem, secrets subsystem or full application lifecycle manager.
+
+That means I would not attempt to retrofit some imaginary existing runtime.
+
+I would construct the real operational foundation inside this repository, while preserving the ownership boundaries already established.
+
+The Go toolchain is pinned to Go 1.27.5. The module currently has no third-party application dependencies. The engineering rules also explicitly prohibit introducing a new dependency without an approved reason and corresponding repository records.
+
+Those are constraints I intend to preserve.
+
+### There are three repository housekeeping discrepancies
+
+I noticed three things worth correcting before declaring the next stage active.
+
+First, `docs/STATUS.md` still identifies Stage 02 as the current stage and says Stage 03 begins when the owner directs it. You have now directed Stage 03. The status pointer should therefore be updated to Stage 03 — active, while preserving the Stage 02 acceptance record.
+
+Second, the current status document describes the PR #10 merge as occurring on December 21, 2026. GitHub's PR metadata reports its merge at December 20, 2026, 18:17:19 UTC, which is 19:17:19 in Nigeria. That is a one-day documentation discrepancy. It should be reconciled rather than carried into future records.
+
+Third, your statement that there is only one branch and no open PR does not match the repository information returned by the connector. Its branch search currently returns five refs: `main`, `infoohangwacommunity-ctrl-patch-1`, `stage02/closeout-record`, `stage02/engineering-assurance` and `stage02/universal-assurance`.
+
+The open-PR search returns PR #9, titled Create the task. The repository's own status document says the Stage 02 task-document PR was intentionally left open. PR #10 is recorded as merged.
+
+This does not automatically mean those old branches contain useful work. I would not reuse them without inspecting their contents and relationship to `main`.
+
+These discrepancies do not change the Stage 03 architecture, but I would clean up the records so the repository has one unambiguous account of its state.
+
+### 2\. The real objective of Stage 03
+
+Your roadmap defines Stage 03 as Application Runtime and Operational Infrastructure. It consolidates application configuration, environment configuration, configuration validation, secrets, structured logging, redaction, observability, metrics, tracing, error classification, retry classification, startup, readiness, shutdown, resource cleanup and health monitoring.
+
+I would add one engineering requirement to that description:
+
+Every operational subsystem must have a defined relationship with every other operational subsystem.
+
+Consider what happens when WaxPrep starts.
+
+It must know which configuration it is using. It must validate that configuration. It must acquire the credentials it actually requires. It must initialize logging without exposing those credentials. It must initialize observability. It must start its owned resources. It must establish readiness only after initialization is complete.
+
+Now consider a failure.
+
+The system must classify the failure. It must decide whether the failure is temporary, permanent, configuration-related or caused by shutdown. It must create a useful diagnostic record without exposing student content or secrets. It must update the appropriate health state. It must shut down or recover the affected resource without corrupting the rest of the application.
+
+Now consider termination.
+
+The application must stop accepting new work, drain ongoing work, cancel work that cannot complete within its deadline, close resources and flush its available telemetry.
+
+These are not six independent features.
+
+They form one operational control system.
+
+I would construct Stage 03 around six connected capabilities:
+
+* Configuration and environment management.
+
+* Secrets and credential management.
+
+* Structured logging and privacy enforcement.
+
+* Observability, metrics and distributed tracing.
+
+* Error and retry classification.
+
+* Application lifecycle, health and resource management.
+
+Each capability would have a clear owner, but all six would participate in a shared operational architecture.
+
+### 3\. The architecture I would establish
+
+I would introduce the following application-level ownership boundaries.
+
+These are proposed additions, not claims that these packages already exist.
+
+`internal/config`
+
+Owns application configuration, environment selection, parsing, validation and immutable configuration snapshots.
+
+`internal/secrets`
+
+Owns the secure handling, acquisition, representation, validation and release of credential material.
+
+`internal/logging`
+
+Owns the application's structured logging implementation, redaction and safe logging conventions.
+
+`internal/observability`
+
+Owns tracing, metrics, telemetry resource information, propagation and telemetry exporter lifecycle.
+
+`internal/faults`
+
+Owns the common operational error classification and retry advice used across application components.
+
+`internal/runtime`
+
+Owns startup coordination, readiness, liveness, graceful shutdown and the lifecycle of resources.
+
+`cmd/waxprep`
+
+Becomes the actual executable entry point. It establishes the operating-system signal boundary and starts the runtime.
+
+I would not create a separate package merely because a new feature sounds important.
+
+For instance, I do not immediately need separate packages for health checks, telemetry exporters, configuration parsers, logging redactors and shutdown managers if those responsibilities can be kept within their proper owners.
+
+I would also update the responsibility map in `docs/ARCHITECTURE.md` so that the new operational owners are explicit.
+
+This matters because the existing Engineering Guide says that components must not create competing implementations of responsibilities already owned elsewhere.
+
+I would add the new names to the provisional package list in `docs/ENGINEERING.md`, and add their classifications to `.wax/assurance.json`.
+
+The distinction between Stage 03 and Stage 04 is important here.
+
+Stage 03 needs the small interfaces required to connect its own operational components and allow later application components to consume them. It should not prematurely build Stage 04's entire formal internal contract registry or dependency-composition system.
+
+Stage 03 must nevertheless produce an architecture that Stage 04 can adopt without replacing it.
+
+### 4\. Configuration and environment management
+
+This is where I would begin the application implementation.
+
+Configuration is much more important than simply reading environment variables.
+
+I want WaxPrep to have one authoritative, validated description of how a particular application process is supposed to operate.
+
+### The problem I want to prevent
+
+Imagine that a future developer writes a component that directly reads an environment variable.
+
+Another developer reads the same setting from a file.
+
+A third component uses a hardcoded fallback.
+
+A fourth component assumes that the value is always present.
+
+Now the same application has four different interpretations of its operating configuration.
+
+This is precisely the kind of fragmentation that creates difficult production failures.
+
+I would prohibit this architecture.
+
+Every application component receives its required configuration through the configuration system. Application packages do not independently discover configuration sources.
+
+The environment is read and interpreted at the configuration boundary.
+
+### How I would design it
+
+I would make configuration typed, explicit and immutable.
+
+The configuration system should produce one validated configuration object representing the operating conditions for that application process.
+
+The object should be divided into meaningful operational sections rather than being an unstructured collection of strings.
+
+It should contain information such as:
+
+Environment identity: development, test or production.
+
+Logging settings: configured severity, structured output and permitted diagnostic detail.
+
+Telemetry settings: whether telemetry is enabled, where it is exported, which protocols are allowed and the sampling configuration.
+
+Health settings: the health listener's address and its operational limits.
+
+Lifecycle settings: initialization deadlines, shutdown deadlines and resource-management limits.
+
+Operational safety settings: bounded timeouts, allowed values and any mandatory production restrictions.
+
+The configuration system should not contain student subjects, student classifications, nationality lists, preferred teaching styles or other forms of student interpretation.
+
+Those are not operational configuration.
+
+### Configuration sources
+
+I would research the major Go configuration approaches before choosing the implementation.
+
+The three realistic choices are:
+
+Standard library implementation.
+
+Go already provides environment access, parsing, JSON decoding, duration parsing, validation building blocks and typed structures.
+
+This gives us complete control over the accepted configuration format without introducing an additional application dependency.
+
+Viper.
+
+Viper supports defaults, environment variables, files, remote configuration providers, flags and live configuration updates. It is a comprehensive solution, but it also introduces a large configuration-resolution surface. Its keys are case-insensitive and its documented precedence rules combine several sources. Those behaviours need careful governance in a system where two settings should never silently conflict. GitHub
+
+Koanf.
+
+Koanf takes a more modular approach. Its providers and parsers can be selected independently, including file, environment and remote sources. It is a good option when an application genuinely needs several configuration formats and providers. GitHub
+
+My selection would be the Go standard library initially.
+
+Not because Viper or Koanf are poor technologies.
+
+Because WaxPrep currently has no demonstrated need for their larger configuration surfaces, and its dependency policy deliberately favours simplicity.
+
+I do not want to introduce a third-party configuration framework merely to load a small number of operational settings.
+
+We can reconsider that choice if the application later requires genuinely complex configuration composition.
+
+### My proposed configuration rules
+
+The system should use a single owned namespace for application settings, such as `WAXPREP_`.
+
+All recognized settings must have typed definitions.
+
+Boolean values must be actual valid boolean representations. Durations must parse correctly. Numeric limits must be within their permitted ranges. Endpoints must be valid. Environment names must be recognized.
+
+A misspelled setting must not silently become an unused variable.
+
+An unknown application-prefixed setting should produce a configuration error.
+
+Invalid settings must prevent startup.
+
+The application must never quietly replace a missing security-sensitive setting with an invented production default.
+
+One of my strongest requirements is that configuration validation must happen before the application is declared ready.
+
+I would also establish a clear rule for configuration precedence.
+
+For the initial architecture, I recommend safe built-in defaults for non-sensitive operational settings, followed by explicitly supplied environment overrides.
+
+I would not introduce an elaborate remote configuration system or a collection of competing configuration files in this stage.
+
+Configuration should be immutable during ordinary operation. A configuration change should initially take effect through a controlled application restart rather than having unrelated components silently observe different configuration generations.
+
+This makes operational behaviour much easier to reason about.
+
+### Environment separation
+
+Development, test and production must be distinct operating environments.
+
+This should not be a cosmetic label.
+
+For example, production must not accidentally inherit development-only diagnostic behaviour. Tests should not use production credentials. Development must not be allowed to silently contact real production infrastructure.
+
+Each environment should have an explicit configuration profile with validation rules.
+
+The configuration package should also permit tests to supply an isolated configuration source directly. Tests should not depend on whatever happens to be present in the host machine's environment.
+
+### Configuration security
+
+A configuration diagnostic must never print the complete configuration object without filtering.
+
+Consider a configuration structure that contains a telemetry endpoint with authorization information, a database connection reference or a reference to a secret file.
+
+A developer may later decide to log the entire configuration during troubleshooting.
+
+That must not become an information leak.
+
+I would make configuration summaries intentionally selective. They should report safe operational facts, not configuration contents indiscriminately.
+
+### What this gives future WaxPrep stages
+
+Stage 05 can obtain worker concurrency and scheduling limits through the same configuration system.
+
+Stage 06 can obtain connection-pool settings without independently reading environment variables.
+
+Stage 09 can obtain model-gateway operational settings.
+
+Stage 14 can obtain delivery and transport operational settings.
+
+Stage 15 can supply the credentials and configuration requirements for WhatsApp and Telegram without creating two competing configuration architectures.
+
+The configuration system therefore becomes an application-wide operating boundary.
+
+### 5\. Secrets and credential management
+
+This is a subsystem I would treat with particularly high seriousness.
+
+WaxPrep will eventually need credentials for external model providers, messaging platforms and possibly storage, databases and other services.
+
+It must never become normal practice to scatter those credentials throughout source files or application configuration.
+
+### First principle: credentials are not ordinary configuration
+
+A service endpoint is configuration.
+
+An API key is a secret.
+
+A timeout is configuration.
+
+A database password is a secret.
+
+A service name is configuration.
+
+A private signing key is a secret.
+
+They should not share the same storage and exposure rules.
+
+I would keep secret values outside ordinary configuration objects.
+
+The configuration system should reference where a required secret comes from. The secrets subsystem should obtain and represent its actual value.
+
+### Technology choices
+
+I considered four approaches.
+
+Environment-injected secrets.
+
+Very convenient for local development and many deployment environments.
+
+However, environment variables can be exposed through process inspection, diagnostic tooling, inherited processes and accidental environment dumps.
+
+I would permit them for development and testing but would not make them the preferred production secret-storage mechanism.
+
+Mounted secret files.
+
+An external secret-management system or deployment platform places credentials into files accessible to the application.
+
+This is a strong provider-independent first implementation.
+
+The application does not need to know whether a file originated from Vault, a cloud secret manager or another approved mechanism.
+
+HashiCorp Vault.
+
+Vault provides central secret management, authentication, leasing, renewal and rotation capabilities. Its Agent can render secrets into files or environment variables, allowing an application to consume them without directly embedding the Vault SDK. HashiCorp Developer +1
+
+Cloud-specific secret managers.
+
+AWS Secrets Manager, Google Cloud Secret Manager and Azure Key Vault offer their own credentials, permissions, versioning and rotation facilities.
+
+However, selecting one now would be premature because the final hosting and deployment architecture has not yet been decided.
+
+My recommendation is a provider-independent secret interface with a carefully implemented file-backed source and a development-only environment source.
+
+That provides a complete first implementation without making WaxPrep dependent on one cloud provider.
+
+OWASP's secrets-management guidance similarly emphasizes centralized provisioning, least privilege, auditing, rotation and limiting exposure. OWASP Cheat Sheet Series
+
+### The secret representation
+
+I would introduce an opaque `Secret` type.
+
+A secret must not behave like an ordinary string.
+
+Its default formatting must return a redacted representation.
+
+Its logging representation must be redacted.
+
+Its JSON representation must not expose its value.
+
+Its diagnostic representation must be redacted.
+
+The API should not casually expose the underlying byte sequence.
+
+Instead, a narrowly scoped operation should permit a consuming component to use the material when it actually needs it.
+
+For example, a future model gateway must be able to authenticate with its provider, but it should not need to retrieve every application's secrets.
+
+The same applies to the messaging adapters.
+
+A WhatsApp adapter should access only the credentials it owns.
+
+A Telegram adapter should not automatically inherit access to unrelated credentials.
+
+This is an important separation of responsibility.
+
+### Memory safety
+
+There is a limitation I want documented honestly.
+
+Go does not provide an absolute guarantee that secrets can be erased from process memory. Garbage collection, immutable strings, compiler optimizations and copies make universal memory erasure impossible to promise.
+
+The subsystem can nevertheless minimize exposure.
+
+I would avoid unnecessary string conversions, minimize copying, keep secret values out of general-purpose structures and clear owned mutable buffers when they are no longer needed.
+
+The interface should avoid returning permanent unrestricted copies.
+
+I would also prevent secret contents from appearing in errors generated while reading secret files.
+
+A message such as "failed to load required credential" is appropriate.
+
+Returning the contents of the failed file as part of an error is absolutely unacceptable.
+
+### Rotation
+
+For the first implementation, I would use an explicit and well-defined rotation model.
+
+Configuration and secrets are loaded as a validated process snapshot at startup.
+
+A changed secret is picked up through a controlled application restart.
+
+The runtime must shut down cleanly, and the hosting environment must be able to start the replacement process without prematurely terminating the previous healthy instance.
+
+This is a deliberate first-stage decision, not an accidental omission of rotation.
+
+Automatic live rotation should be added only when its ownership and concurrency requirements are fully defined. Some credentials support overlapping active versions; others do not. Blindly replacing credentials while active operations are using them can introduce authentication failures.
+
+A future secret-provider adapter should be able to introduce version-aware refresh if the real integration requires it.
+
+### What I would test
+
+I would deliberately attempt to make secrets escape through:
+
+* Structured logs.
+
+* Formatted error messages.
+
+* JSON encoding.
+
+* Panic diagnostics.
+
+* Failed configuration validation.
+
+* Secret-file read errors.
+
+* Nested logging attributes.
+
+* Concurrent secret use.
+
+I would use unmistakable test-only secret canaries and assert that none of their actual values appear in any permitted diagnostic output.
+
+This is not something I would declare complete because one test verifies a single logger method.
+
+The entire secret exposure boundary must be exercised.
+
+### 6\. Structured logging and privacy enforcement
+
+Now we get to a subsystem that will be used by almost everything.
+
+I would choose Go's standard `log/slog` rather than introduce Zap, Zerolog or Logrus.
+
+This is a straightforward decision for WaxPrep.
+
+Go already provides structured logging through `log/slog`, including JSON output, structured attributes, handlers and the `LogValuer` mechanism for controlling how custom types appear in logs. Go Packages
+
+That means we can build a serious logging architecture without immediately adding another dependency.
+
+### What I want the logging system to accomplish
+
+Every important operational event should be understandable.
+
+Suppose a future WhatsApp request fails while being processed.
+
+I want to know:
+
+Which application component encountered the failure?
+
+Which operation was being performed?
+
+When did it happen?
+
+How long had the operation been running?
+
+Which error category was involved?
+
+Was the failure considered transient?
+
+Which trace and correlation identifiers connect this event to other operations?
+
+Was the application shutting down?
+
+I do not need the student's actual message to answer those questions.
+
+That distinction is critical.
+
+### Logging must be structured
+
+I would use JSON structured logs as the production format.
+
+A log record should contain clearly defined fields rather than a collection of manually assembled sentences.
+
+For example, a future record may identify the operation as `model_request`, its result as `timeout`, the responsible component as `modelgateway`, and the operation's duration.
+
+The record should not contain the model prompt, the student's message, the model's private response or the provider's authorization header.
+
+Every component should use the same structured logging implementation.
+
+I would prohibit individual application packages from independently creating their own competing loggers and output formats.
+
+### The redaction architecture
+
+This is where I would go further than ordinary logging.
+
+A common mistake is to assume that redaction means deleting fields whose names contain words such as password or token.
+
+That is insufficient.
+
+Consider someone writing a log entry under the field name `debug_note` and accidentally placing a student's original message inside it.
+
+A field-name redactor cannot necessarily identify that mistake.
+
+I would use multiple protections.
+
+First, the Stage 02 provenance boundary remains authoritative for student-originated and student-derived content.
+
+Its existing redaction behaviour already covers important representations, including structured logging.
+
+Second, the Stage 03 secret type independently protects credentials.
+
+Third, the logger should have a redacting handler that inspects structured attributes, groups, custom logging values, nested values and error representations.
+
+Fourth, the permitted application logging conventions should strongly favour safe operational fields rather than arbitrary content dumps.
+
+Fifth, error types should distinguish their stable diagnostic code from their private underlying cause.
+
+The objective is that developers do not have to remember to redact every field manually.
+
+The system should make unsafe logging difficult by design.
+
+### What must never be casually logged
+
+The following categories should be excluded from ordinary application logs:
+
+* Student original messages.
+
+* Student-derived personal understanding.
+
+* Tutor responses.
+
+* Model prompts and completions.
+
+* Authentication credentials.
+
+* Authorization headers.
+
+* API keys.
+
+* Passwords.
+
+* Signing keys.
+
+* Full webhook payloads.
+
+* Database connection secrets.
+
+* Unfiltered request bodies.
+
+* Unfiltered external provider responses.
+
+There should be no ordinary debugging mechanism that prints an entire student interaction because an engineer wants to investigate a failure.
+
+### Correlation without disclosure
+
+A student interaction needs a way to follow its progress through the application.
+
+That does not mean logging the student's entire identity or conversation.
+
+I would establish an operational correlation identifier and connect it to tracing information.
+
+Later, when a message passes through channel adapters, messaging orchestration, CI, MT and QJ, each internal operation can participate in the same trace.
+
+The developer can investigate the operation without retrieving the original content.
+
+I would also ensure that logging does not depend on calling Go's global default logger.
+
+The project prohibits hidden mutable global state. Logger instances should be constructed and injected explicitly.
+
+This avoids another problem: a package silently changing the global logger and altering the behaviour of unrelated packages.
+
+### 7\. Observability, metrics and distributed tracing
+
+This is where I would introduce one carefully selected third-party technology.
+
+My recommendation is OpenTelemetry for Go.
+
+I researched its current Go implementation and documentation.
+
+OpenTelemetry's official Go documentation identifies traces, metrics and logs as stable major functional components. Its exporter documentation supports OTLP, which allows telemetry to be sent to different compatible backends through a common protocol. It also recommends using an OpenTelemetry Collector in production. OpenTelemetry +1
+
+The current release listing also surfaces OpenTelemetry Go v1.48.0. I would verify the exact compatible release and its complete dependency tree during the Stage 03 dependency approval. GitHub
+
+### Why OpenTelemetry?
+
+Because WaxPrep is going to become a system with multiple connected subsystems.
+
+Imagine one tutoring operation.
+
+A student sends a message.
+
+The channel adapter receives it.
+
+Messaging orchestration creates a tutoring turn.
+
+Context Intelligence investigates relevant information.
+
+The model gateway makes a provider request.
+
+The Main Tutor generates an explanation.
+
+Quality Judge evaluates the result.
+
+Messaging orchestration prepares the response.
+
+The channel adapter delivers it.
+
+When the system eventually becomes this complex, a single log statement will not be sufficient to understand where time was spent or which operation failed.
+
+We need a trace that follows the work.
+
+OpenTelemetry is designed for this purpose.
+
+### Distributed tracing
+
+I would use explicit context propagation.
+
+An operation should receive a `context.Context`, and its downstream operations should inherit the relevant trace context.
+
+That gives us a connected view of work across application boundaries.
+
+I would adopt W3C Trace Context as the propagation format for trusted internal boundaries.
+
+The official OpenTelemetry documentation explains how trace identifiers and parent spans connect operations across services. It also warns that incoming tracing information and arbitrary baggage from external systems must be treated carefully because they can carry untrusted or sensitive data. OpenTelemetry
+
+For WaxPrep, that warning is particularly relevant.
+
+A future WhatsApp webhook is an external input.
+
+I would not blindly trust arbitrary trace or baggage information supplied by an outside sender.
+
+External requests should receive a properly controlled internal trace context. Internal service calls can then propagate it.
+
+I would disable arbitrary baggage by default.
+
+No passwords, API keys, student identifiers or message content should be propagated as baggage.
+
+### Metrics
+
+Metrics answer different questions from logs and traces.
+
+They show trends.
+
+I would establish metrics for operational characteristics such as:
+
+* Application startup duration.
+
+* Application shutdown duration.
+
+* Operation counts.
+
+* Operation failure counts.
+
+* Operation duration distributions.
+
+* Configuration validation failures.
+
+* Health-state transitions.
+
+* Telemetry export failures.
+
+* Resource utilization.
+
+* Dependency availability when real dependencies are introduced.
+
+These metrics should be useful without exposing user information.
+
+One major mistake I want to prevent is unbounded metric cardinality.
+
+For example, using every student's ID as a metric label could create an enormous number of individual metric series.
+
+OpenTelemetry's documentation explains that high-cardinality attributes can lead to unbounded memory growth because each unique combination may require additional metric aggregation state. OpenTelemetry
+
+I would therefore strictly control metric attributes.
+
+Component names, finite operation types, known outcomes and recognized error categories are appropriate.
+
+Student message content, arbitrary identifiers, free-form error messages and raw request paths are not.
+
+### Runtime monitoring
+
+Go already provides a runtime metrics package.
+
+I would use `runtime/metrics` where it provides useful process-level measurements.
+
+It exposes information such as memory and garbage-collection behaviour, scheduler activity and other runtime metrics.
+
+Its documentation also emphasizes that available runtime metrics may evolve, so the application should discover and interpret supported measurements rather than assume every possible metric exists forever. Go Packages
+
+This gives us useful runtime visibility without implementing an unrelated monitoring subsystem.
+
+### The telemetry export decision
+
+I would use OTLP over HTTP with protobuf for the initial exporter implementation.
+
+Why?
+
+It avoids locking WaxPrep to one monitoring vendor.
+
+It allows different OpenTelemetry-compatible backends to receive the same data.
+
+It keeps the application independent of whether the eventual infrastructure uses Jaeger, Prometheus-compatible monitoring or a hosted observability service.
+
+The Collector can be introduced as a separate operational component when the deployment architecture is decided.
+
+I would use OpenTelemetry for metrics and traces.
+
+I would retain structured JSON `slog` as the primary application log mechanism initially. There is no reason to introduce another logging pipeline before we have demonstrated a real need for it.
+
+### Observability must not become a single point of failure
+
+This is an important design decision.
+
+Suppose the telemetry collector becomes unavailable.
+
+Should WaxPrep stop tutoring students?
+
+No.
+
+Telemetry export failures must not normally bring down the application.
+
+The exporter should use bounded buffering, bounded export timeouts and controlled resource limits.
+
+When the telemetry destination is unavailable, the application records that telemetry is impaired through its safe local diagnostics and continues operating.
+
+The system must not accumulate telemetry indefinitely until memory is exhausted.
+
+It must not block a critical student operation waiting indefinitely for a monitoring backend.
+
+However, a deliberately enabled telemetry configuration that is malformed should prevent startup because the operator has supplied an invalid configuration.
+
+There is a difference between a bad configuration and an external monitoring service temporarily becoming unavailable.
+
+That distinction belongs in the design.
+
+### Dependency recommendation
+
+I would propose approval for the smallest required OpenTelemetry module set:
+
+* The OpenTelemetry API.
+
+* The OpenTelemetry SDK.
+
+* The OTLP trace exporter over HTTP.
+
+* The OTLP metric exporter over HTTP.
+
+* Only the additional modules genuinely required by those components.
+
+All direct module requirements must be recorded in `.wax/assurance.json`, with their licences verified against the repository's approved list.
+
+I would use pinned module versions and commit the corresponding checksums.
+
+I would not add a collection of automatic instrumentation frameworks simply because they exist.
+
+Manual instrumentation through the agreed application interfaces is preferable initially.
+
+It makes ownership easier to understand.
+
+The telemetry library should observe the application, not secretly take control of its execution.
+
+### 8\. Error classification and retry classification
+
+This is another significant part of Stage 03.
+
+The current Engineering Guide already says errors must be wrapped with context, errors must not be ignored and student content must never appear in error text.
+
+It also says error classification belongs to Stage 03.
+
+I would give this responsibility an explicit owner.
+
+My proposed owner is `internal/faults`.
+
+### The problem
+
+Imagine that Context Intelligence makes a request to the model gateway.
+
+The provider takes too long and the request times out.
+
+Another time, the provider rejects the request because the credential is invalid.
+
+Another time, the request is malformed.
+
+Another time, the user cancels the operation.
+
+These are different failures.
+
+An application that treats all of them as the same generic error cannot recover intelligently.
+
+It may repeatedly retry a permanently invalid request.
+
+It may continue working after its caller has already cancelled.
+
+It may mistake a serious internal application defect for an ordinary temporary network problem.
+
+I want to prevent that.
+
+### The fault model
+
+I would establish stable machine-readable fault categories.
+
+These would include:
+
+Configuration faults: Invalid or missing operational configuration.
+
+Validation faults: An operation received data that did not satisfy its required conditions.
+
+Authentication and authorization faults: A credential or access decision prevented an operation.
+
+Dependency faults: An external or internal dependency is unavailable.
+
+Timeout faults: A defined operation exceeded its deadline.
+
+Cancellation faults: The operation was intentionally cancelled.
+
+Resource faults: The operation could not proceed because a required resource was exhausted or unavailable.
+
+Internal faults: An unexpected failure occurred inside the application.
+
+Shutdown faults: An operation was interrupted because the application was terminating.
+
+These categories should be typed and stable.
+
+They must not be identified by searching through error messages for words such as timeout, unauthorized or failed.
+
+That is the same kind of fragile engineering the Stage 02 hardcoding work is intended to prevent.
+
+Use Go's error-wrapping and inspection facilities, such as `errors.Is` and `errors.As`, together with explicit fault types.
+
+### Retry classification
+
+Now we arrive at a distinction I would protect strongly.
+
+Stage 03 should decide whether a failure is potentially retryable.
+
+It should not implement a universal automatic retry engine.
+
+The retry engine belongs to Stage 05, with provider-specific considerations in later stages.
+
+I would establish a common retry disposition such as:
+
+* Never retry.
+
+* Potentially transient.
+
+* Retry after a specified delay.
+
+* Caller cancelled.
+
+* Unknown or insufficient evidence.
+
+Unknown errors should not automatically become retryable.
+
+Cancellation should never be treated as an instruction to start another attempt.
+
+A rate-limit response may provide a recommended delay.
+
+A network timeout may be potentially transient.
+
+An invalid credential is generally not something to retry repeatedly.
+
+A malformed operation should not be retried merely because its first execution failed.
+
+And most importantly, a retry of an operation that changes external state must respect idempotency.
+
+That is particularly important when later building messaging delivery, payment-like operations, database writes or other operations where repeating an action can produce duplicate effects.
+
+Stage 03 establishes the common classification.
+
+Stage 05 builds the background execution and retry policy.
+
+Stage 09 applies appropriate provider-specific behaviour.
+
+Stage 14 applies delivery-specific behaviour.
+
+This keeps responsibilities separate without leaving different components to invent incompatible meanings for errors.
+
+### Error privacy
+
+The error subsystem must maintain a distinction between:
+
+The safe error classification.
+
+The useful diagnostic context.
+
+The original underlying cause.
+
+The information permitted to appear in an external response.
+
+These are not necessarily the same thing.
+
+For example, a provider response may contain sensitive diagnostic information, a request URL with credentials or an echoed request body.
+
+That information may be useful to an authorized diagnostic system, but it does not belong in an ordinary application response.
+
+I would make the fault classification safe by default and ensure that the logger uses approved diagnostic fields rather than indiscriminately printing error chains.
+
+### 9\. Startup, initialization and readiness
+
+This is where the pieces finally become an operating application.
+
+I would completely replace the existing temporary implementation in `cmd/waxprep`.
+
+The application must have a defined startup sequence.
+
+### The startup sequence
+
+When the process starts, it should perform the following logical operations.
+
+First: establish a safe bootstrap diagnostic mechanism.
+
+Even before the complete application logger is initialized, startup failures must be reportable without dumping configuration values or secrets.
+
+Second: load the operational configuration.
+
+Read the allowed settings, parse them into their typed representations and validate them.
+
+If configuration is invalid, stop.
+
+Do not open application listeners.
+
+Do not declare readiness.
+
+Do not continue with invented fallback settings.
+
+Third: initialize the required secrets.
+
+Load the credentials actually required by the components being started.
+
+Validate them without writing their contents into logs or error messages.
+
+Fourth: initialize structured logging.
+
+Create the application's configured logger and its redaction layer.
+
+From this point onward, application components should use the same logging ownership.
+
+Fifth: initialize observability.
+
+Create telemetry resources, the tracer and meter providers, propagators and exporters according to the validated configuration.
+
+Sixth: initialize the runtime resources.
+
+Create the health service and any other Stage 03-owned operating resources.
+
+Seventh: establish readiness.
+
+Only after the required startup work succeeds should the runtime indicate that the application is ready.
+
+This ordering avoids a dangerous situation in which the application appears healthy while one of its critical initialization steps has failed.
+
+### Startup rollback
+
+Suppose startup successfully initializes logging and telemetry, but the health listener cannot bind to its configured address.
+
+The application must not leave previously opened resources running indefinitely.
+
+Every initialized resource must have an associated cleanup operation.
+
+If a later startup step fails, resources created by earlier successful steps must be closed in reverse dependency order.
+
+The startup mechanism should be transactional in its behaviour: either the required runtime starts successfully, or the resources acquired during the failed attempt are released.
+
+That is essential.
+
+### 10\. Health monitoring: liveness is not readiness
+
+I would not implement health monitoring as one endpoint that always returns success when the process is running.
+
+That is insufficient.
+
+WaxPrep needs at least two distinct health concepts.
+
+### Liveness
+
+Liveness answers:
+
+Is this application process still alive and functioning sufficiently to continue running?
+
+A database outage should not automatically mean the process is dead.
+
+A temporary model-provider failure should not automatically mean the process is dead.
+
+Restarting an otherwise healthy application every time an external dependency has a temporary issue can make the situation worse.
+
+### Readiness
+
+Readiness answers:
+
+Is this application currently able to accept the work it is responsible for?
+
+During startup, readiness is false.
+
+After required initialization succeeds, readiness becomes true.
+
+During graceful shutdown, readiness becomes false again.
+
+If a future critical dependency makes the application incapable of handling new work, its registered readiness state should reflect that.
+
+This is not the same as testing every dependency independently for every probe request.
+
+Readiness should evaluate a controlled, current operational state.
+
+### Proposed endpoints
+
+For the first runtime implementation, I would provide a small, dedicated health interface using Go's standard HTTP library.
+
+The logical health operations would include:
+
+`/health/live`
+
+`/health/ready`
+
+The responses should be deliberately minimal.
+
+A health endpoint must not expose database connection strings, configuration, credentials, exception details, internal environment information or student data.
+
+The listener itself should be configured explicitly and restricted according to the eventual deployment environment.
+
+I would not expose debugging or profiling endpoints through this health service.
+
+### Important future integration
+
+Later stages may add HTTP services, long-running background operations and streaming interactions.
+
+The health subsystem must therefore permit future critical components to register their readiness conditions through a controlled interface.
+
+It must not become a collection of arbitrary dependency checks implemented independently by every package.
+
+The owner of a dependency should report its operational status through an agreed mechanism.
+
+The runtime decides how that information affects readiness.
+
+This gives us one coherent health architecture.
+
+### 11\. Graceful shutdown and resource cleanup
+
+This is one of the places where I would spend considerable testing effort.
+
+A system that starts correctly but cannot shut down correctly is not a production-ready system.
+
+### The failure I want to avoid
+
+Imagine WaxPrep is processing a tutoring turn.
+
+The application receives a termination signal.
+
+The process immediately exits.
+
+The student never receives the result.
+
+A background task might still be modifying application state.
+
+The telemetry exporter may have buffered useful diagnostic information that is lost.
+
+A network connection may remain partially active.
+
+That is an unacceptable operating model.
+
+### How I would implement it
+
+I would use Go's signal-handling facilities, especially `signal.NotifyContext`, for receiving operating-system termination signals.
+
+Go's standard library directly supports this pattern. Go Packages
+
+On the first termination signal, the runtime should begin an orderly shutdown.
+
+The process should:
+
+* Mark the application as draining.
+
+* Make readiness false.
+
+* Stop admitting new operations.
+
+* Allow active operations to complete within their permitted deadlines.
+
+* Cancel operations that exceed the shutdown deadline.
+
+* Stop and close owned resources.
+
+* Flush telemetry and logging resources within bounded deadlines.
+
+* Return a clear shutdown result.
+
+Shutdown must have an overall deadline.
+
+It cannot wait forever for a component that refuses to terminate.
+
+It also cannot simply abandon every active operation immediately.
+
+### Reverse-order cleanup
+
+The application should close resources in the opposite order from their dependency initialization.
+
+A resource that depends on an exporter must stop using that exporter before the exporter is closed.
+
+A component that depends on a network client must finish or cancel its operations before that client disappears.
+
+The runtime should make this ordering explicit.
+
+Cleanup should attempt to release all resources even when one resource's close operation fails.
+
+One failed cleanup must not silently prevent every subsequent cleanup operation.
+
+### HTTP shutdown
+
+Go's `http.Server.Shutdown` supports graceful termination with a supplied context. It stops accepting new connections, closes idle connections and waits for active connections to finish until the shutdown context expires. Go Packages
+
+However, there is a subtle issue.
+
+The Go documentation explains that `Shutdown` does not automatically wait for or close hijacked connections, including WebSockets.
+
+That is especially relevant when WaxPrep eventually introduces streaming or other long-lived interactions.
+
+Therefore, I would design the Stage 03 lifecycle around explicit drain and close hooks, not simply call `Server.Shutdown` and assume every possible resource has been handled.
+
+Future streaming components must register their own termination behaviour.
+
+### Every goroutine needs an owner
+
+This follows the Engineering Guide's existing requirement.
+
+Every goroutine created by an application subsystem must have:
+
+* An identified owner.
+
+* A cancellation mechanism.
+
+* A termination deadline or completion condition.
+
+* A way for the runtime to wait for its completion.
+
+No mysterious background goroutine should be left running.
+
+No package should create a hidden permanent worker during initialization.
+
+No package should launch a background operation without giving the application a way to stop it.
+
+That rule will become increasingly important in Stage 05, where background jobs and scheduling are introduced.
+
+### 12\. Technology selection: what I would actually adopt
+
+I do not want WaxPrep to become a collection of libraries.
+
+For Stage 03, I would use the following technology direction.
+
+Go standard library for the operational foundation.
+
+Use the standard library for typed configuration parsing, environment access, structured logging, HTTP health handling, OS signal handling, context cancellation, errors and runtime metrics.
+
+This avoids introducing frameworks where the language already provides the necessary capabilities.
+
+OpenTelemetry for traces and metrics.
+
+This is the one major application dependency group I would propose because it solves a real architectural problem that would be expensive to replace later.
+
+It provides a vendor-neutral observability interface.
+
+Mounted secrets with a provider-neutral interface.
+
+Implement file-backed secret consumption and a development-only environment source.
+
+Do not hardwire WaxPrep to Vault, AWS, Google Cloud or Azure before the hosting platform is selected.
+
+Standard JSON logging.
+
+Use `slog` rather than adopting another logging framework.
+
+Standard HTTP for health endpoints.
+
+No need for Gin, Echo, Fiber or another web framework to serve two internal health operations.
+
+I would not introduce one merely because we eventually expect the application to communicate over HTTP.
+
+### Dependencies I would not introduce yet
+
+I would defer Viper and Koanf.
+
+I would defer Vault's Go SDK and all cloud-specific secrets SDKs.
+
+I would defer Prometheus-specific application instrumentation until the actual telemetry deployment requires it.
+
+I would defer automatic HTTP instrumentation packages until the relevant HTTP services are introduced.
+
+I would defer a separate general-purpose retry framework.
+
+I would defer a service mesh, distributed configuration service and remote feature-flag platform.
+
+I would not introduce Redis, a database or a message broker as part of Stage 03.
+
+Those decisions belong to other stages.
+
+The important principle is that avoiding unnecessary dependencies must not mean refusing a dependency when it solves a genuine architectural requirement.
+
+OpenTelemetry has such a justification here.
+
+### 13\. How Stage 03 must integrate with every future stage
+
+This is arguably the most important section of my proposal.
+
+I do not want Stage 03 to become an operational island.
+
+I want every later component to be able to use its infrastructure without inventing its own.
+
+### Stage 04 — Internal Communication, Contracts and Dependency Composition
+
+Stage 04 must be able to use the operational fault types, logging conventions, configuration boundaries and observability interfaces established here.
+
+It should not create another error taxonomy.
+
+It should not create another logger.
+
+It should not introduce another way of passing operating configuration.
+
+Its formal contract registry should describe the shared application contracts without replacing the Stage 03 operational ownership.
+
+### Stage 05 — Background Execution and Scheduling
+
+This stage should inherit the runtime lifecycle rules.
+
+Every worker must have a defined owner.
+
+Every job must support controlled cancellation.
+
+Retry decisions must use the Stage 03 fault classification.
+
+Scheduling must not retry unknown errors indiscriminately.
+
+Job execution should generate traces and structured logs.
+
+Shutdown must stop the scheduler and manage active jobs correctly.
+
+Stage 03 will not build the job engine, but it must provide the lifecycle and classification foundations the job engine needs.
+
+### Stage 06 — Database and Persistence
+
+The database subsystem should obtain configuration and credentials from the proper owners.
+
+It should report connection failures through the shared fault model.
+
+Its connection pools must be managed by the application lifecycle.
+
+Database operations should emit relevant telemetry.
+
+Its diagnostic errors must not reveal query contents that contain student information or confidential data.
+
+No independent database configuration registry should appear.
+
+### Stage 07 — Identity and Security
+
+This stage will have particularly strong interactions with the secrets subsystem.
+
+Credentials, encryption keys and security-related settings need clear ownership.
+
+Authentication and authorization failures should be represented through stable fault categories.
+
+Logs should distinguish security events without disclosing authentication material.
+
+### Stage 08 — Object Storage and Data Lifecycle
+
+Storage configuration and credentials should use the same infrastructure.
+
+Deletion, archival and recovery operations should be observable.
+
+Lifecycle events should have reliable diagnostic records.
+
+The storage package should not invent a separate application logging or configuration framework.
+
+### Stage 09 — Unified AI Model Infrastructure
+
+This is a particularly important integration.
+
+The model gateway must acquire provider credentials through the secrets subsystem.
+
+It must use configuration owned by the configuration subsystem.
+
+It must use the shared timeout and fault-classification conventions.
+
+Model requests must participate in the application's tracing system.
+
+Metrics may describe provider latency, outcome, timeout and permitted provider identifiers.
+
+Metrics must not contain prompts, model completions or student identifiers as unconstrained labels.
+
+Provider-specific retry policies must remain in Stage 09, using the general classification produced by Stage 03.
+
+### Stage 10 — Conversation History, Student Memory and Knowledge Infrastructure
+
+This is where the privacy requirements become even more important.
+
+The history, memory and knowledge components will handle information that can be highly sensitive.
+
+Their original content and derived student understanding must preserve the provenance boundaries established in Stage 02.
+
+Logging must not create another place where those contents are copied.
+
+The operational system should let engineers understand what happened without recording the actual contents of the student's notebook, history or learning context.
+
+The secrets and configuration systems must remain separate from student knowledge.
+
+### Stage 11 — Search, Retrieval and Embeddings
+
+Retrieval operations should be observable.
+
+Search latency, retrieval failures, index synchronization errors and dependency status should use the shared diagnostic and metrics conventions.
+
+A search query itself should not automatically become a metric label or a general log field.
+
+### Stage 12 — Unified Learning Intelligence Core
+
+CI, MT and QJ must be distinguishable operationally.
+
+Their work should be traceable as separate operations within a coordinated tutoring turn.
+
+The runtime should allow us to determine where a failure occurred without confusing CI's responsibility with MT's or QJ's.
+
+A model-provider timeout should have a recognized fault classification.
+
+An incomplete investigation should not automatically be reported as a dead application.
+
+A QJ evaluation failure should have a different operational identity from an infrastructure startup failure.
+
+The same logging and tracing system should serve all three.
+
+### Stage 13 — Learning Assessment and Curriculum
+
+Assessment, learning-state updates and curriculum operations should participate in existing tracing and error handling.
+
+They should not introduce new ways to store operating configuration.
+
+### Stage 14 — Messaging, Turn Orchestration and Delivery
+
+This stage will depend heavily on lifecycle and fault handling.
+
+It must know how to stop admitting new turns during shutdown.
+
+It must know how to classify a delivery failure.
+
+It must distinguish a retryable temporary failure from a permanent rejection.
+
+It must be able to trace a tutoring turn from receipt through final delivery.
+
+The outbox, idempotency and delivery guarantees remain Stage 14 responsibilities.
+
+Stage 03 does not replace them.
+
+### Stage 15 — WhatsApp and Telegram
+
+This is where the benefit of the shared architecture becomes obvious.
+
+Both adapters should use the same application configuration system, secret ownership, logging conventions, fault classification and observability interfaces.
+
+The WhatsApp adapter should not create a WhatsApp-only logging framework.
+
+The Telegram adapter should not create a second secret store.
+
+Both channels should be observable through the same operational infrastructure.
+
+### Stage 16 — Streaming and Interactive Presentation
+
+This stage must integrate with the lifecycle system, particularly long-lived connections.
+
+Streaming cancellation, active response delivery and connection draining must be represented in its lifecycle integration.
+
+The graceful shutdown manager must not assume that closing an ordinary HTTP server automatically closes every streaming operation.
+
+### Stages 17–19
+
+Multimodal input should use the same operational telemetry and privacy boundaries.
+
+The student workspace and calendar should use the same configuration, secrets and error architecture.
+
+Production readiness should eventually connect these operational capabilities to deployment monitoring, alerts, recovery procedures, backup infrastructure and capacity management.
+
+That is why I want Stage 03 built properly.
+
+It will be expensive to replace an operational architecture after every later stage begins depending on it.
+
+### 14\. The quality system I would apply to Stage 03
+
+I examined the repository's current testing and assurance philosophy.
+
+I would preserve it.
+
+I would also strengthen the way we test the new operational components.
+
+The old problem you described was not merely insufficient testing. It was the presence of checks that appeared to pass without actually proving the intended behaviour.
+
+I would specifically avoid that.
+
+### Coverage is not a substitute for correctness
+
+I would not establish an arbitrary requirement that every package must achieve 100% statement coverage.
+
+Let me explain why.
+
+Go coverage reports instrumented statements. It does not mean that every possible decision path, failure condition, concurrency condition or semantic outcome has been tested.
+
+A package can have 100% statement coverage while its tests fail to detect incorrect behaviour.
+
+A test can execute a line without checking whether the result is correct.
+
+A test can execute the successful branch repeatedly while never testing the branch that handles a failed secret read.
+
+A test can execute a shutdown function without proving that active resources were actually terminated.
+
+That is why I would measure coverage and independently test behaviour.
+
+The current Stage 02 architecture is already better than the sort of generic percentage gate you disliked because it audits test evidence and maintains explicit coverage floors.
+
+For Stage 03, I would extend that approach.
+
+Every new package must have an explicit coverage floor.
+
+Every production file should be visible in the coverage evidence.
+
+Every significant failure path must have an assertion-backed test.
+
+The baseline must be measured before a coverage threshold is set.
+
+Floors should rise as the implementation improves.
+
+I would use high coverage targets for deterministic configuration, fault-classification and redaction logic, but I would not invent percentage targets before inspecting the actual measured results.
+
+### Unit testing
+
+Configuration parsing, validation, error classification, log redaction and health-state transitions need isolated unit tests.
+
+The tests must verify both successful and unsuccessful behaviour.
+
+For example, a configuration parser should be tested with valid values, missing values, malformed values, conflicting values, oversized values and unknown settings.
+
+It is not enough to test that one valid environment variable can be read.
+
+### Integration testing
+
+I would create integration tests that connect real operational components.
+
+For example:
+
+Configuration loads.
+
+The secret provider initializes.
+
+The logger is constructed.
+
+The telemetry provider initializes.
+
+The runtime starts.
+
+The health endpoint reports its state.
+
+A termination signal begins shutdown.
+
+The runtime drains and closes its resources.
+
+The telemetry provider is flushed.
+
+That is a genuine integration test.
+
+Testing six packages independently and claiming Stage 03 integration is complete would be unacceptable.
+
+### Property-based testing
+
+I would use property-based testing for deterministic rules that should hold across broad classes of input.
+
+For example, no valid configuration input should cause a parser panic.
+
+Every invalid configuration must be rejected consistently.
+
+No invalid shutdown state transition should make readiness true.
+
+A redacted secret must remain redacted across supported formatting and serialization operations.
+
+Error classification must remain consistent when errors are wrapped.
+
+This is where property testing becomes useful.
+
+### Fuzz testing
+
+I would add fuzz targets for:
+
+Configuration parsing.
+
+Duration and numeric setting validation.
+
+Secret-file input handling.
+
+Structured logging attribute sanitization.
+
+Nested logging groups.
+
+Fault classification across wrapped error structures.
+
+Health request parsing.
+
+These inputs are particularly useful because they can discover unexpected edge cases.
+
+We should not fuzz business student behaviour at this stage because the application intelligence components do not yet exist.
+
+### Mutation testing
+
+I would extend mutation testing to the new Stage 03 packages.
+
+This is extremely important.
+
+Consider a test that is supposed to guarantee that a configuration error stops startup.
+
+A mutation could change the condition so that the application continues regardless.
+
+If the tests still pass, the tests have not adequately protected the rule.
+
+Consider a redaction test.
+
+A mutation removes a redaction operation.
+
+If the test still passes, the test did not prove that the secret was protected.
+
+Consider readiness.
+
+A mutation changes the runtime to declare readiness before initialization succeeds.
+
+The tests should detect that change.
+
+I would target configuration, secrets, fault classification, logging, observability and runtime lifecycle for mutation testing.
+
+The baseline must be measured honestly.
+
+Equivalent mutants must be documented rather than artificially inflating scores or hiding failures.
+
+### Race testing
+
+This stage introduces concurrency-related concerns.
+
+The logger may be called concurrently.
+
+The health-state manager may receive simultaneous transitions.
+
+Shutdown may occur while an operation is active.
+
+Secret access may happen while a process is preparing to close.
+
+Telemetry instruments will be used across goroutines.
+
+I would therefore expand race testing to cover the actual Stage 03 application infrastructure.
+
+I would run the relevant race tests in CI and maintain the existing nightly race workflow.
+
+### Subprocess and process-level testing
+
+I would also introduce tests that execute the actual application binary in a separate process.
+
+That allows us to verify what cannot reliably be demonstrated through ordinary unit tests.
+
+For example:
+
+Does the process exit with a failure when configuration is invalid?
+
+Does it refuse to report readiness after failed initialization?
+
+Does SIGTERM initiate graceful shutdown?
+
+Does the process actually terminate within its configured deadline?
+
+Does a forced shutdown leave the runtime in an uncontrolled state?
+
+Does a restart initialize the application cleanly?
+
+These are application-runtime questions, not merely function-level questions.
+
+### 15\. How I would strengthen the existing security checks
+
+There are two explicit open research items in `docs/SECURITY-TOOLS.md` that Stage 03 should revisit.
+
+The document says that static security analysis using gosec was deferred, with reevaluation scheduled for the runtime stage.
+
+It also records secret scanning as deferred to production readiness.
+
+I would revisit both decisions now.
+
+### Security static analysis
+
+The application is about to acquire more runtime-facing behaviour.
+
+It will read files, initialize listeners, handle operational inputs and manage sensitive information.
+
+That gives us a concrete basis for reevaluating gosec.
+
+I would run an independent bake-off against the actual Stage 03 implementation.
+
+The questions would be:
+
+Does it detect meaningful issues not already caught by `go vet`, the existing architecture gate and the hardcoding detector?
+
+Does it find unsafe file-handling patterns?
+
+Does it identify relevant security mistakes in network-related code?
+
+Does it generate excessive false positives?
+
+Does it introduce additional dependencies or maintenance requirements?
+
+If it demonstrably adds useful protection, I would introduce a pinned security-analysis tool in CI.
+
+I would not adopt it just to increase the number of tools in the repository.
+
+### Secret scanning
+
+I would also reconsider gitleaks or an equivalent repository secret scanner now rather than waiting automatically until Stage 19.
+
+The reason is simple.
+
+We are introducing the architecture that will eventually handle API keys and credentials.
+
+I want accidental credential commits detected before actual third-party integrations start adding secrets to the development process.
+
+This does not mean putting real secrets into the repository.
+
+It means protecting the repository against accidental exposure.
+
+I would evaluate scanning of both the current working tree and the relevant Git history.
+
+I would also investigate GitHub's repository-level secret protection settings.
+
+Any additional GitHub Actions used for these checks must follow the existing repository rule: pin actions to full commit SHAs, use least-privilege permissions and preserve the fail-closed aggregate gate.
+
+### 16\. How I would prevent Stage 03 from creating another fragmented architecture
+
+There is something I particularly want to protect.
+
+A future coding agent must not be able to bypass the infrastructure we establish here simply because it finds an alternative way of doing the same thing.
+
+I would extend the existing Stage 02 enforcement with a small set of operational architecture constraints.
+
+For example:
+
+Environment variables should only be read through the approved configuration and secret boundaries.
+
+Application loggers should be constructed through the logging owner.
+
+Telemetry providers should not be secretly installed through global mutable state.
+
+Only the executable boundary should control process signals and exit behaviour.
+
+Application resources must have an explicit lifecycle owner.
+
+New operational packages must be declared in the assurance contract.
+
+These rules can be enforced using the existing architecture checks, supplemented by narrowly scoped new checks where a real gap exists.
+
+I would not turn the rules into a giant collection of manually maintained forbidden-word lists.
+
+They should enforce actual architectural boundaries.
+
+For instance, preventing arbitrary packages from calling `os.Getenv` is a structural boundary.
+
+Preventing arbitrary packages from creating their own application logger is a structural boundary.
+
+Preventing direct secret serialization is a type and interface boundary.
+
+These are much more durable controls than trying to predict every word a developer might use in the future.
+
+And I would use the existing adversarial-testing philosophy to test the new rules.
+
+### 17\. The actual implementation sequence
+
+This is how I would construct the stage from the first engineering change to acceptance.
+
+I would not begin by creating six empty packages.
+
+I would establish the ownership and acceptance conditions first.
+
+### First: establish the Stage 03 charter
+
+Record the exact responsibilities of configuration, secrets, logging, observability, faults and runtime lifecycle.
+
+Update the architecture responsibility map.
+
+Identify which interfaces must be consumed by later stages.
+
+Record the technology decisions and unresolved deployment-dependent decisions.
+
+Update the active stage pointer in `docs/STATUS.md`.
+
+I would preserve the existing eight-file project-guide limit. There is no need to create a ninth documentation file simply because we are starting another stage.
+
+### Second: extend the assurance contract
+
+Before introducing new application packages, I would update the assurance configuration to classify them.
+
+Every package must have an owner and an explicit coverage policy.
+
+Every dependency must have a recorded reason and approved licence.
+
+Protected-path rules must remain intact.
+
+The existing Stage 02 acceptance evidence must remain available.
+
+### Third: establish the shared fault model
+
+I would implement the small reusable operational error vocabulary.
+
+It should be capable of identifying failures without requiring the application to search error strings.
+
+I would then use it in subsequent operational components.
+
+### Fourth: build configuration
+
+I would implement the typed configuration model, environment handling, validation, safe diagnostics and immutable snapshots.
+
+I would complete its unit, property and fuzz testing before building its consumers.
+
+### Fifth: build secrets
+
+Implement the opaque secret representation, file-backed loading and development environment source.
+
+Test redaction, bounded input handling and failure behaviour.
+
+No real provider integrations should be invented before their respective stages.
+
+### Sixth: build structured logging
+
+Establish the common `slog` logger, JSON output, safe attributes, recursive redaction and correlation support.
+
+Test it against the existing provenance types.
+
+### Seventh: build observability
+
+Introduce the approved OpenTelemetry dependencies.
+
+Initialize tracing and metrics explicitly.
+
+Build the exporter lifecycle and test against a controlled OTLP receiver.
+
+Verify collector failures do not unexpectedly terminate the application.
+
+### Eighth: build runtime lifecycle and health
+
+Replace the temporary executable entry point.
+
+Build startup coordination, readiness and liveness management, health serving, cancellation, resource ownership and shutdown deadlines.
+
+### Ninth: integrate everything
+
+At this point I would stop treating components as isolated.
+
+The entire Stage 03 runtime should be exercised as one application.
+
+I would test startup failures, successful startup, health transitions, telemetry failures, secret failures, termination signals and resource cleanup.
+
+### Tenth: independent adversarial verification
+
+I would give a separate review session the completed implementation and ask it to investigate:
+
+* Secret disclosure.
+
+* Configuration bypass.
+
+* Logger bypass.
+
+* Global mutable state.
+
+* Incorrect readiness.
+
+* Incomplete shutdown.
+
+* Resource leaks.
+
+* Fault misclassification.
+
+* Retry recommendations for unsafe operations.
+
+* Telemetry failures that impair application execution.
+
+* Incorrect CI success reporting.
+
+The review must be allowed to find mistakes.
+
+It must not be given permission to simply agree with the original implementation.
+
+Any discovered defect becomes a permanent regression test.
+
+### Eleventh: final verification and closeout
+
+Run the existing local quality system.
+
+Run the real Go 1.27.5 toolchain.
+
+Run the test-evidence audit.
+
+Run coverage measurement and mutation testing.
+
+Run fuzz testing.
+
+Run race testing.
+
+Run the security checks selected for Stage 03.
+
+Run the full executable-level lifecycle tests.
+
+Run GitHub Actions on the proposed changes.
+
+Finally, reconcile all documentation with the evidence.
+
+The stage should not be called complete because the files exist.
+
+It should be complete because its operational requirements have been demonstrated.
+
+### 18\. The integration tests I would consider non-negotiable
+
+I want to make this particularly concrete.
+
+These are the scenarios I would expect to see working before I accepted Stage 03.
+
+Scenario one: malformed configuration.
+
+The application starts with an invalid duration setting.
+
+The application refuses to start.
+
+It produces a useful diagnostic code.
+
+It does not print secret values.
+
+It does not open the health listener.
+
+It does not report readiness.
+
+Scenario two: missing required credential.
+
+A component declares that it requires a credential.
+
+The secret provider cannot obtain it.
+
+Startup fails cleanly.
+
+Previously initialized resources are released.
+
+The error does not disclose the credential or file contents.
+
+Scenario three: normal operation.
+
+Configuration is valid.
+
+Required secrets load.
+
+Logging initializes.
+
+Telemetry initializes.
+
+The runtime starts.
+
+Readiness becomes true only after required initialization completes.
+
+The health endpoints report their correct states.
+
+Scenario four: telemetry collector becomes unavailable.
+
+The exporter experiences a network failure.
+
+The application records the telemetry problem.
+
+Its buffers remain bounded.
+
+Normal application execution continues.
+
+The application does not crash or consume unlimited memory attempting to export telemetry.
+
+Scenario five: a secret accidentally reaches a logger.
+
+A test passes a test-only secret canary through supported logging paths.
+
+The original canary must not appear in the captured log output.
+
+The test should cover nested attributes and custom value representations, not merely one simple string field.
+
+Scenario six: shutdown while an operation is active.
+
+The application receives SIGTERM.
+
+Readiness becomes false.
+
+New work is no longer admitted.
+
+The active operation receives the correct opportunity to finish.
+
+If the deadline expires, cancellation happens.
+
+Resources close in the correct order.
+
+The process terminates.
+
+Scenario seven: dependency failure.
+
+A future dependency reports a temporary outage.
+
+The fault system classifies it correctly.
+
+The health system reflects the appropriate impact.
+
+The application does not repeatedly retry an operation merely because its error message contains a familiar word.
+
+Scenario eight: invalid readiness.
+
+A test deliberately causes a startup component to fail.
+
+The runtime is mutated or manipulated so that an incorrect implementation might mark itself ready anyway.
+
+The tests must catch that.
+
+Scenario nine: concurrent shutdown.
+
+Two termination requests arrive close together.
+
+The runtime must not execute uncontrolled duplicate cleanup or lose ownership of active resources.
+
+Scenario ten: application restart.
+
+The previous process shuts down.
+
+The next process starts from a clean state.
+
+No stale lock, background goroutine, partially initialized exporter or corrupted operational state remains.
+
+These scenarios connect the individual systems into one demonstrable operating architecture.
+
+### 19\. What I would deliberately refuse to build in Stage 03
+
+Thinking ambitiously does not mean building everything at once.
+
+There are things that would look impressive but would harm the construction order.
+
+I would not build a remote configuration dashboard.
+
+I would not introduce a distributed feature-flag system.
+
+I would not choose a cloud secret manager without deciding where WaxPrep will be hosted.
+
+I would not build the database.
+
+I would not implement model-provider routing.
+
+I would not implement messaging delivery.
+
+I would not implement student memory or the Student Notebook.
+
+I would not implement WhatsApp or Telegram adapters.
+
+I would not build an entirely separate job scheduler.
+
+I would not build a generic framework intended to anticipate every possible feature WaxPrep might ever need.
+
+Instead, I would establish small, strongly defined interfaces that future stages can extend.
+
+For example, I want the runtime to support application components that can start, report readiness, drain and stop.
+
+I do not need to implement every future component's lifecycle now.
+
+I want telemetry to support future subsystem instrumentation.
+
+I do not need to invent metrics for subsystems that do not yet exist.
+
+I want secrets to support future credential consumers.
+
+I do not need to pretend that WhatsApp or an AI provider has already been integrated.
+
+This is how I would protect the project from another disconnected architecture.
+
+### 20\. What would constitute acceptance?
+
+I would not recommend accepting Stage 03 based on a checklist of packages or files.
+
+I would require evidence of the following outcomes.
+
+Configuration is centralized. Application components cannot independently interpret arbitrary operating configuration.
+
+Invalid configuration fails safely. There are no silent fallbacks that turn an invalid production setup into an apparently running application.
+
+Secrets have a real ownership boundary. Their values cannot casually escape through logs, errors or serialization.
+
+Logging is standardized. Application components share the same structured logging and redaction infrastructure.
+
+Observability is functional. The application can produce useful traces and metrics, with bounded resource use and a vendor-neutral export mechanism.
+
+Errors are classified. Operational failures have stable machine-readable identities and meaningful retry dispositions.
+
+Retry classification is safe. Unknown errors do not automatically become retryable, and Stage 03 does not introduce hidden retry loops.
+
+Startup is controlled. All required resources initialize successfully before readiness.
+
+Readiness is meaningful. It is not simply a reflection of whether the operating-system process exists.
+
+Shutdown is controlled. Active operations and application resources are managed within clear deadlines.
+
+Resource ownership is explicit. Every application-owned background operation has an identifiable owner and shutdown mechanism.
+
+Future integration is demonstrated. The Stage 03 components work together and expose usable boundaries for Stage 04 and subsequent stages.
+
+Stage 02 remains effective. New packages, dependencies and implementation assets are subject to the existing fail-closed assurance system.
+
+Documentation matches implementation. The repository's current status, architecture, dependencies, decisions and evidence are accurate.
+
+Only when these conditions are demonstrated would I consider the stage ready for your acceptance.
+
+### 21\. My final technology and architecture decisions
+
+Let me make my position explicit.
+
+I would keep the application in Go 1.27.5 and preserve the current production build constraints.
+
+I would use the standard library for configuration, structured logging, health endpoints, signal handling, lifecycle management and error handling.
+
+I would introduce OpenTelemetry for metrics and distributed tracing, using OTLP over HTTP and a minimal approved dependency set.
+
+I would use `internal/config` as the only application configuration owner.
+
+I would use `internal/secrets` as the credential ownership boundary, initially with file-backed secrets and a restricted development source.
+
+I would use `internal/logging` for all structured application logging and privacy enforcement.
+
+I would use `internal/observability` for tracing, metrics and telemetry lifecycle.
+
+I would use `internal/faults` for stable operational error classification and retry advice.
+
+I would use `internal/runtime` for startup, readiness, shutdown, health and resource lifecycle.
+
+I would replace the temporary `cmd/waxprep` implementation with the actual application entry point.
+
+I would extend Stage 02's assurance policy to cover new operational boundaries rather than building another assurance framework.
+
+I would reassess gosec and introduce secret scanning where their measured benefit justifies the additional checks.
+
+I would not select a cloud provider, database, messaging framework or model framework during this stage.
+
+Those decisions must remain with the stages that own them.
+
+### 22\. The bigger picture
+
+There is something I want to emphasize beyond the individual technologies.
+
+WaxPrep is supposed to become an AI tutoring platform that understands students as individuals.
+
+That has consequences for how we engineer the entire application.
+
+We cannot build an application where every developer or coding agent can casually introduce another configuration system.
+
+We cannot build an application where every subsystem prints whatever information it finds convenient.
+
+We cannot build an application where errors have inconsistent meanings.
+
+We cannot build an application where each new feature introduces its own background execution mechanism without lifecycle ownership.
+
+We cannot build an application where a process appears healthy while critical initialization has failed.
+
+And we cannot build an application that is impossible to investigate when something breaks.
+
+The system must be designed to accommodate future complexity without turning that complexity into architectural disorder.
+
+The most important capability Stage 03 gives WaxPrep is not a particular logging library or telemetry exporter.
+
+It gives the application one coherent way to operate.
+
+Every future subsystem can inherit the same operating discipline.
+
+That is the foundation I would defend.
+
+### 23\. What I would do immediately in the repository
+
+There is no need to create another planning document outside the existing project guide.
+
+I would make the next Stage 03 work follow the existing repository's rules.
+
+The immediate repository work would be:
+
+* Correct the Stage 02 closeout date discrepancy and update the status pointer to Stage 03 active, recording your direction.
+
+* Add the operational ownership responsibilities and decisions to `docs/ARCHITECTURE.md`.
+
+* Update `docs/ENGINEERING.md` with the new package ownership and operational rules.
+
+* Record the Stage 03 technology evaluations and dependency decisions in the existing guide.
+
+* Update `.wax/assurance.json` as new packages are introduced, including package classifications, coverage floors and approved dependencies.
+
+* Replace the temporary application entry point with the actual runtime implementation.
+
+* Extend the existing tests and workflows to verify the full operational system.
+
+* Record the final acceptance evidence in `docs/STATUS.md`.
+
+I have inspected the repository and conducted the research above, but I have not edited files, created commits or run the Go test suite in a local checkout. The GitHub connector provided repository and workflow contents; it did not give me an execution environment in which to independently reproduce the local verification results. I would not claim those checks passed without actually running them.
+
+My recommendation is to proceed with the architecture described above, beginning with the Stage 03 charter, operational ownership and dependency decision, then building the six connected capabilities as one integrated system.
+
+One final engineering principle:
+
+I do not want the next person who opens WaxPrep to wonder which logger to use, which configuration source to trust, which error type to return, how to identify a failure or how to shut down a component.
+
+There should be one established answer for each responsibility.
+
+That is the operational foundation I would put my name behind.
