@@ -1,6 +1,6 @@
 # Current status
 
-**Current stage:** 03 — Application Runtime and Operational Infrastructure, **active**. The owner directed Stage 03 on 2026-12-21 through the Stage 03 research delivered in PR #12 ("Create stage 3"), and authorised the implementation, the OpenTelemetry approval and the new governance wiring in the same direction. Stage 02 remains merged and accepted exactly as recorded below; the Stage 03 build and its verification evidence are recorded in the Stage 03 section. The Stage 02 task-document PR #9 and the Stage 03 research PR #12 remain open at the owner's instruction.
+**Current stage:** 04 — Internal Communication, Contracts and Dependency Composition, **active**. The owner directed Stage 04 on 2026-12-21 through the Stage 04 research delivered in PR #14 ("Create stage 04") and authorised its implementation, the composition-root architecture and the dependency-policy enforcement in the same direction. Stage 03 is accepted and merged exactly as recorded below: PR #13 merged into `main` on 2026-12-21 16:55 UTC (merge commit `3c48999`), and the assurance workflow's push run on the merge head (`50851717901`) completed green across all ten required jobs and the aggregate gate. The Stage 02 task-document PR #9, the Stage 03 research PR #12 and the Stage 04 research PR #14 remain open at the owner's instruction: research and task documents are records, not code, and stay out of `main`.
 
 **Date reconciliation (2026-12-21):** an earlier revision of this file described the PR #10 merge as occurring on 2026-12-21. GitHub's pull-request metadata records the merge at 2026-12-20 18:17:19 UTC (the same evening the final head's assurance run completed, run 50661681659), with the closeout session and its record PR #11 landing on 2026-12-21. The merge date below is corrected to 2026-12-20; every other Stage 02 figure is unchanged.
 
@@ -79,7 +79,7 @@ The required-check wiring is now done: the active repository ruleset `assurance-
 - Explicit owner approval before implementing relationship discovery.
 - The product statement describes natural conversations on WhatsApp; Stage 15 plans shared-architecture adapters for WhatsApp and Telegram.
 
-## Stage 03 — Application Runtime and Operational Infrastructure (active)
+## Stage 03 — Application Runtime and Operational Infrastructure (merged 2026-12-21, accepted 2026-12-21)
 
 The research assignment (PR #12) defined the stage's position: WaxPrep must become operationally observable, securely configurable, recoverable from failure, and able to control its own lifecycle — as one connected operational system, not six isolated features. The implementation follows that architecture; every capability below is exercised both in isolation and as one runtime through the executable-level tests in `cmd/waxprep`.
 
@@ -128,18 +128,57 @@ The owner's pre-merge assessment of PR #13 found the foundation strong but liste
 
 The full assurance aggregate passes on the corrected tree; the assurance and nightly workflows were rerun on the corrected head from this record onward.
 
-### Not verified yet
+### Not verified yet (classified at acceptance)
 
-- The scheduled nightly cadence (03:00 UTC) and the weekly dependency-bot cadence fire on their own after this stage is accepted; the first scheduled runs are the live evidence.
-- The bot has opened no pull request yet because no governed module has a patch update available at the time of this record (`waxdep outdated --count` = 0); its full open-PR path runs for the first time when a real update appears.
+- The first **scheduled** nightly run on the merged `main` had not yet fired at acceptance (the cadence is 03:00 UTC daily; the merge landed 16:55 UTC on 2026-12-21, so 2026-12-22 03:00 UTC is the first live evidence). The pre-merge scheduled nightly runs failed exactly as the record predicted — `main`'s contract predated the suite fix — and the dispatched nightly on the final PR head (`aa59f91`, run 50792294320) plus the two dispatched post-correction runs (`69ac828`, `93b713d`) are green, so the wiring is proven; the scheduled firing is confirmation, not new risk.
+- The dependency-bot workflow has never fired (its `workflow_dispatch` and weekly schedule had no runs at acceptance time); it opens its first pull request the first time a governed module has a patch update. No module did (`waxdep outdated --count` = 0).
 - OpenTelemetry has been proven against a local in-process OTLP receiver and a dead collector; no production collector exists yet, and choosing one belongs to the deployment stage (Stage 19).
 - No credential consumer exists yet (Stage 09 and Stage 15 own the first real ones), so the runtime resolves zero requirements; the secrets subsystem is exercised by its own suite and the canary boundary tests.
+
+These are deferred evidence items and honest limits, not defects: each names the stage or the scheduled run that produces the missing evidence.
+
+### Acceptance (2026-12-21)
+
+PR #13 merged into `main` at 16:55:45 UTC (merge commit `3c48999`); GitHub's push-triggered assurance run on the merge head (`50851717901`, started 16:55:51 UTC) completed green across all ten required jobs and the fail-closed aggregate gate. The owner accepted the stage on the basis of the corrections, the hosted evidence and this record; the stage's remaining evidence items stay classified above until the runs that produce them fire.
 
 ### Open decisions for later stages
 
 - Student Notebook ownership in Stage 10; explicit owner approval before implementing relationship discovery (unchanged).
 - A production telemetry backend and collector (Stage 19); gosec re-evaluation at Stage 06 and Stage 07 (unchanged).
 - Stage 04 must consume the fault types, logging conventions, configuration boundary and observability interfaces rather than inventing its own, per the responsibility map.
+
+## Stage 04 — Internal Communication, Contracts and Dependency Composition (active)
+
+The research assignment (PR #14) set the stage's position: make every future part of WaxPrep fit together without depending on another part's private implementation — one agreed way to ask for a capability, and one verifiable place that connects implementations to consumers. The stage's two problems are communication and composition, and the implementation answers both: the contract vocabulary and registry give every boundary a kind and an owner, the composition root makes the application graph one visible construction path, and the dependency policy makes the graph fail-closed against unreviewed imports. No speculative interfaces, no event bus, no serialization versioning and no DI framework were built: nothing is invented before the real boundary that needs it exists.
+
+### What was built
+
+- **`internal/composition` — the dependency-composition owner.** One controlled construction root: `Compose` receives the validated configuration and the log destination — never an environment of its own — and builds the approved graph: the configured logger, the telemetry system, the runtime with the configured lifecycle budgets and its fixed meter scope, and the health service bound to the runtime as its prober and attached as its only Stage 03 component. Construction acquires in order and releases in reverse on any failure under a stop-timeout cleanup budget, so a partially constructed application is never handed out: a hostile-constructor suite proves every step's failure path releases exactly what was acquired, joins every cleanup failure to the primary fault, and never double-releases a resource whose ownership moved to the runtime. A construction step that returns an implementation without an error is rejected as a programming defect. The root is not a service locator: `App` exposes `Run` (delegating lifecycle entirely to `internal/runtime`), `Logger`, `Components` (the registration-order audit view) and `Shutdown` (the telemetry release with the observability system's once semantics); nothing fetches components by name. Unknown or missing selections fail construction with stable `COMPOSITION-*` faults; the approved construction plan is itself checked complete by test. Measured coverage 96.5% against floor 95, race-tested, and a local mutation probe killed 14/14 mutants (100%) against floor 80.
+- **`cmd/waxprep` — the executable boundary.** Construction moved out of the executable: the five-step sequence is bootstrap logger → signal boundary → configuration → composition → run, and the executable now imports exactly `internal/composition`, `internal/config`, `internal/faults` and `internal/logging` — the first three for its own boundary duties, and the root for everything else. Signals, process entry, exit codes (0/1/143) and the telemetry release budget stay owned by the executable; the "configuration loaded" event and every startup and shutdown record are unchanged, and the whole executable-level subprocess suite passes unmodified. The new executable-level telemetry integration runs the real binary against a live collector and proves the application's own runtime metric reaches the standard metrics path before the clean exit; the two-signal-path endpoint contract is proven on the real composition path by the composition package's collector test.
+- **The explicit internal dependency policy (assurance schema 3).** `internalDependencies` in `.wax/assurance.json` maps every classified package — all three executables included — to exactly the internal packages its production code may import; an empty list means none. Strict validation rejects an absent map, a classified package without a declaration, an unclassified key or target, a `cmd` target (nothing may depend on an executable), a self-reference and a duplicate. The architecture check enforces the policy against the parsed production imports of the repository, fail-closed: a classified package without a declaration is `ARCH-DEP-UNDECLARED`, an import outside the declaration — or of any cmd package — is `ARCH-DEP-DENIED`, and no discovered package is skipped. The declared graph matches the real one: every edge was derived from the actual import set, reviewed, and frozen as policy; the next developer who adds an undeclared internal import fails the architecture gate, not the code review. End-to-end policy tests prove a permitted import passes, an undeclared import fails and names its package, a classified-but-undeclared package fails, an executable import fails with its own message, a clean package never collects another package's finding, and every validation rule faults by name.
+- **The contract vocabulary and registry.** `docs/ARCHITECTURE.md` now distinguishes the six contract kinds — service capability, data-transfer structure, serialized message contract, event envelope, lifecycle contract, composition and implementation selection — and carries the registry of the six live contracts (the runtime component lifecycle contract, the health prober capability, the construction contract, the telemetry settings mapping, the fault vocabulary and the validated-configuration handoff), each with owner, consumers and compatibility obligations. Student-content protection is inherited: any future contract in the `application` or `contracts` profiles still receives student content only through opaque provenance types or declared distinct types.
+- **Assurance-system integration.** `internal/composition` is classified `application` with coverage floor 95 and mutation floor 80; the decoder fuzz target `FuzzDecodeConfig` joins the nightly fuzz suite and asserts an accepted contract can never leave a package undeclared; the exception ledger's escape hatch covers the new rules like every other. No new third-party dependency, no new package beyond `internal/composition`, no new check name: the stage extends the existing mechanism instead of building a competing one.
+
+### What was verified locally (go1.27.5 linux/amd64, 2026-12-21)
+
+`go build ./...`, `go vet ./...`, `gofmt -l .` (prints nothing), `go test -count=1 ./...` (all 16 packages, 619 audited test events, zero skips), `go test -race -count=1 ./...` green, the full CI job set replicated and green — `waxcheck format`, `hygiene`, `architecture` (16 packages), `hardcoding` (0 findings), `assets`, `workflow` (3 workflows), the build job with cgo off, `go mod tidy` no-diff, `go mod verify`, reproducible-build comparison, `test-evidence`, `coverage` (13 floors met), `sbom` (25/25 approvals) — and both aggregate gates (`ci` suite with all ten checks passing; `nightly` suite selection). The composition mutation probe ran the real mutation engine on the new package at full site count: 14/14 mutants killed, floor 80 enforced from evidence. `FuzzDecodeConfig` ran 338,777 executions in a 45-second local session with no crash and no accepted-invalid contract.
+
+### Verification on GitHub's runners
+
+The hosted assurance run on this pull request's head is the stage's CI evidence; the nightly suite (race, ten fuzz targets, mutation with the new floor, vuln, sbom, secrets) runs on its cadence and on dispatch. As with Stage 03, the hosted test-evidence number for this head is whatever the GitHub job reports on it — same audited-event method, this head's own audit.
+
+### Not verified yet (classified at stage close)
+
+- The first scheduled nightly run on the merged `main` (2026-12-22 03:00 UTC) and the dependency bot's first real run remain the Stage 03 deferred evidence items; they produce evidence on their own cadence and are not Stage 04 blockers.
+- The first nightly with the new `internal/composition` mutation floor and the new fuzz target fires after this stage merges; the local full-evidence probe (14/14 killed) and the 45-second fuzz session stand in until it does.
+- No serialized contracts exist yet, so no compatibility fixtures exist yet: the first serialization boundary (Stage 05's job payloads at the earliest) adds them, and the versioning policy in `docs/ARCHITECTURE.md` governs it from the first byte.
+
+### Open decisions for later stages
+
+- Student Notebook ownership in Stage 10; explicit owner approval before implementing relationship discovery (unchanged).
+- A production telemetry backend and collector (Stage 19); gosec re-evaluation at Stage 06 and Stage 07 (unchanged).
+- The first interface a real consumer needs (the Stage 05 job queue, the Stage 06 persistence edge or the Stage 09 model gateway) decides where `internal/contracts` finally earns a package of its own; until then the registry names each live contract's owning package.
+- CloudEvents adoption waits for a genuinely cross-process event boundary (Stage 14 and beyond); Protocol Buffers, Buf and CUE stay unevaluated-until-needed per the stage's technology decisions.
 
 ## Handover
 
