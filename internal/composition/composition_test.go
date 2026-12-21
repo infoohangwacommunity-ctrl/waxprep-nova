@@ -62,6 +62,8 @@ const (
 	// Hostile constructor fault codes, synthetic but stable.
 	codeHostileRuntime = "TEST-RUNTIME-BUILD"
 	codeHostileLogger  = "TEST-LOGGER-BUILD"
+	codeHostileSystem  = "TEST-SYSTEM-BUILD"
+	codeHostileHealth  = "TEST-HEALTH-BUILD"
 
 	// Stable runtime fault codes the composition path must surface.
 	codeDuplicateComponent = "RUNTIME-DUPLICATE-COMPONENT"
@@ -627,10 +629,269 @@ func TestComposeWiresTelemetryToTheConfiguredCollectorSignalPaths(t *testing.T) 
 // adapter selection to guess — every construction step must name the
 // approved concrete constructor, and the plan is checked rather than
 // assumed. The moment a real selection exists, its unknown values must fail
-// construction with a stable fault.
+// construction with a stable fault. The enforcement below this test — the
+// plan validation compose runs before any constructor — is what the check
+// records; see TestComposeRejectsIncompleteConstructionPlan.
 func TestComposeConstructionPlanIsComplete(t *testing.T) {
 	b := defaultBuilders()
 	if b.newLogger == nil || b.newSystem == nil || b.newRuntime == nil || b.newHealth == nil {
 		t.Fatal("the approved construction plan must name every constructor; a missing selection is not a default")
 	}
+}
+
+// TestComposeRejectsIncompleteConstructionPlan proves the fail-closed
+// guarantee the architecture documentation promises: a construction plan
+// that names no constructor for one of its steps is rejected with that
+// step's stable COMPOSITION-MISSING-* fault before any constructor runs —
+// a missing selection fails construction; it never becomes a panic.
+func TestComposeRejectsIncompleteConstructionPlan(t *testing.T) {
+	tests := []struct {
+		name   string
+		clear  func(*builders)
+		code   string
+		detail string
+	}{
+		{
+			name:   "logger",
+			clear:  func(b *builders) { b.newLogger = nil },
+			code:   codeMissingLogger,
+			detail: detailMissingLogger,
+		},
+		{
+			name:   "telemetry",
+			clear:  func(b *builders) { b.newSystem = nil },
+			code:   codeMissingSystem,
+			detail: detailMissingSystem,
+		},
+		{
+			name:   "runtime",
+			clear:  func(b *builders) { b.newRuntime = nil },
+			code:   codeMissingRuntime,
+			detail: detailMissingRuntime,
+		},
+		{
+			name:   "health",
+			clear:  func(b *builders) { b.newHealth = nil },
+			code:   codeMissingHealth,
+			detail: detailMissingHealth,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := developmentConfig(t, nil)
+			b := defaultBuilders()
+			tt.clear(&b)
+
+			// Every constructor the broken plan still names is
+			// wrapped with an invocation counter, so the test
+			// proves validation finished before any of them ran.
+			var mu sync.Mutex
+			invocations := make(map[string]int)
+			count := func(step string) {
+				mu.Lock()
+				invocations[step]++
+				mu.Unlock()
+			}
+			if logger := b.newLogger; logger != nil {
+				b.newLogger = func(level slog.Level, w io.Writer) (*logging.Logger, error) {
+					count("logger")
+					return logger(level, w)
+				}
+			}
+			if system := b.newSystem; system != nil {
+				b.newSystem = func(ctx context.Context, s observability.Settings) (*observability.System, error) {
+					count("telemetry")
+					return system(ctx, s)
+				}
+			}
+			if constructor := b.newRuntime; constructor != nil {
+				b.newRuntime = func(opts runtime.Options, components ...runtime.Component) (*runtime.Runtime, error) {
+					count("runtime")
+					return constructor(opts, components...)
+				}
+			}
+			if health := b.newHealth; health != nil {
+				b.newHealth = func(addr string) (*runtime.HealthService, error) {
+					count("health")
+					return health(addr)
+				}
+			}
+
+			app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+			if app != nil || err == nil {
+				t.Fatalf("an incomplete construction plan must fail with no application, got app=%v err=%v", app, err)
+			}
+			code, ok := faults.CodeOf(err)
+			if !ok || code != tt.code {
+				t.Fatalf("a missing constructor must carry %s, got %q (%v)", tt.code, code, err)
+			}
+			var fault *faults.Fault
+			if !errors.As(err, &fault) {
+				t.Fatalf("a missing constructor must surface a composition fault, got %T (%v)", err, err)
+			}
+			if fault.Detail() != tt.detail {
+				t.Fatalf("the fault must identify the missing construction step %q, got %q", tt.detail, fault.Detail())
+			}
+			category, _, classified := faults.Classify(err)
+			if !classified || category != faults.CategoryInternal {
+				t.Fatalf("a missing constructor is a wiring defect of the plan, got category %q (classified=%t)", category, classified)
+			}
+			mu.Lock()
+			ran := make([]string, 0, len(invocations))
+			for step := range invocations {
+				ran = append(ran, step)
+			}
+			mu.Unlock()
+			if len(ran) != 0 {
+				t.Fatalf("no constructor may run before plan validation finishes; ran: %v", ran)
+			}
+		})
+	}
+}
+
+// TestComposeReleasesResourcesReturnedAlongsideErrors proves the ownership
+// rule on every construction step: a constructor that hands out an
+// implementation together with an error has still transferred that
+// implementation to the root, so the failure path releases the handed-over
+// resource instead of leaking it, the constructor's error stays the primary
+// fault, any release failure is joined to it, and nothing is released
+// twice.
+func TestComposeReleasesResourcesReturnedAlongsideErrors(t *testing.T) {
+	deadCollector := map[string]string{
+		testEnvTelemetryEnabled:       testTelemetryOn,
+		testEnvTelemetryEndpoint:      deadEndpointURL,
+		testEnvTelemetryInsecure:      testTelemetryOn,
+		testEnvTelemetryExportTimeout: testCleanupBudget,
+	}
+	assertPrimaryFault := func(t *testing.T, err error, hostile *faults.Fault, code string) {
+		t.Helper()
+		if !errors.Is(err, hostile) {
+			t.Fatalf("the constructor's error must stay the primary fault, got %v", err)
+		}
+		got, ok := faults.CodeOf(err)
+		if !ok || got != code {
+			t.Fatalf("the primary fault must decide the code %s, got %q (%v)", code, got, err)
+		}
+	}
+
+	t.Run("logger owns nothing its release must undo", func(t *testing.T) {
+		cfg := developmentConfig(t, nil)
+		hostile := hostileFault(codeHostileLogger)
+		b := defaultBuilders()
+		constructor := b.newLogger
+		b.newLogger = func(level slog.Level, w io.Writer) (*logging.Logger, error) {
+			handed, _ := constructor(level, w)
+			return handed, hostile
+		}
+
+		app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+		if app != nil || err == nil {
+			t.Fatalf("a logger handed over with an error must fail construction, got app=%v err=%v", app, err)
+		}
+		assertPrimaryFault(t, err, hostile, codeHostileLogger)
+		if joinedCount(err) != 1 {
+			t.Fatalf("the logger's destination belongs to the executable, so no cleanup error may be joined, got %v", err)
+		}
+	})
+
+	t.Run("telemetry handed over with an error is shut down", func(t *testing.T) {
+		cfg := developmentConfig(t, deadCollector)
+		hostile := hostileFault(codeHostileSystem)
+		b := defaultBuilders()
+		constructor := b.newSystem
+		b.newSystem = func(ctx context.Context, s observability.Settings) (*observability.System, error) {
+			handed, _ := constructor(ctx, s)
+			if handed != nil {
+				// Real data so the failure-path shutdown must
+				// actually attempt an export against the dead
+				// collector, making the release observable in
+				// the returned error.
+				_, span := handed.Tracer(testTraceProbeName).Start(ctx, testTraceProbeSpan)
+				span.End()
+			}
+			return handed, hostile
+		}
+
+		app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+		if app != nil || err == nil {
+			t.Fatalf("a telemetry system handed over with an error must fail construction, got app=%v err=%v", app, err)
+		}
+		assertPrimaryFault(t, err, hostile, codeHostileSystem)
+		if joinedCount(err) < 2 {
+			t.Fatalf("the handed-over telemetry system must be released on the failure path with its flush failure joined to the primary fault, got %v", err)
+		}
+	})
+
+	t.Run("runtime handed over with an error owns nothing to release", func(t *testing.T) {
+		cfg := developmentConfig(t, deadCollector)
+		hostile := hostileFault(codeHostileRuntime)
+		b := defaultBuilders()
+		system := b.newSystem
+		b.newSystem = func(ctx context.Context, s observability.Settings) (*observability.System, error) {
+			handed, err := system(ctx, s)
+			if handed != nil {
+				_, span := handed.Tracer(testTraceProbeName).Start(ctx, testTraceProbeSpan)
+				span.End()
+			}
+			return handed, err
+		}
+		constructor := b.newRuntime
+		b.newRuntime = func(opts runtime.Options, components ...runtime.Component) (*runtime.Runtime, error) {
+			handed, _ := constructor(opts, components...)
+			return handed, hostile
+		}
+
+		app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+		if app != nil || err == nil {
+			t.Fatalf("a runtime handed over with an error must fail construction, got app=%v err=%v", app, err)
+		}
+		assertPrimaryFault(t, err, hostile, codeHostileRuntime)
+		if joinedCount(err) < 2 {
+			t.Fatalf("the earlier-acquired telemetry system must be released, and the bare runtime owns nothing before Run, got %v", err)
+		}
+	})
+
+	t.Run("health handed over with an error is stopped once", func(t *testing.T) {
+		cfg := developmentConfig(t, nil)
+		address := cfg.Health().Address
+		hostile := hostileFault(codeHostileHealth)
+		b := defaultBuilders()
+		var handed *runtime.HealthService
+		constructor := b.newHealth
+		b.newHealth = func(addr string) (*runtime.HealthService, error) {
+			service, err := constructor(addr)
+			if err != nil {
+				return nil, err
+			}
+			// A started service makes the failure-path release
+			// observable: the listener is the acquired resource.
+			service.Bind(stubProber{})
+			if err := service.Start(context.Background()); err != nil {
+				return nil, err
+			}
+			handed = service
+			return service, hostile
+		}
+
+		app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+		if app != nil || err == nil {
+			t.Fatalf("a health service handed over with an error must fail construction, got app=%v err=%v", app, err)
+		}
+		assertPrimaryFault(t, err, hostile, codeHostileHealth)
+		if portOpen(address) {
+			t.Fatal("the handed-over health service must be stopped by the failure path")
+		}
+		if joinedCount(err) != 1 {
+			t.Fatalf("the health release succeeds and telemetry is inert, so no cleanup error may be joined, got %v", err)
+		}
+		// Nothing is released twice: the failure path's release
+		// decided the service's stop result, and a later Stop
+		// observes that result instead of draining again.
+		if err := handed.Stop(context.Background()); err != nil {
+			t.Fatalf("a stop after the failure path must observe the first release's result, got %v", err)
+		}
+		if portOpen(address) {
+			t.Fatal("the listener must stay closed after the repeated stop")
+		}
+	})
 }

@@ -36,6 +36,10 @@ const (
 	codeNilSystem        = "COMPOSITION-NIL-SYSTEM"
 	codeNilRuntime       = "COMPOSITION-NIL-RUNTIME"
 	codeNilHealth        = "COMPOSITION-NIL-HEALTH"
+	codeMissingLogger    = "COMPOSITION-MISSING-LOGGER"
+	codeMissingSystem    = "COMPOSITION-MISSING-SYSTEM"
+	codeMissingRuntime   = "COMPOSITION-MISSING-RUNTIME"
+	codeMissingHealth    = "COMPOSITION-MISSING-HEALTH"
 )
 
 // Fault details, fixed technical strings that never carry values.
@@ -45,6 +49,10 @@ const (
 	detailNilConfig        = "validated configuration is required; the root reads no environment on its own"
 	detailNilWriter        = "a log writer is required; the executable owns the destination and the root owns construction"
 	detailNilPart          = "a constructor returned no implementation and no error; a partially constructed application is never handed out"
+	detailMissingLogger    = "the logger construction step names no constructor; an incomplete plan is never executed"
+	detailMissingSystem    = "the telemetry construction step names no constructor; an incomplete plan is never executed"
+	detailMissingRuntime   = "the runtime construction step names no constructor; an incomplete plan is never executed"
+	detailMissingHealth    = "the health construction step names no constructor; an incomplete plan is never executed"
 )
 
 // scopeRuntime is the runtime's fixed meter scope, kept identical to the
@@ -122,6 +130,28 @@ func defaultBuilders() builders {
 	}
 }
 
+// validate proves the construction plan is complete before any step runs.
+// A missing constructor is a defect of the plan itself — never of the
+// configuration, never of the environment — and calling a nil function
+// would turn that defect into a panic mid-construction, so the plan fails
+// closed with the stable fault of the first missing step in construction
+// order. Production cannot reach this fault because defaultBuilders always
+// names every constructor; the check is the fail-closed guarantee the
+// architecture promises for any future plan that selects implementations.
+func (b builders) validate() error {
+	switch {
+	case b.newLogger == nil:
+		return faults.New(faults.CategoryInternal, codeMissingLogger, detailMissingLogger)
+	case b.newSystem == nil:
+		return faults.New(faults.CategoryInternal, codeMissingSystem, detailMissingSystem)
+	case b.newRuntime == nil:
+		return faults.New(faults.CategoryInternal, codeMissingRuntime, detailMissingRuntime)
+	case b.newHealth == nil:
+		return faults.New(faults.CategoryInternal, codeMissingHealth, detailMissingHealth)
+	}
+	return nil
+}
+
 // Compose constructs the application graph from the validated
 // configuration: the configured logger, the telemetry system, the runtime
 // with its lifecycle budgets and meter, and the health service bound to the
@@ -134,7 +164,26 @@ func Compose(ctx context.Context, s Settings) (*App, error) {
 
 // compose is the construction path shared by production and the hostile
 // constructor tests.
+//
+// The ownership rule: a constructor that returns an implementation together
+// with an error has still handed that implementation to the root — the error
+// never returns ownership to the constructor. Every non-nil resource with a
+// release operation is therefore registered with the release stack before
+// the constructor's error is inspected, so the failure path releases
+// exactly what was acquired, preserves the constructor's error as the
+// primary fault, and joins any release failure to it. Nothing is released
+// twice: a resource enters the release stack at most once, and leaves it
+// only when ownership provably moved elsewhere (the runtime's component
+// attachment). The logger and the bare runtime own nothing the root must
+// release — the log destination belongs to the executable, and the runtime
+// acquires nothing until Run — so they register nothing; the rule still
+// governs them: their handed-over values are never used after an error.
 func compose(ctx context.Context, s Settings, b builders) (*App, error) {
+	// The plan is validated before anything else, so no constructor can
+	// run — and no input can mask the defect — on an incomplete plan.
+	if err := b.validate(); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, contextFault(err)
 	}
@@ -161,7 +210,10 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	}
 
 	// 1. Configured logger: replaces the executable's bootstrap channel
-	// for everything below this point.
+	// for everything below this point. The ownership rule applies here
+	// too: a logger handed over together with an error owns nothing the
+	// root must release — its destination belongs to the executable —
+	// so there is nothing to register, and the error is never ignored.
 	logger, err := b.newLogger(cfg.Logging().Level, s.LogWriter)
 	if err != nil {
 		return fail(err)
@@ -171,18 +223,28 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	}
 
 	// 2. Observability system: the shared telemetry owner; the first
-	// resource that must be released if a later step fails.
+	// resource the root must release if a later step fails.
 	system, err := b.newSystem(ctx, telemetrySettings(cfg.Telemetry()))
+	// Ownership rule: a non-nil system is acquired even when the
+	// constructor also reported an error, so it is registered for
+	// release before the error is inspected — the error never hands the
+	// resource back, and a handed-over system must not leak on the
+	// failure path.
+	if system != nil {
+		releases.push("telemetry", system.Shutdown)
+	}
 	if err != nil {
 		return fail(err)
 	}
 	if system == nil {
 		return fail(faults.New(faults.CategoryInternal, codeNilSystem, detailNilPart))
 	}
-	releases.push("telemetry", system.Shutdown)
 
 	// 3. Runtime: the lifecycle owner, constructed with the configured
-	// budgets and its own fixed meter scope. It is never run here.
+	// budgets and its own fixed meter scope. It is never run here, and
+	// it is constructed bare — no component is attached yet — so it owns
+	// nothing the root must release even when handed over with an
+	// error: its components and goroutines begin existing only at Run.
 	rt, err := b.newRuntime(runtime.Options{
 		Lifecycle: runtime.Lifecycle{
 			StartupTimeout: cfg.Lifecycle().StartupTimeout,
@@ -203,13 +265,19 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// as its component. Stage 03 wires no secret requirements: no
 	// credential consumer exists yet, so the runtime resolves none.
 	health, err := b.newHealth(cfg.Health().Address)
+	// Ownership rule, again: a non-nil service is registered for
+	// release before the error is inspected. Stop of a service that
+	// never started is defined to succeed, so the registration is safe
+	// exactly when the constructor also reported an error.
+	if health != nil {
+		releases.push("health", health.Stop)
+	}
 	if err != nil {
 		return fail(err)
 	}
 	if health == nil {
 		return fail(faults.New(faults.CategoryInternal, codeNilHealth, detailNilPart))
 	}
-	releases.push("health", health.Stop)
 	health.Bind(rt)
 	if err := rt.Attach(health); err != nil {
 		return fail(err)
