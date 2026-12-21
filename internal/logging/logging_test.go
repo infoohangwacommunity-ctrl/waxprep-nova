@@ -349,14 +349,56 @@ func TestFaultRenderingNeverExposesCause(t *testing.T) {
 	}
 }
 
-func TestPlainErrorRendersOwnText(t *testing.T) {
+// TestPlainErrorNeverRendersOwnText is the privacy boundary for unclassified
+// errors: a foreign error's text can carry credentials, provider echoes or a
+// student's message, so the record carries the error's classification and
+// type only. Both canaries ride in the hostile error's text; neither may
+// appear anywhere in the output.
+func TestPlainErrorNeverRendersOwnText(t *testing.T) {
 	logger, buf := newLogger(t, slog.LevelInfo)
-	logger.Error(context.Background(), "storage.failed", slog.Any("err", errors.New("disk quota exhausted")))
+	hostile := fmt.Errorf("gateway refused key %s while answering student %s",
+		probeCanary, studentCanary)
+	logger.Error(context.Background(), "storage.failed", slog.Any("err", hostile))
+	logger.Info(context.Background(), "storage.again", slog.Any("err", hostile))
+	out := buf.String()
+	assertNoCanaries(t, out)
+	if strings.Contains(out, "gateway refused") {
+		t.Fatalf("the error's own text reached the output: %s", out)
+	}
+	for _, event := range []string{"storage.failed", "storage.again"} {
+		rendered := asObject(t, findRecord(t, decodeRecords(t, out), event)["err"])
+		if got := rendered["classification"]; got != "unclassified" {
+			t.Fatalf("%s: classification = %v, want unclassified", event, got)
+		}
+		if got := rendered["error_type"]; got != "*errors.errorString" {
+			t.Fatalf("%s: error_type = %v, want the errorString type", event, got)
+		}
+	}
+}
+
+// TestContextSentinelsRenderFixedTokens pins the two non-fault errors whose
+// own text is a fixed contentless stdlib string: they render their tokens,
+// and the programmatic chain keeps carrying the real sentinel for callers.
+func TestContextSentinelsRenderFixedTokens(t *testing.T) {
+	logger, buf := newLogger(t, slog.LevelInfo)
+	cancelled := fmt.Errorf("layer: %w", context.Canceled)
+	expired := fmt.Errorf("layer: %w", context.DeadlineExceeded)
+	logger.Warn(context.Background(), "op.cancelled", slog.Any("err", cancelled))
+	logger.Warn(context.Background(), "op.expired", slog.Any("err", expired))
+	if !errors.Is(cancelled, context.Canceled) {
+		t.Fatal("the wrapped cancellation no longer wraps the sentinel")
+	}
+	if !errors.Is(expired, context.DeadlineExceeded) {
+		t.Fatal("the wrapped deadline no longer wraps the sentinel")
+	}
 	out := buf.String()
 	assertNoCanaries(t, out)
 	records := decodeRecords(t, out)
-	if got := findRecord(t, records, "storage.failed")["err"]; got != "disk quota exhausted" {
-		t.Fatalf("plain error rendered as %v", got)
+	if got := findRecord(t, records, "op.cancelled")["err"]; got != "[error: context cancelled]" {
+		t.Fatalf("wrapped cancellation rendered as %v", got)
+	}
+	if got := findRecord(t, records, "op.expired")["err"]; got != "[error: context deadline exceeded]" {
+		t.Fatalf("wrapped deadline rendered as %v", got)
 	}
 }
 
@@ -603,9 +645,16 @@ func TestNestedErrorRendersThroughSanctionedSurface(t *testing.T) {
 		slog.Any("holder", outcome{Err: errors.New("disk quota exhausted")}))
 	out := buf.String()
 	assertNoCanaries(t, out)
+	if strings.Contains(out, "disk quota exhausted") {
+		t.Fatalf("the nested error's own text reached the output: %s", out)
+	}
 	records := decodeRecords(t, out)
-	if got := asObject(t, findRecord(t, records, "operation.nested")["holder"])["Err"]; got != "disk quota exhausted" {
-		t.Fatalf("nested error rendered as %v", got)
+	nested := asObject(t, asObject(t, findRecord(t, records, "operation.nested")["holder"])["Err"])
+	if got := nested["classification"]; got != "unclassified" {
+		t.Fatalf("nested error classification = %v, want unclassified", got)
+	}
+	if got := nested["error_type"]; got != "*errors.errorString" {
+		t.Fatalf("nested error type = %v", got)
 	}
 }
 

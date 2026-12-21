@@ -6,7 +6,18 @@
 // redacts credential material (internal/secrets) wherever it hides — top
 // level, behind pointers, inside slices, maps, structs and nested containers —
 // renders faults through their safe fields only, and preserves the redaction
-// that the provenance types and secrets enforce on themselves.
+// that the provenance types and secrets enforce on themselves. Errors without
+// a fault anywhere in their chain never render their own text: an
+// unclassified error appears as its classification and type only, so a
+// foreign error carrying credentials or private content cannot leak through
+// a log line.
+//
+// The pipeline also owns the application's trace-correlation convention: a
+// record logged through a context carrying a valid OpenTelemetry span context
+// gains the trace_id and span_id keys (see NewTraceHandler). Later messaging
+// and channel components inherit the convention by logging through the
+// context they are handed, and no package needs to define its own
+// correlation keys.
 //
 // It does not own configuration (internal/config decides the level and the
 // destination), telemetry (internal/observability owns metrics and traces),
@@ -44,15 +55,16 @@ type Logger struct {
 }
 
 // New builds the application logger: JSON records to out at the given level,
-// with every attribute passed through the redacting sanitizer. A nil out is a
-// configuration fault: there is no destination to log to, and inventing a
-// silent one would hide the misconfiguration from the operator.
+// with every attribute passed through the redacting sanitizer and every
+// record correlated with the active trace through the context-aware handler.
+// A nil out is a configuration fault: there is no destination to log to, and
+// inventing a silent one would hide the misconfiguration from the operator.
 func New(level slog.Level, out io.Writer) (*Logger, error) {
 	if out == nil {
 		return nil, faults.New(faults.CategoryConfiguration, faultCodeNilWriter, faultDetailNilWriter)
 	}
 	records := slog.NewJSONHandler(out, &slog.HandlerOptions{Level: level})
-	return &Logger{inner: slog.New(NewRedactingHandler(records))}, nil
+	return &Logger{inner: slog.New(NewTraceHandler(NewRedactingHandler(records)))}, nil
 }
 
 // Enabled reports whether an event at the given level would be written, so a

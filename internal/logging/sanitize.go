@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -42,6 +43,19 @@ const (
 	// nilErrorToken replaces an error value that is a typed nil pointer: its
 	// Error method would panic, and a log statement must never panic.
 	nilErrorToken = "[error: nil]"
+
+	// deadlineExceededToken and contextCancelledToken are the fixed
+	// renderings of the two canonical context sentinels: the only non-fault
+	// errors whose own text is a stable, contentless stdlib string, safe to
+	// carry into a log record verbatim.
+	deadlineExceededToken = "[error: context deadline exceeded]"
+	contextCancelledToken = "[error: context cancelled]"
+
+	// Keys and vocabulary of the safe rendering an unclassified error
+	// receives: its classification and its Go type, and nothing else.
+	keyClassification = "classification"
+	keyErrorType      = "error_type"
+	classUnclassified = "unclassified"
 )
 
 // sanitizeAttr returns attr with its value passed through the sanitizer. The
@@ -156,11 +170,19 @@ func sanitizeAnyValue(x any) slog.Value {
 
 // errorValue renders err through its sanctioned surfaces only: a fault
 // anywhere in the chain answers with the fault's safe group (code, category,
-// advice, detail — the cause is unreachable there by construction); any other
-// error answers with its own text, which repository rules keep free of
-// student content and credentials. The chain is never followed beyond the
-// fault search, and a typed nil pointer — whose Error method would panic —
-// renders as nilErrorToken instead.
+// advice, detail — the cause is unreachable there by construction); the two
+// canonical context sentinels answer with their fixed tokens; any other
+// error answers with a safe group carrying its classification and its Go
+// type, never its text.
+//
+// An unclassified error's own text is never rendered, because no redaction
+// pass can judge an arbitrary string: an ordinary error from a foreign
+// library may carry a URL with embedded credentials, a provider's echo of a
+// request, a database error quoting a query, or an accidental copy of a
+// student's message. The underlying cause stays reachable through the
+// programmatic error chain (errors.Is, errors.As, Unwrap), where a caller
+// inspects it deliberately; ordinary application logs only ever see the
+// safe operational identity above.
 func errorValue(err error) slog.Value {
 	var f *faults.Fault
 	if errors.As(err, &f) && f != nil {
@@ -169,9 +191,16 @@ func errorValue(err error) slog.Value {
 	if isNilError(err) {
 		return slog.StringValue(nilErrorToken)
 	}
-	// fmt renders an error through its Error method and also recovers a
-	// panic inside it, so one hostile value cannot break the log call.
-	return slog.StringValue(fmt.Sprintf("%v", err))
+	if errors.Is(err, context.DeadlineExceeded) {
+		return slog.StringValue(deadlineExceededToken)
+	}
+	if errors.Is(err, context.Canceled) {
+		return slog.StringValue(contextCancelledToken)
+	}
+	return slog.GroupValue(
+		slog.String(keyClassification, classUnclassified),
+		slog.String(keyErrorType, reflect.TypeOf(err).String()),
+	)
 }
 
 // isNilError reports whether err is a typed nil pointer: a non-nil interface
