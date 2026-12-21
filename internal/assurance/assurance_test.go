@@ -213,8 +213,9 @@ func coverageConfig() *Config {
 func plainContentConfig(t *testing.T, profile string) *Config {
 	t.Helper()
 	cfg, err := DecodeConfig(strings.NewReader(fmt.Sprintf(`{
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
   "packages": {"internal/app": %q},
   "coverage": {"internal/app": 50},
@@ -696,8 +697,9 @@ func TestAssetDiscoveryFindsUnregisteredLocations(t *testing.T) {
 
 func validConfigJSON() string {
 	return `{
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
   "packages": {"internal/a": "tooling"},
   "coverage": {"internal/a": 50},
@@ -716,7 +718,7 @@ func TestConfigValidationCanaries(t *testing.T) {
 		name string
 		json string
 	}{
-		{"wrong schema", strings.Replace(validConfigJSON(), `"schemaVersion": 2`, `"schemaVersion": 1`, 1)},
+		{"wrong schema", strings.Replace(validConfigJSON(), `"schemaVersion": 3`, `"schemaVersion": 1`, 1)},
 		{"unknown profile", strings.Replace(validConfigJSON(), `"internal/a": "tooling"`, `"internal/a": "mystery"`, 1)},
 		{"unknown field", strings.Replace(validConfigJSON(), `"maxExceptions": 4`, `"maxExceptions": 4, "extra": true`, 1)},
 		{"coverage for unclassified", strings.Replace(validConfigJSON(), `"coverage": {"internal/a": 50}`, `"coverage": {"internal/b": 50}`, 1)},

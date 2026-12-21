@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": [
     "format",
     "hygiene",
@@ -12,6 +12,28 @@
     "build",
     "supply-chain"
   ],
+  "suites": {
+    "ci": [
+      "format",
+      "hygiene",
+      "architecture",
+      "hardcoding",
+      "test-evidence",
+      "coverage",
+      "assets",
+      "workflow",
+      "build",
+      "supply-chain"
+    ],
+    "nightly": [
+      "race",
+      "fuzz",
+      "mutation",
+      "vuln",
+      "sbom",
+      "secrets"
+    ]
+  },
   "protectedPaths": [
     {
       "path": ".github/workflows/**",
@@ -39,12 +61,19 @@
   "packages": {
     "cmd/waxprep": "command",
     "cmd/waxcheck": "tooling",
+    "cmd/waxdep": "tooling",
     "internal/assurance": "tooling",
     "internal/assurance/gate": "tooling",
     "internal/assurance/testevidence": "tooling",
     "internal/assurance/provenance": "tooling",
     "internal/assurance/hardcoding": "tooling",
-    "internal/assurance/behavior": "tooling"
+    "internal/assurance/behavior": "tooling",
+    "internal/faults": "application",
+    "internal/config": "application",
+    "internal/secrets": "application",
+    "internal/logging": "application",
+    "internal/observability": "application",
+    "internal/runtime": "application"
   },
   "coverage": {
     "internal/assurance": 65,
@@ -52,7 +81,13 @@
     "internal/assurance/testevidence": 85,
     "internal/assurance/provenance": 65,
     "internal/assurance/hardcoding": 87,
-    "internal/assurance/behavior": 82
+    "internal/assurance/behavior": 82,
+    "internal/faults": 95,
+    "internal/config": 80,
+    "internal/secrets": 80,
+    "internal/logging": 80,
+    "internal/observability": 75,
+    "internal/runtime": 75
   },
   "mutation": {
     "internal/assurance/gate": 65,
@@ -61,7 +96,33 @@
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
-  "dependencies": {},
+  "dependencies": {
+    "go.opentelemetry.io/otel": "Apache-2.0",
+    "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp": "Apache-2.0",
+    "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp": "Apache-2.0",
+    "go.opentelemetry.io/otel/metric": "Apache-2.0",
+    "go.opentelemetry.io/otel/sdk": "Apache-2.0",
+    "go.opentelemetry.io/otel/sdk/metric": "Apache-2.0",
+    "go.opentelemetry.io/otel/trace": "Apache-2.0",
+    "github.com/cenkalti/backoff/v7": "MIT",
+    "github.com/cespare/xxhash/v2": "MIT",
+    "github.com/go-logr/logr": "Apache-2.0",
+    "github.com/go-logr/stdr": "Apache-2.0",
+    "github.com/google/uuid": "BSD-3-Clause",
+    "github.com/grpc-ecosystem/grpc-gateway/v2": "BSD-3-Clause",
+    "go.opentelemetry.io/auto/sdk": "Apache-2.0",
+    "go.opentelemetry.io/otel/exporters/otlp/otlptrace": "Apache-2.0",
+    "go.opentelemetry.io/otel/log": "Apache-2.0",
+    "go.opentelemetry.io/proto/otlp": "Apache-2.0",
+    "go.opentelemetry.io/proto/slim/otlp": "Apache-2.0",
+    "golang.org/x/net": "BSD-3-Clause",
+    "golang.org/x/sys": "BSD-3-Clause",
+    "golang.org/x/text": "BSD-3-Clause",
+    "google.golang.org/genproto/googleapis/api": "Apache-2.0",
+    "google.golang.org/genproto/googleapis/rpc": "Apache-2.0",
+    "google.golang.org/grpc": "Apache-2.0",
+    "google.golang.org/protobuf": "BSD-3-Clause"
+  },
   "exceptions": [
     {
       "rule": "HCD-REGEXWORDS",

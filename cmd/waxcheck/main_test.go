@@ -165,8 +165,9 @@ func TestSBOMCommandOnRepository(t *testing.T) {
 }
 
 const minimalConfig = `{
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
   "packages": {"internal/a": "tooling"},
   "coverage": {"internal/a": 50},

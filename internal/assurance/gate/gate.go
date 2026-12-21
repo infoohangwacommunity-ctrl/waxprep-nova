@@ -116,10 +116,11 @@ type Contract struct {
 	MinimumRequiredChecks int `json:"minimumRequiredChecks,omitempty"`
 }
 
-// validCheckName reports whether name is a non-empty lowercase kebab-case
+// ValidCheckName reports whether name is a non-empty lowercase kebab-case
 // identifier: a letter followed by letters, digits or single hyphens between
-// alphanumerics.
-func validCheckName(name string) bool {
+// alphanumerics. It is exported so the assurance configuration can apply the
+// same closed vocabulary to check names and suite names.
+func ValidCheckName(name string) bool {
 	if name == "" || name[0] < 'a' || name[0] > 'z' {
 		return false
 	}
@@ -218,7 +219,7 @@ func (c *Contract) ValidateContent() error {
 	}
 	seen := make(map[string]struct{}, len(c.RequiredChecks))
 	for _, name := range c.RequiredChecks {
-		if !validCheckName(name) {
+		if !ValidCheckName(name) {
 			return fmt.Errorf("required check name %q is not a lowercase kebab-case name", name)
 		}
 		if _, dup := seen[name]; dup {

@@ -26,7 +26,7 @@ import (
 )
 
 // SchemaVersion is the assurance configuration schema this package reads.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // profileRegistry is a distinct named type: the declared technical
 // vocabulary of package classifications.
@@ -76,6 +76,12 @@ type Config struct {
 	// TransportPackages are packages allowed to reference the opaque
 	// ProviderRequest transport edge (the model gateway, Stage 09).
 	TransportPackages []string `json:"transportPackages"`
+	// Suites names the check suites the repository's workflows aggregate.
+	// The "ci" suite must match requiredChecks exactly, so the default
+	// aggregate and the suite can never drift apart; the "nightly" suite is
+	// what the nightly workflow's gate requires. An aggregate gate selects a
+	// suite by name; a suite that is absent, empty or misspelled fails closed.
+	Suites map[string][]string `json:"suites"`
 	// Dependencies maps every third-party module required by go.mod to its
 	// SPDX licence identifier. The SBOM check verifies the map against go.mod
 	// exactly: a require without a governed approval, or an approval whose
@@ -166,6 +172,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("dependencies[%q]: licence %q is not on the approved licence list", module, licence)
 		}
 	}
+	if err := c.validateSuites(); err != nil {
+		return err
+	}
 	if c.MaxExceptions < 0 {
 		return errors.New("maxExceptions must not be negative")
 	}
@@ -200,6 +209,89 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// suiteCI is the suite name whose membership must mirror requiredChecks, so
+// the ordinary pull-request aggregate and the named suite cannot disagree.
+const suiteCI = "ci"
+
+// validateSuites enforces the suite rules: names use the closed check-name
+// vocabulary, no suite is empty, no check appears twice in one suite, and the
+// ci suite is exactly the requiredChecks set.
+func (c *Config) validateSuites() error {
+	if len(c.Suites) == 0 {
+		return errors.New("suites must not be empty: name every aggregate the repository actually runs")
+	}
+	for suite, checks := range c.Suites {
+		if !gate.ValidCheckName(suite) {
+			return fmt.Errorf("suites[%q]: suite name is not a lowercase kebab-case name", suite)
+		}
+		if len(checks) == 0 {
+			return fmt.Errorf("suites[%q]: suite must not be empty", suite)
+		}
+		seen := make(map[string]bool, len(checks))
+		for _, check := range checks {
+			if !gate.ValidCheckName(check) {
+				return fmt.Errorf("suites[%q]: check %q is not a lowercase kebab-case name", suite, check)
+			}
+			if seen[check] {
+				return fmt.Errorf("suites[%q]: check %q is listed twice", suite, check)
+			}
+			seen[check] = true
+		}
+	}
+	ci, ok := c.Suites[suiteCI]
+	if !ok {
+		return fmt.Errorf("suites must define the %q suite; it must match requiredChecks exactly", suiteCI)
+	}
+	if !sameStringSet(ci, c.RequiredChecks) {
+		return fmt.Errorf("suites[%q] must match requiredChecks exactly; the named suite and the default aggregate cannot drift apart", suiteCI)
+	}
+	return nil
+}
+
+// sameStringSet reports whether two lists hold the same members regardless of
+// order.
+func sameStringSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	count := make(map[string]int, len(a))
+	for _, s := range a {
+		count[s]++
+	}
+	for _, s := range b {
+		count[s]--
+		if count[s] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Suite returns the named suite from the contract. The boolean reports
+// whether the suite exists; an aggregate gate must fail closed on a missing
+// suite rather than guessing one.
+func (c *Config) Suite(name string) ([]string, bool) {
+	checks, ok := c.Suites[name]
+	if !ok || len(checks) == 0 {
+		return nil, false
+	}
+	return checks, true
+}
+
+// approvesImport reports whether an import path belongs to a governed,
+// licensed third-party module: an exact module match or a subpackage of one
+// (module/... prefix). The dependencies map is the import boundary, so an
+// import without an approval entry is a finding rather than a puzzle for the
+// exception ledger.
+func (c *Config) approvesImport(importPath string) bool {
+	for module := range c.Dependencies {
+		if importPath == module || strings.HasPrefix(importPath, module+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // licenceAllowlist is a distinct named type: the declared technical
