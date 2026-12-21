@@ -82,16 +82,22 @@
     "internal/assurance/provenance": 65,
     "internal/assurance/hardcoding": 87,
     "internal/assurance/behavior": 82,
-    "internal/faults": 95,
-    "internal/config": 80,
-    "internal/secrets": 80,
-    "internal/logging": 80,
-    "internal/observability": 75,
-    "internal/runtime": 75
+    "internal/faults": 98,
+    "internal/config": 99,
+    "internal/secrets": 99,
+    "internal/logging": 97,
+    "internal/observability": 94,
+    "internal/runtime": 95
   },
   "mutation": {
     "internal/assurance/gate": 65,
-    "internal/assurance/hardcoding": 55
+    "internal/assurance/hardcoding": 55,
+    "internal/config": 82,
+    "internal/faults": 80,
+    "internal/logging": 84,
+    "internal/observability": 76,
+    "internal/runtime": 87,
+    "internal/secrets": 96
   },
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",

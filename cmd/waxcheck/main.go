@@ -321,6 +321,12 @@ func runGate(ctx context.Context, cfg *assurance.Config, args []string) int {
 		}
 		extended := *contract
 		extended.RequiredChecks = append([]string(nil), names...)
+		// The minimum-required-checks floor protects the contract's default
+		// aggregate against an edit that shrinks it; it is enforced when the
+		// contract loads. A suite view is derived, intentionally smaller and
+		// validated for names and duplicates only, so the floor must not fire
+		// on it.
+		extended.MinimumRequiredChecks = 0
 		if err := extended.Validate(); err != nil {
 			fmt.Fprintln(os.Stderr, "waxcheck: suite contract invalid:", err)
 			return 2
