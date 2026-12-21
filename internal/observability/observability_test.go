@@ -265,6 +265,10 @@ func TestNewRejectsMalformedEnabledSettings(t *testing.T) {
 		{"empty endpoint", func(s *Settings) { s.Endpoint = "" }},
 		{"unsupported scheme", func(s *Settings) { s.Endpoint = "ftp://collector.example" }},
 		{"empty host", func(s *Settings) { s.Endpoint = "http://" }},
+		{"embedded credentials", func(s *Settings) { s.Endpoint = "http://user:token@127.0.0.1:4318" }},
+		{"query string", func(s *Settings) { s.Endpoint = "http://127.0.0.1:4318?debug=1" }},
+		{"fragment", func(s *Settings) { s.Endpoint = "http://127.0.0.1:4318#signals" }},
+		{"signal path", func(s *Settings) { s.Endpoint = "http://127.0.0.1:4318/v1/metrics" }},
 		{"ratio below range", func(s *Settings) { s.SampleRatio = -0.1 }},
 		{"ratio above range", func(s *Settings) { s.SampleRatio = 1.5 }},
 		{"ratio not a number", func(s *Settings) { s.SampleRatio = math.NaN() }},
@@ -505,12 +509,19 @@ func TestSystemSurvivesCollectorUnavailability(t *testing.T) {
 		t.Fatalf("export failures = %d, want at least 1", got)
 	}
 
-	// The first shutdown performs the pipeline's own cleanup, whose result
-	// reflects what was still pending; the contract under test is that the
-	// call completes and that every later call converts to a clean nil.
+	// The one-time shutdown performs the pipeline's own cleanup, whose
+	// result reflects what was still pending. The contract under test
+	// is that the result — failure included — is what every later caller
+	// observes: a previous failure is never converted into an apparent
+	// success by calling shutdown again.
 	firstShutdownErr := sys.Shutdown(context.Background())
-	if err := sys.Shutdown(context.Background()); err != nil {
-		t.Fatalf("second Shutdown must be nil, got %v (first was %v)", err, firstShutdownErr)
+	if firstShutdownErr == nil {
+		t.Fatal("shutdown against an unreachable collector must report the pending export failure")
+	}
+	if second := sys.Shutdown(context.Background()); second == nil {
+		t.Fatal("a failed shutdown must stay failed for every later caller")
+	} else if second != firstShutdownErr {
+		t.Fatalf("second Shutdown must observe the first's result; got %v, first was %v", second, firstShutdownErr)
 	}
 }
 
@@ -603,4 +614,86 @@ type fixedRoundTripper struct {
 // RoundTrip returns the configured response, ignoring the request.
 func (f fixedRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: f.status, Body: http.NoBody}, nil
+}
+
+// TestShutdownResultObservedByEveryCaller proves the one-time shutdown's
+// result contract under concurrency: the caller whose context governs the
+// shutdown and every caller racing it — and every later caller — observe the
+// same result. A shutdown that failed is never repainted as success, and no
+// concurrent caller returns before the one real shutdown finished.
+func TestShutdownResultObservedByEveryCaller(t *testing.T) {
+	rec := newOTLPRecorder()
+	receiver := httptest.NewServer(http.HandlerFunc(rec.serveHTTP))
+	defer receiver.Close()
+
+	sys, err := New(context.Background(), Settings{
+		Enabled:        true,
+		Endpoint:       receiver.URL,
+		SampleRatio:    1,
+		ExportInterval: 10 * time.Second,
+		ExportTimeout:  time.Second,
+		QueueLimit:     64,
+		BatchLimit:     32,
+	})
+	if err != nil {
+		t.Fatalf("construction against the live test collector failed: %v", err)
+	}
+	_, span := sys.Tracer(testScope).Start(context.Background(), testSpanName)
+	span.End()
+
+	// The one shutdown runs under an already-expired context, so its
+	// bounded export attempts fail deterministically; the four concurrent
+	// callers hand in healthy contexts, but the first call's context is
+	// the one that governs, and its result is what they all must see.
+	expired, cancelExpired := context.WithTimeout(context.Background(), -time.Hour)
+	defer cancelExpired()
+	const callers = 4
+	results := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() { results <- sys.Shutdown(expired) }()
+	}
+	var first error
+	for i := 0; i < callers; i++ {
+		observed := <-results
+		if observed == nil {
+			t.Fatal("a shutdown that failed under its context must be reported to every caller")
+		}
+		if first == nil {
+			first = observed
+			continue
+		}
+		if observed != first {
+			t.Fatalf("concurrent callers observed different shutdown results: %v vs %v", observed, first)
+		}
+	}
+	if err := sys.Shutdown(context.Background()); err != nil {
+		if err != first {
+			t.Fatalf("the later caller observed %v, want the first's result %v", err, first)
+		}
+	} else {
+		t.Fatal("the later caller must observe the first's failed result, not a clean success")
+	}
+}
+
+// TestDisabledSystemShutdownIsAlwaysClean pins the inert branch: a disabled
+// system owns nothing, so its one-time shutdown succeeds and every caller —
+// concurrent or later — observes the same clean nil.
+func TestDisabledSystemShutdownIsAlwaysClean(t *testing.T) {
+	sys, err := New(context.Background(), Settings{})
+	if err != nil {
+		t.Fatalf("disabled construction failed: %v", err)
+	}
+	const callers = 4
+	results := make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		go func() { results <- sys.Shutdown(context.Background()) }()
+	}
+	for i := 0; i < callers; i++ {
+		if err := <-results; err != nil {
+			t.Fatalf("a disabled system's shutdown must be clean, got %v", err)
+		}
+	}
+	if err := sys.Shutdown(context.Background()); err != nil {
+		t.Fatalf("the later call must observe the clean result, got %v", err)
+	}
 }

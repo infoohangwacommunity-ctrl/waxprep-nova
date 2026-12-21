@@ -35,7 +35,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
@@ -72,10 +72,21 @@ const serviceKey = "service.name"
 const resourceSchemaURL = "https://opentelemetry.io/schemas/1.26.0"
 
 // tracesPath and metricsPath are the standard OTLP/HTTP signal paths,
-// appended to the configured collector endpoint.
+// appended to the configured collector base endpoint.
 const (
 	tracesPath  = "/v1/traces"
 	metricsPath = "/v1/metrics"
+)
+
+// The only forms a collector base endpoint may carry: no path at all or a
+// lone trailing slash, and no query or fragment. The signal paths above are
+// appended by this package, so an endpoint that already carries one is a
+// contract violation, whatever the configuration layer that produced it.
+const (
+	emptyPath     = ""
+	slashPath     = "/"
+	emptyQuery    = ""
+	emptyFragment = ""
 )
 
 // Fault codes of this package, part of the repository's technical rule
@@ -105,8 +116,15 @@ type Settings struct {
 	// Settings can never fail construction when telemetry is off.
 	Enabled bool
 	// Endpoint is the OTLP/HTTP base URL of the collector, for example
-	// http://127.0.0.1:4318. Its scheme must be http or https and decides
-	// plain transport or TLS; the standard signal paths are appended to it.
+	// http://127.0.0.1:4318: an absolute URL whose scheme must be http or
+	// https and decides plain transport or TLS, carrying no credentials,
+	// query, fragment or signal path — this package appends the standard
+	// signal paths itself, and the configuration layer enforces the same
+	// contract at load time, so the two components that own the endpoint can
+	// never disagree about what the value means (the executable-level
+	// integration test proves the final request URLs against a live test
+	// collector). Collector authentication, when one is needed, belongs to
+	// the secrets subsystem, not to the endpoint string.
 	Endpoint string
 	// SampleRatio is the fraction of root traces the sampler keeps, from 0
 	// (keep nothing) to 1 (keep everything). Sampled parents are honoured
@@ -158,6 +176,18 @@ func (s Settings) validate() error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidSettings,
 			"collector endpoint must name a host")
 	}
+	if u.User != nil {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings,
+			"collector endpoint must not carry credentials in the URL; authentication material belongs to the secrets subsystem")
+	}
+	if u.RawQuery != emptyQuery || u.Fragment != emptyFragment {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings,
+			"collector endpoint must be a base address without a query string or fragment")
+	}
+	if u.Path != emptyPath && u.Path != slashPath {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings,
+			"collector endpoint must be the collector base address; the signal paths are appended by this system")
+	}
 	if !(s.SampleRatio >= 0 && s.SampleRatio <= 1) {
 		return faults.New(faults.CategoryConfiguration, codeInvalidSettings,
 			"sample ratio must be within 0 to 1")
@@ -202,11 +232,14 @@ type System struct {
 	propagators propagation.TextMapPropagator
 	// transport counts failed export round trips; nil when disabled.
 	transport *countingRoundTripper
-	// shutdownDone flips once, on the first Shutdown call. The providers'
-	// own shutdown-once semantics make every later attempt redundant, so
-	// Shutdown converts those calls into a clean nil instead of surfacing
-	// the SDK's already-shutdown errors.
-	shutdownDone atomic.Bool
+	// shutdownOnce makes shutdown run exactly once: the first call executes
+	// it, and every later call — concurrent or not — waits for the first to
+	// finish and returns the same result, so a previous failure can never be
+	// converted into an apparent success by calling shutdown again.
+	shutdownOnce sync.Once
+	// shutdownErr is the first shutdown's result, written inside Once.Do and
+	// read only after Do returns, which establishes the ordering.
+	shutdownErr error
 }
 
 // New constructs one telemetry System from Settings. A disabled
@@ -315,17 +348,25 @@ func (s *System) ForceFlush(ctx context.Context) error {
 }
 
 // Shutdown releases the system's exporters and stops its background
-// processing, joining any flush failures into one error. It is idempotent
-// and safe under concurrent calls: the first call does the work and every
-// later call returns nil deliberately, converting the SDK's
-// already-shutdown errors into a clean result instead of matching their
-// text. A disabled system returns nil. It never panics: New fixes the
-// enabled and disabled shapes, so the lifecycle providers are always present
-// together or absent together.
+// processing, joining any flush failures into one error. It runs exactly
+// once: the first call performs the release under its own context, and
+// every later call — concurrent or not — waits for the first to finish and
+// returns the same result. A failed shutdown therefore stays failed for
+// every caller; it is never repainted as success by a second call, and a
+// caller that shuts down concurrently with the first observes the real
+// outcome instead of an early nil. The first call's context governs the
+// whole shutdown. A disabled system has nothing to release and returns
+// nil. It never panics: New fixes the enabled and disabled shapes, so the
+// lifecycle providers are always present together or absent together.
 func (s *System) Shutdown(ctx context.Context) error {
-	if !s.shutdownDone.CompareAndSwap(false, true) {
-		return nil
-	}
+	s.shutdownOnce.Do(func() {
+		s.shutdownErr = s.shutdown(ctx)
+	})
+	return s.shutdownErr
+}
+
+// shutdown performs the one-time release behind Shutdown.
+func (s *System) shutdown(ctx context.Context) error {
 	if s.traceSDK == nil {
 		return nil
 	}
