@@ -14,8 +14,17 @@ import (
 
 // Prefix is the environment-variable namespace this package owns: every
 // WAXPREP_-prefixed key belongs to the configuration, and every other key
-// is ignored.
+// is ignored — with one reserved exception below.
 const Prefix = "WAXPREP_"
+
+// ReservedSecretsPrefix is the slice of the WAXPREP_ namespace owned by
+// internal/secrets, not by this package: every key starting with it names a
+// credential the environment source reads, so Load skips it instead of
+// treating it as an unknown setting. The two packages derive the same
+// prefix from their own vocabulary, and the cross-package integration test
+// in internal/secrets proves a source carrying both a normal setting and a
+// reserved secret variable loads cleanly and resolves the credential.
+const ReservedSecretsPrefix = "WAXPREP_SECRET_"
 
 // Setting-key constants: the fixed technical vocabulary of the WAXPREP_
 // namespace. Any prefixed key outside this set is a fault, so a spelling
@@ -70,7 +79,11 @@ const (
 )
 
 // Safe built-in defaults, applied before any override is read. They are
-// deliberately conservative so an unconfigured process starts validly.
+// deliberately conservative so an unconfigured process starts validly —
+// with one deliberate exception: the environment identity has no default.
+// A deployment that forgets WAXPREP_ENV must not silently run as
+// development, because the production-only restrictions would then not
+// apply; the missing key is a configuration fault instead.
 const (
 	defaultLogLevel       = slog.LevelInfo
 	defaultSampleRatio    = 1.0
@@ -96,6 +109,19 @@ const (
 	maxStartupTimeout = 10 * time.Minute
 	maxDrainTimeout   = 5 * time.Minute
 	maxStopTimeout    = 10 * time.Minute
+
+	// The valid TCP port range a health listener may bind. A port outside
+	// it is refused at configuration load, not discovered later when the
+	// listener fails to bind.
+	minTCPPort = 1
+	maxTCPPort = 65535
+
+	// The only path a telemetry endpoint may carry: none at all, or a lone
+	// trailing slash. The signal-specific paths are appended by the
+	// observability system, so an endpoint that already carries one is a
+	// contract violation, not a base address.
+	emptyPath = ""
+	slashPath = "/"
 )
 
 // Small technical separators, named so no inline literal carries meaning.
@@ -109,15 +135,16 @@ const (
 // exists only inside that single call, so the Config type itself never
 // gains a mutating method.
 type builder struct {
-	cfg  Config
-	seen map[string]bool
+	cfg    Config
+	seen   map[string]bool
+	envSet bool
 }
 
-// newBuilder starts from the safe built-in defaults.
+// newBuilder starts from the safe built-in defaults, with the environment
+// identity deliberately unset: only an explicit WAXPREP_ENV selects it.
 func newBuilder() *builder {
 	return &builder{
 		cfg: Config{
-			env: EnvironmentDevelopment,
 			logging: Logging{
 				Level: defaultLogLevel,
 			},
@@ -180,13 +207,15 @@ func (b *builder) apply(key, value string) error {
 }
 
 // applyEnvironment parses WAXPREP_ENV. A name outside the declared
-// environments is a fault, never a silent fallback.
+// environments is a fault, never a silent fallback, and the key has no
+// default: an explicit selection is required at validation time.
 func (b *builder) applyEnvironment(value string) error {
 	env := Environment(value)
 	if !env.Valid() {
 		return faults.New(faults.CategoryConfiguration, codeUnknownEnv, settingDetail(envNameEnv, "must name one of the declared environments"))
 	}
 	b.cfg.env = env
+	b.envSet = true
 	return nil
 }
 
@@ -267,8 +296,9 @@ func (b *builder) applyIntSetting(key, value string, lower, upper int, target *i
 }
 
 // applyHealthAddress parses WAXPREP_HEALTH_ADDRESS as a host:port listener
-// address: both parts must be present and the port numeric, so an empty
-// port that net.SplitHostPort would tolerate is still rejected.
+// address: both parts must be present, the port numeric, and the port inside
+// the valid TCP range, so an unbindable address is refused at configuration
+// load instead of being discovered when the listener fails to bind.
 func (b *builder) applyHealthAddress(value string) error {
 	host, port, err := net.SplitHostPort(value)
 	if err != nil {
@@ -277,16 +307,25 @@ func (b *builder) applyHealthAddress(value string) error {
 	if host == "" || port == "" {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameHealthAddr, "must be a host:port address with a non-empty host and port"))
 	}
-	if _, err := strconv.Atoi(port); err != nil {
+	portNum, err := strconv.Atoi(port)
+	if err != nil {
 		return faults.Wrap(err, faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameHealthAddr, "must be a host:port address with a numeric port"))
+	}
+	if portNum < minTCPPort || portNum > maxTCPPort {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameHealthAddr, fmt.Sprintf("must be a host:port address with a TCP port within [%d, %d]", minTCPPort, maxTCPPort)))
 	}
 	b.cfg.health.Address = value
 	return nil
 }
 
-// applyEndpoint parses WAXPREP_TELEMETRY_ENDPOINT as an absolute http or
-// https URL with a non-empty host, and derives the scheme://host display
-// form that Summary renders. The full URL is kept for the exporter.
+// applyEndpoint parses WAXPREP_TELEMETRY_ENDPOINT as the collector's base
+// address: an absolute http or https URL with a non-empty host and nothing
+// else. Embedded credentials, a query string, a fragment or any
+// signal-specific path are contract violations and are refused, because the
+// observability system appends the standard signal paths itself and
+// credentials belong to the secrets subsystem, not to a configuration
+// string. The scheme://host display form Summary renders is derived here.
 func (b *builder) applyEndpoint(value string) error {
 	parsed, err := url.Parse(value)
 	if err != nil {
@@ -295,6 +334,15 @@ func (b *builder) applyEndpoint(value string) error {
 	if !parsed.IsAbs() || parsed.Host == "" || (parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS) {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelEndpoint, "must be an absolute http or https URL with a host"))
 	}
+	if parsed.User != nil {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelEndpoint, "must not carry credentials in the URL; authentication material belongs to the secrets subsystem"))
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelEndpoint, "must be a base address without a query string or fragment"))
+	}
+	if parsed.Path != emptyPath && parsed.Path != slashPath {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelEndpoint, "must be the collector base address; the signal paths are appended by the observability system"))
+	}
 	b.cfg.telemetry.Endpoint = value
 	b.cfg.endpointScheme = parsed.Scheme
 	b.cfg.endpointDisplay = parsed.Scheme + "://" + parsed.Host
@@ -302,9 +350,15 @@ func (b *builder) applyEndpoint(value string) error {
 }
 
 // validate enforces the cross-field rules once every override is parsed:
-// the batch limit fits the queue limit, a required endpoint exists when
-// telemetry is enabled, and production keeps its stricter policy.
+// the environment identity was selected explicitly, the batch limit fits
+// the queue limit, a required endpoint exists when telemetry is enabled, an
+// http endpoint needs the explicit insecure permission, and production
+// keeps its stricter policy.
 func (b *builder) validate() error {
+	if !b.envSet {
+		return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+			settingDetail(envNameEnv, "is required; the deployment environment must be selected explicitly and has no default"))
+	}
 	telemetry := b.cfg.telemetry
 	if telemetry.BatchLimit > telemetry.QueueLimit {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelBatch, "must not exceed "+envNameTelQueue))
@@ -312,17 +366,15 @@ func (b *builder) validate() error {
 	if telemetry.Enabled && telemetry.Endpoint == "" {
 		return faults.New(faults.CategoryConfiguration, codeMissingRequired, settingDetail(envNameTelEndpoint, "is required when "+envNameTelEnabled+" is true"))
 	}
+	if telemetry.Endpoint != "" && b.cfg.endpointScheme == schemeHTTP && !telemetry.Insecure {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameTelEndpoint, "must use https unless "+envNameTelInsecure+" is true"))
+	}
 	if b.cfg.env != EnvironmentProduction {
 		return nil
 	}
 	if telemetry.Insecure {
 		return faults.New(faults.CategoryConfiguration, codeProdRestriction, settingDetail(envNameTelInsecure, "must be false in production"))
-	}
-	// The insecure flag is already rejected above, so an enabled http
-	// endpoint can only arrive here with the flag off; production requires
-	// https either way.
-	if telemetry.Enabled && b.cfg.endpointScheme == schemeHTTP {
-		return faults.New(faults.CategoryConfiguration, codeProdRestriction, settingDetail(envNameTelEndpoint, "must use https in production"))
 	}
 	return nil
 }

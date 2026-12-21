@@ -27,8 +27,47 @@ func loadErr(src Source) error {
 	return err
 }
 
-func TestLoadEmptySourceAppliesDefaults(t *testing.T) {
-	cfg, err := Load(context.Background(), Map{})
+// devSource merges the development environment identity into a test source
+// when it does not carry one of its own. The environment selection has no
+// default any more, and the tests that are not specifically about the
+// environment itself run under the development baseline.
+func devSource(src Map) Map {
+	merged := make(Map, len(src)+1)
+	for key, value := range src {
+		merged[key] = value
+	}
+	if _, ok := merged[envNameEnv]; !ok {
+		merged[envNameEnv] = string(EnvironmentDevelopment)
+	}
+	return merged
+}
+
+// TestLoadEmptySourceFaultsMissingEnvironment pins the fail-closed rule: an
+// empty source no longer loads with silent development defaults, because a
+// deployment that forgets the environment selection must never run the
+// permissive policy by accident.
+func TestLoadEmptySourceFaultsMissingEnvironment(t *testing.T) {
+	err := loadErr(Map{})
+	if err == nil {
+		t.Fatal("Load of an empty source succeeded without an environment selection")
+	}
+	var f *faults.Fault
+	if !errors.As(err, &f) {
+		t.Fatalf("error %v is not a *faults.Fault", err)
+	}
+	if got := f.Code(); got != "CFG-MISSING-REQUIRED" {
+		t.Errorf("fault code = %s, want CFG-MISSING-REQUIRED", got)
+	}
+	if !strings.Contains(f.Detail(), "WAXPREP_ENV") {
+		t.Errorf("fault detail %q does not name WAXPREP_ENV", f.Detail())
+	}
+	if !strings.Contains(f.Detail(), "no default") {
+		t.Errorf("fault detail %q does not state that the key has no default", f.Detail())
+	}
+}
+
+func TestLoadDevelopmentDefaultsApply(t *testing.T) {
+	cfg, err := Load(context.Background(), Map{envNameEnv: string(EnvironmentDevelopment)})
 	if err != nil {
 		t.Fatalf("Load of an empty source failed: %v", err)
 	}
@@ -226,7 +265,7 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 		},
 	}
 	for _, row := range rows {
-		cfg, err := Load(context.Background(), row.src)
+		cfg, err := Load(context.Background(), devSource(row.src))
 		if err != nil {
 			t.Errorf("%s: Load failed: %v", row.name, err)
 			continue
@@ -488,7 +527,7 @@ func TestLoadLogTokens(t *testing.T) {
 		{"error", slog.LevelError},
 	}
 	for _, row := range rows {
-		cfg, err := Load(context.Background(), Map{"WAXPREP_LOG_LEVEL": row.token})
+		cfg, err := Load(context.Background(), devSource(Map{"WAXPREP_LOG_LEVEL": row.token}))
 		if err != nil {
 			t.Fatalf("Load with WAXPREP_LOG_LEVEL=%s failed: %v", row.token, err)
 		}
@@ -502,7 +541,7 @@ func TestLoadLogTokens(t *testing.T) {
 }
 
 func TestLoadTelemetryRequiresEndpoint(t *testing.T) {
-	err := loadErr(Map{"WAXPREP_TELEMETRY_ENABLED": "true"})
+	err := loadErr(devSource(Map{"WAXPREP_TELEMETRY_ENABLED": "true"}))
 	if err == nil {
 		t.Fatal("Load accepted telemetry without an endpoint")
 	}
@@ -521,7 +560,7 @@ func TestLoadTelemetryRequiresEndpoint(t *testing.T) {
 	}
 	// An explicitly empty endpoint is a supplied value that fails the URL
 	// constraint, not an absent one.
-	err = loadErr(Map{"WAXPREP_TELEMETRY_ENABLED": "true", "WAXPREP_TELEMETRY_ENDPOINT": ""})
+	err = loadErr(devSource(Map{"WAXPREP_TELEMETRY_ENABLED": "true", "WAXPREP_TELEMETRY_ENDPOINT": ""}))
 	if err == nil {
 		t.Fatal("Load accepted an explicitly empty telemetry endpoint")
 	}
@@ -539,6 +578,10 @@ func TestLoadEndpointForms(t *testing.T) {
 		{"ftp scheme", "ftp://collector.example"},
 		{"empty host", "https://"},
 		{"invalid escape", "https://collector.example/%zz"},
+		{"embedded credentials", "https://aladdin:opensesame@collector.example:4318"},
+		{"query string", "https://collector.example:4318?token=abcd"},
+		{"fragment", "https://collector.example:4318#section"},
+		{"signal path", "https://collector.example:4318/v1/metrics"},
 	}
 	for _, row := range rows {
 		err := loadErr(Map{"WAXPREP_TELEMETRY_ENDPOINT": row.value})
@@ -561,15 +604,52 @@ func TestLoadEndpointForms(t *testing.T) {
 			t.Errorf("%s: fault detail %q echoes the endpoint", row.name, f.Detail())
 		}
 	}
-	cfg, err := Load(context.Background(), Map{
+	// The base address is the one accepted form: scheme, host, nothing else.
+	cfg, err := Load(context.Background(), devSource(Map{
 		"WAXPREP_TELEMETRY_ENABLED":  "true",
-		"WAXPREP_TELEMETRY_ENDPOINT": "https://collector.example:4318/v1/metrics",
-	})
+		"WAXPREP_TELEMETRY_ENDPOINT": "https://collector.example:4318",
+	}))
 	if err != nil {
-		t.Fatalf("Load with a full endpoint failed: %v", err)
+		t.Fatalf("Load with a base-address endpoint failed: %v", err)
 	}
-	if got := cfg.Telemetry().Endpoint; got != "https://collector.example:4318/v1/metrics" {
-		t.Errorf("Telemetry().Endpoint = %q, want the supplied URL preserved", got)
+	if got := cfg.Telemetry().Endpoint; got != "https://collector.example:4318" {
+		t.Errorf("Telemetry().Endpoint = %q, want the supplied base address preserved", got)
+	}
+	// A trailing slash is still the base address.
+	if _, err := Load(context.Background(), devSource(Map{
+		"WAXPREP_TELEMETRY_ENDPOINT": "https://collector.example:4318/",
+	})); err != nil {
+		t.Fatalf("Load with a trailing-slash base endpoint failed: %v", err)
+	}
+	// A plain-http base address needs the explicit insecure permission, and
+	// the permission is a cross-field rule, so it is a validation fault that
+	// names the endpoint key, not an endpoint-shape fault.
+	err = loadErr(devSource(Map{"WAXPREP_TELEMETRY_ENDPOINT": "http://collector.example:4318"}))
+	if err == nil {
+		t.Fatal("Load accepted a plain-http endpoint without the insecure permission")
+	}
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-INVALID-VALUE" {
+		t.Errorf("fault code = %v, want CFG-INVALID-VALUE", code)
+	}
+	if f, ok := err.(*faults.Fault); ok {
+		if !strings.Contains(f.Detail(), "WAXPREP_TELEMETRY_INSECURE") {
+			t.Errorf("fault detail %q does not name the insecure permission", f.Detail())
+		}
+	} else {
+		var faultErr *faults.Fault
+		if !errors.As(err, &faultErr) {
+			t.Fatalf("error %v is not a *faults.Fault", err)
+		}
+		if !strings.Contains(faultErr.Detail(), "WAXPREP_TELEMETRY_INSECURE") {
+			t.Errorf("fault detail %q does not name the insecure permission", faultErr.Detail())
+		}
+	}
+	// With the permission, the plain-http base address loads.
+	if _, err := Load(context.Background(), devSource(Map{
+		"WAXPREP_TELEMETRY_ENDPOINT": "http://collector.example:4318",
+		"WAXPREP_TELEMETRY_INSECURE": "true",
+	})); err != nil {
+		t.Fatalf("Load with the insecure permission and a plain-http base endpoint failed: %v", err)
 	}
 }
 
@@ -603,8 +683,30 @@ func TestLoadProductionRestrictions(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load accepted an http telemetry endpoint in production")
 	}
+	// The plain-http endpoint without the permission is a value fault first,
+	// because the missing permission names the more precise problem.
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-INVALID-VALUE" {
+		t.Errorf("fault code = %v, want CFG-INVALID-VALUE", code)
+	}
+
+	// With the permission supplied, production rejects the permission itself.
+	err = loadErr(Map{
+		"WAXPREP_ENV":                "production",
+		"WAXPREP_TELEMETRY_ENABLED":  "true",
+		"WAXPREP_TELEMETRY_ENDPOINT": "http://collector.example:4318",
+		"WAXPREP_TELEMETRY_INSECURE": "true",
+	})
+	if err == nil {
+		t.Fatal("Load accepted the insecure permission in production")
+	}
 	if code, ok := faults.CodeOf(err); !ok || code != "CFG-PROD-RESTRICTION" {
 		t.Errorf("fault code = %v, want CFG-PROD-RESTRICTION", code)
+	}
+	if code, _ := faults.CodeOf(err); code == "CFG-PROD-RESTRICTION" {
+		var f2 *faults.Fault
+		if errors.As(err, &f2) && !strings.Contains(f2.Detail(), "WAXPREP_TELEMETRY_INSECURE") {
+			t.Errorf("fault detail %q does not name WAXPREP_TELEMETRY_INSECURE", f2.Detail())
+		}
 	}
 
 	cfg, err := Load(context.Background(), Map{
@@ -653,7 +755,7 @@ func TestLoadBatchExceedsQueue(t *testing.T) {
 		{"WAXPREP_TELEMETRY_BATCH": "4096"},
 	}
 	for _, src := range rows {
-		err := loadErr(src)
+		err := loadErr(devSource(src))
 		if err == nil {
 			t.Errorf("Load accepted a batch limit above the queue limit: %v", src)
 			continue
@@ -676,10 +778,10 @@ func TestLoadBatchExceedsQueue(t *testing.T) {
 }
 
 func TestLoadTelemetryParsedWhenDisabled(t *testing.T) {
-	cfg, err := Load(context.Background(), Map{
+	cfg, err := Load(context.Background(), devSource(Map{
 		"WAXPREP_TELEMETRY_ENDPOINT": "https://collector.example:4318",
 		"WAXPREP_TELEMETRY_SAMPLE":   "0.25",
-	})
+	}))
 	if err != nil {
 		t.Fatalf("Load of telemetry settings with telemetry disabled failed: %v", err)
 	}
@@ -705,29 +807,57 @@ func TestLoadTelemetryParsedWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestSummaryRedactsEndpoint(t *testing.T) {
+// TestLoadRejectsEndpointCredentials pins the contract the endpoint now
+// carries: authentication material in the URL is refused at load, because it
+// belongs to the secrets subsystem and a configuration string must never be
+// a hiding place for it. The fault detail names the key and the constraint,
+// never the credentials themselves.
+func TestLoadRejectsEndpointCredentials(t *testing.T) {
+	err := loadErr(Map{
+		"WAXPREP_TELEMETRY_ENDPOINT": "https://aladdin:opensesame@collector.example:4318",
+	})
+	if err == nil {
+		t.Fatal("Load accepted an endpoint with embedded credentials")
+	}
+	var f *faults.Fault
+	if !errors.As(err, &f) {
+		t.Fatalf("error %v is not a *faults.Fault", err)
+	}
+	if got := f.Code(); got != "CFG-INVALID-VALUE" {
+		t.Errorf("fault code = %s, want CFG-INVALID-VALUE", got)
+	}
+	if !strings.Contains(f.Detail(), "WAXPREP_TELEMETRY_ENDPOINT") {
+		t.Errorf("fault detail %q does not name the key", f.Detail())
+	}
+	rendered := f.Error()
+	for _, secret := range []string{"aladdin", "opensesame"} {
+		if strings.Contains(rendered, secret) {
+			t.Errorf("fault rendering %q leaks the credential %q", rendered, secret)
+		}
+	}
+}
+
+// TestSummaryRendersBaseEndpointAsSchemeHost pins what an accepted endpoint
+// contributes to the summary: the scheme and host, and nothing else — the
+// only forms an endpoint may take now carry nothing else to render.
+func TestSummaryRendersBaseEndpointAsSchemeHost(t *testing.T) {
 	cfg, err := Load(context.Background(), Map{
 		"WAXPREP_ENV":                "production",
 		"WAXPREP_TELEMETRY_ENABLED":  "true",
-		"WAXPREP_TELEMETRY_ENDPOINT": "https://aladdin:opensesame@collector.example:4318/v1/metrics",
+		"WAXPREP_TELEMETRY_ENDPOINT": "https://collector.example:4318",
 	})
 	if err != nil {
-		t.Fatalf("Load with a userinfo endpoint failed: %v", err)
+		t.Fatalf("Load with a base endpoint failed: %v", err)
 	}
 	summary := cfg.Summary()
 	if !strings.Contains(summary, "production") {
 		t.Errorf("Summary() = %q, missing the environment", summary)
 	}
-	if !strings.Contains(summary, "https://collector.example:4318") {
-		t.Errorf("Summary() = %q, missing the scheme and host", summary)
-	}
 	if !strings.Contains(summary, "telemetry=enabled endpoint=https://collector.example:4318") {
 		t.Errorf("Summary() = %q, missing the telemetry line", summary)
 	}
-	for _, secret := range []string{"aladdin", "opensesame", "/v1/metrics"} {
-		if strings.Contains(summary, secret) {
-			t.Errorf("Summary() = %q, leaks %q", summary, secret)
-		}
+	if strings.Contains(summary, "4318/") {
+		t.Errorf("Summary() = %q, renders a path beyond scheme and host", summary)
 	}
 }
 
@@ -790,11 +920,11 @@ func TestOSEnvironMatchesProcessEnvironment(t *testing.T) {
 // call to mutate a loaded configuration, so the compile-time check the
 // specification suggests is unnecessary by construction.
 func TestLoadIndependentConfigs(t *testing.T) {
-	src := Map{
+	src := devSource(Map{
 		"WAXPREP_LOG_LEVEL":       "debug",
 		"WAXPREP_TELEMETRY_QUEUE": "1024",
 		"WAXPREP_TELEMETRY_BATCH": "64",
-	}
+	})
 	first, err := Load(context.Background(), src)
 	if err != nil {
 		t.Fatalf("first Load failed: %v", err)
@@ -818,6 +948,83 @@ func TestLoadIndependentConfigs(t *testing.T) {
 	}
 	if first.Summary() != second.Summary() {
 		t.Errorf("same source produced different summaries: %q vs %q", first.Summary(), second.Summary())
+	}
+}
+
+func TestLoadHealthAddressPortRange(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"port zero", "127.0.0.1:0", "CFG-INVALID-VALUE"},
+		{"port above the TCP range", "127.0.0.1:65536", "CFG-INVALID-VALUE"},
+		{"port far above the range", "127.0.0.1:99999", "CFG-INVALID-VALUE"},
+		{"negative port", "127.0.0.1:-1", "CFG-INVALID-VALUE"},
+		{"port at the low edge", "127.0.0.1:1", ""},
+		{"port at the high edge", "127.0.0.1:65535", ""},
+	} {
+		err := loadErr(Map{"WAXPREP_HEALTH_ADDRESS": row.value})
+		if row.want == "" {
+			_, loadErr := Load(context.Background(), devSource(Map{"WAXPREP_HEALTH_ADDRESS": row.value}))
+			if loadErr != nil {
+				t.Errorf("%s: a valid TCP port range address must load, got %v", row.name, loadErr)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: Load accepted the address %q", row.name, row.value)
+			continue
+		}
+		if code, ok := faults.CodeOf(err); !ok || code != row.want {
+			t.Errorf("%s: fault code = %v, want %s", row.name, code, row.want)
+		}
+		if f, ok := err.(*faults.Fault); ok && !strings.Contains(f.Detail(), "WAXPREP_HEALTH_ADDRESS") {
+			t.Errorf("%s: fault detail %q does not name the key", row.name, f.Detail())
+		}
+	}
+}
+
+// TestLoadSkipsReservedSecretsNamespace pins the namespace treaty with
+// internal/secrets: a WAXPREP_SECRET_ key is not a configuration setting and
+// is never an unknown-setting fault, while a genuine configuration typo in
+// the rest of the WAXPREP_ namespace still fails closed. The cross-package
+// proof that both subsystems work on one shared source lives in
+// internal/secrets.
+func TestLoadSkipsReservedSecretsNamespace(t *testing.T) {
+	cfg, err := Load(context.Background(), Map{
+		envNameEnv:                             string(EnvironmentDevelopment),
+		"WAXPREP_LOG_LEVEL":                    "debug",
+		"WAXPREP_SECRET_MODEL_GATEWAY_API_KEY": "material-with-no-config-meaning",
+		"WAXPREP_SECRET_DB_PASSWORD":           "also-material",
+	})
+	if err != nil {
+		t.Fatalf("Load with reserved secrets keys failed: %v", err)
+	}
+	if got := cfg.Logging().Level; got != slog.LevelDebug {
+		t.Errorf("Logging().Level = %v, want debug: the normal setting must still apply", got)
+	}
+	// A typo in the configuration namespace itself still fails closed.
+	err = loadErr(Map{
+		envNameEnv:                  string(EnvironmentDevelopment),
+		"WAXPREP_TELEMETRY_SAMPLEE": "0.5",
+	})
+	if err == nil {
+		t.Fatal("Load accepted a typo in the configuration namespace")
+	}
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-UNKNOWN-SETTING" {
+		t.Errorf("fault code = %v, want CFG-UNKNOWN-SETTING", code)
+	}
+	// A key that starts like the reserved namespace is the reserved
+	// namespace: no partial overlap can smuggle a secret variable into the
+	// unknown-setting fault.
+	if _, err := Load(context.Background(), Map{
+		envNameEnv:              string(EnvironmentDevelopment),
+		"WAXPREP_SECRETISH_KEY": "reserved-looking",
+	}); err == nil {
+		// WAXPREP_SECRETISH_KEY does not carry the reserved prefix, so it is a
+		// configuration typo and must fault.
+		t.Fatal("Load accepted a typo that resembles the reserved namespace without carrying it")
 	}
 }
 
@@ -877,6 +1084,13 @@ func FuzzLoad(f *testing.F) {
 	f.Add("WAXPREP_LOG_LEVEL", "verbose", "WAXPREP_TELEMETRY_QUEUE", "many")
 	f.Fuzz(func(t *testing.T, key1, value1, key2, value2 string) {
 		src := Map{key1: value1, key2: value2}
+		// The environment key has no default: fuzz cases that do not exercise
+		// it themselves run under the development baseline, so the invariants
+		// below still reach the parsing logic instead of stopping at the
+		// missing-environment fault every time.
+		if key1 != envNameEnv && key2 != envNameEnv {
+			src[envNameEnv] = string(EnvironmentDevelopment)
+		}
 		cfg, err := Load(context.Background(), src)
 		if err != nil {
 			if cfg != nil {

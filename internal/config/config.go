@@ -111,10 +111,16 @@ type Logging struct {
 type Telemetry struct {
 	// Enabled reports whether telemetry export is switched on.
 	Enabled bool
-	// Endpoint is the OTLP HTTP URL; it is required when Enabled is true.
+	// Endpoint is the collector's OTLP/HTTP base address, for example
+	// http://127.0.0.1:4318; it is required when Enabled is true and must
+	// carry no credentials, query, fragment or signal path. The observability
+	// system appends the standard signal paths to it.
 	Endpoint string
-	// Insecure is the policy flag permitting http endpoints; production
-	// rejects it outright.
+	// Insecure is the explicit permission for a plain-http collector
+	// endpoint. It is required for any http endpoint, whatever the
+	// environment, and it is rejected outright in production, where the
+	// endpoint must be https. Collector authentication, when one is needed,
+	// belongs to the secrets subsystem and is not part of the endpoint.
 	Insecure bool
 	// SampleRatio is the fraction of operations telemetry samples.
 	SampleRatio float64
@@ -175,6 +181,8 @@ type Config struct {
 // unknown, duplicated or invalid setting is a *faults.Fault of category
 // configuration whose code names the exact problem and whose detail names
 // the setting key and the failed constraint, never the setting value.
+// Keys in the reserved WAXPREP_SECRET_ namespace belong to internal/secrets
+// and are skipped, so a credential variable never fails configuration load.
 // Non-prefixed keys are ignored; they belong to other tools. A cancelled or
 // expired context is returned as a fault wrapping the context error.
 func Load(ctx context.Context, src Source) (*Config, error) {
@@ -195,6 +203,13 @@ func Load(ctx context.Context, src Source) (*Config, error) {
 			return nil, faults.New(faults.CategoryConfiguration, codeMalformedEntry, "environment entry is not a KEY=VALUE pair")
 		}
 		if !strings.HasPrefix(key, Prefix) {
+			continue
+		}
+		if strings.HasPrefix(key, ReservedSecretsPrefix) {
+			// A reserved secrets variable is not a configuration setting and is
+			// never an unknown-setting fault; internal/secrets owns its reading
+			// and its validation, and the two subsystems are proven to coexist by
+			// the integration test in that package.
 			continue
 		}
 		if b.seen[key] {
