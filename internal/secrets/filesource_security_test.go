@@ -116,6 +116,30 @@ func TestFileSourceStrictModeJudgesPermissionsOnTheReadDescriptor(t *testing.T) 
 	useAll(t, fetched["k"], canaryMaterial)
 }
 
+// TestStrictReadJudgesTheSwappedFileBetweenAuditAndRead is the reviewer's
+// replacement race, exercised as the literal sequence: the strict audit
+// inspects a file with owner-only bits and passes, the file is then made
+// group-readable on disk, and the strict source's read must still refuse
+// it — because the read-time permission verdict is taken from the same
+// descriptor the material would come through, not remembered from the
+// earlier audit.
+func TestStrictReadJudgesTheSwappedFileBetweenAuditAndRead(t *testing.T) {
+	dir := t.TempDir()
+	locked := writeSecretFile(t, dir, "swapped.pem", canaryMaterial)
+	src := NewFileSource(dir, WithStrictPermissions())
+	reqs := []Requirement{{Name: "k", Consumer: "runtime", File: "swapped.pem"}}
+	if err := src.checkPermissions(context.Background(), reqs); err != nil {
+		t.Fatalf("the audit must pass on the owner-only file: %v", err)
+	}
+	// The swap lands between the audit and the read.
+	if err := os.Chmod(locked, 0o644); err != nil {
+		t.Fatalf("could not make the audited file group-readable: %v", err)
+	}
+	_, err := src.Fetch(context.Background(), reqs)
+	f := requireFault(t, err, codeSecretFilePermissions, faults.CategoryResource)
+	requireNoCanary(t, f.Error())
+}
+
 // TestFileSourceMissingRootFaultsUnavailable pins the fail-closed root
 // itself: a source whose configured directory cannot be opened refuses
 // every requirement before any file is considered.

@@ -8,13 +8,17 @@ import (
 )
 
 // resolveVaultForClose builds one resolved vault through the environment
-// source, the shape Close is meant to destroy.
+// source with two credentials, the shape Close is meant to destroy.
 func resolveVaultForClose(t *testing.T) *Vault {
 	t.Helper()
 	vault, err := Resolve(context.Background(),
-		NewEnvSource(fixedEnviron("WAXPREP_SECRET_K="+canaryMaterial)),
+		NewEnvSource(fixedEnviron(
+			"WAXPREP_SECRET_K="+canaryMaterial,
+			"WAXPREP_SECRET_SECOND="+canaryMaterial,
+		)),
 		Policy{AllowEnvironmentSource: true},
-		Requirement{Name: "k", Consumer: "runtime"})
+		Requirement{Name: "k", Consumer: "runtime"},
+		Requirement{Name: "second", Consumer: "runtime"})
 	if err != nil {
 		t.Fatalf("resolve failed: %v", err)
 	}
@@ -36,7 +40,15 @@ func TestVaultCloseDestroysSecretsAndRefusesFurtherUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("grant failed: %v", err)
 	}
+	heldSecond, err := scope.Secret("second")
+	if err != nil {
+		t.Fatalf("second grant failed: %v", err)
+	}
 	size := held.Size()
+	sizeSecond := heldSecond.Size()
+	if size == 0 || sizeSecond == 0 {
+		t.Fatal("the resolved secrets must hold material")
+	}
 
 	if err := vault.Close(); err != nil {
 		t.Fatalf("Close must return nil, got %v", err)
@@ -51,24 +63,27 @@ func TestVaultCloseDestroysSecretsAndRefusesFurtherUse(t *testing.T) {
 	} else {
 		requireFault(t, err, codeVaultClosed, faults.CategoryShutdown)
 	}
-	// The value the consumer already holds points at the wiped buffer: the
-	// material it can still read through Use is zeroed, not the canary.
-	var material []byte
-	if err := held.Use(func(buf []byte) error {
-		material = append(material, buf...)
-		return nil
-	}); err != nil {
-		t.Fatalf("Use on a wiped-out secret failed: %v", err)
-	}
-	if len(material) != size {
-		t.Fatalf("wiped material kept its length %d, want %d", len(material), size)
-	}
-	for _, b := range material {
-		if b != 0 {
-			t.Fatal("the backing buffer of an outstanding secret must be zeroed by Close")
+	// The values the consumer already holds point at wiped buffers: the
+	// material each can still read through Use is zeroed, not the canary —
+	// the wipe reached every secret the vault held.
+	for label, held := range map[string]Secret{"k": held, "second": heldSecond} {
+		var material []byte
+		if err := held.Use(func(buf []byte) error {
+			material = append(material, buf...)
+			return nil
+		}); err != nil {
+			t.Fatalf("Use on the wiped-out secret %q failed: %v", label, err)
 		}
+		if len(material) == 0 {
+			t.Fatalf("secret %q lost its length through the wipe", label)
+		}
+		for _, b := range material {
+			if b != 0 {
+				t.Fatalf("the backing buffer of outstanding secret %q must be zeroed by Close", label)
+			}
+		}
+		requireNoCanary(t, string(material))
 	}
-	requireNoCanary(t, string(material))
 	// A second Close is a clean no-op.
 	if err := vault.Close(); err != nil {
 		t.Fatalf("second Close must return nil, got %v", err)

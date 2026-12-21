@@ -642,9 +642,11 @@ func TestShutdownResultObservedByEveryCaller(t *testing.T) {
 	span.End()
 
 	// The one shutdown runs under an already-expired context, so its
-	// bounded export attempts fail deterministically; the four concurrent
-	// callers hand in healthy contexts, but the first call's context is
-	// the one that governs, and its result is what they all must see.
+	// bounded export attempts fail deterministically; all four racing
+	// callers hand in that same expired context, so whichever of them
+	// wins the Once and runs the shutdown, the governing context and
+	// its failure are the same — and that result is what every caller
+	// and every later call must see.
 	expired, cancelExpired := context.WithTimeout(context.Background(), -time.Hour)
 	defer cancelExpired()
 	const callers = 4
