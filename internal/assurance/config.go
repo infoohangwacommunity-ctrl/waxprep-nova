@@ -26,7 +26,11 @@ import (
 )
 
 // SchemaVersion is the assurance configuration schema this package reads.
-const SchemaVersion = 3
+// Schema 4 (Stage 04) added the required internalDependencies policy map: a
+// required field added to a live contract is an incompatible change, so the
+// version bumps and the ratchet's typed base-branch tolerance covers
+// exactly one case — a base branch still carrying schema 3.
+const SchemaVersion = 4
 
 // profileRegistry is a distinct named type: the declared technical
 // vocabulary of package classifications.

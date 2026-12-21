@@ -21,7 +21,7 @@ import (
 // tests report on — including an indirect module carrying a governed
 // approval, the x/net shape the nightly scan exercised for GO-2026-7051.
 const fixtureContract = `{
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],

@@ -165,7 +165,7 @@ func TestSBOMCommandOnRepository(t *testing.T) {
 }
 
 const minimalConfig = `{
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -220,5 +220,47 @@ func TestGateSuiteUnknownFails(t *testing.T) {
 	)
 	if code != 2 || !strings.Contains(out, "unknown check suite") {
 		t.Fatalf("an unknown suite must be a usage error: exit %d, out %q", code, out)
+	}
+}
+
+// TestCoverageRatchetToleratesOlderBaseSchema is the regression test for the
+// hosted defect Stage 04's first pull-request run caught: the CI coverage
+// job loads main's contract as its ratchet base, and a base branch still
+// carrying the previous assurance schema — schema 3, without the required
+// internalDependencies map — must be tolerated with an explicit notice
+// while the floors themselves stay enforced. A same-schema base that
+// violates the contract stays fatal: tolerance covers exactly one case.
+func TestCoverageRatchetToleratesOlderBaseSchema(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".wax"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".wax", "assurance.json"), []byte(minimalConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(dir, "coverage.out")
+	profileLine := "mode: set\n" + assurance.ModulePath + "/internal/a/a.go:1.10,2.20 1 1\n"
+	if err := os.WriteFile(profile, []byte(profileLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	olderBase := filepath.Join(dir, "base-old.json")
+	olderSchema := strings.Replace(minimalConfig, `"schemaVersion": 4`, `"schemaVersion": 3`, 1)
+	if err := os.WriteFile(olderBase, []byte(olderSchema), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := withArgs(t, dir, "coverage", "--profile", profile, "--base-config", olderBase)
+	if code != 0 || !strings.Contains(out, "ratchet skipped") {
+		t.Fatalf("a base carrying the previous schema must be tolerated with a notice: exit %d, out %q", code, out)
+	}
+
+	invalidBase := filepath.Join(dir, "base-invalid.json")
+	missingPolicy := strings.Replace(minimalConfig, `"internalDependencies": {"internal/a": []},`, "", 1)
+	if err := os.WriteFile(invalidBase, []byte(missingPolicy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out = withArgs(t, dir, "coverage", "--profile", profile, "--base-config", invalidBase)
+	if code == 0 || !strings.Contains(out, "internalDependencies") {
+		t.Fatalf("a same-schema base that violates the contract must stay fatal: exit %d, out %q", code, out)
 	}
 }
