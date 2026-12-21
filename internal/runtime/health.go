@@ -68,9 +68,21 @@ type HealthService struct {
 	server *http.Server
 	// serveDone closes when the serve goroutine has returned.
 	serveDone chan struct{}
-	// started flips on the first Start; stopped on the first Stop.
+	// started flips on the first Start.
 	started bool
+	// stopping flips when the one-time Stop begins draining, because the
+	// service must stop claiming readiness from that moment even though the
+	// drain has not finished.
+	stopping bool
+	// stopped flips only once the serve goroutine has actually ended,
+	// gracefully or by force — never before.
 	stopped bool
+	// stopOnce makes Stop one operation for the service's whole lifetime:
+	// the first call drains, and every later call returns the same result.
+	stopOnce sync.Once
+	// stopErr is the first Stop's result, written inside Once.Do and read
+	// only after Do returns, which establishes the ordering.
+	stopErr error
 }
 
 // healthStatus is the wire form of both endpoints' responses: one JSON
@@ -155,41 +167,77 @@ func (h *HealthService) Start(ctx context.Context) error {
 	return nil
 }
 
-// Report describes the service's readiness contribution: ready when the
-// listener is bound and still serving.
+// Report describes the service's readiness contribution: ready while the
+// listener is bound and the service is neither draining nor stopped. The
+// readiness claim is withdrawn the moment draining begins, not when it
+// happens to finish.
 func (h *HealthService) Report(ctx context.Context) Report {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.started || h.stopped {
+	if !h.started || h.stopping || h.stopped {
 		return Report{Ready: false, Detail: detailHealthNotBound}
 	}
 	return Report{Ready: true, Detail: boundDetail(h.listener.Addr().String())}
 }
 
 // Stop stops admitting new requests immediately and drains the active ones
-// within ctx, then waits bounded by the same budget for the serve goroutine
-// to end. It is idempotent: a Stop of a service that never started, or was
-// already stopped, returns nil rather than inventing a failure. A drain that
-// exceeds its budget is a shutdown fault.
+// within ctx, then waits, still bounded by that budget, for the serve
+// goroutine to end. When the budget is not enough — Shutdown returns the
+// context error, or the serve goroutine does not end in time — the service
+// escalates and force-closes the listeners and every active connection
+// (http.Server.Close), so an in-flight health request is actually
+// terminated rather than left dangling past its deadline.
+//
+// Stop is one operation for the service's whole lifetime: the first call
+// does the work, and every later call — concurrent or not — waits for the
+// first to finish and returns the same result. A stop that failed is
+// therefore never repainted as a clean success by a second call: the second
+// caller observes the first's fault. A Stop of a service that never started
+// returns nil: there is nothing to stop and no failure to invent.
 func (h *HealthService) Stop(ctx context.Context) error {
 	h.mu.Lock()
-	if !h.started || h.stopped {
-		h.mu.Unlock()
+	started := h.started
+	h.mu.Unlock()
+	if !started {
 		return nil
 	}
+	h.stopOnce.Do(func() { h.stopErr = h.performStop(ctx) })
+	return h.stopErr
+}
+
+// performStop runs the one-time drain behind Stop. The lifecycle flags stay
+// honest about what actually happened: stopping is set before the drain
+// begins, so readiness is withdrawn immediately; stopped is set only after
+// the serve goroutine has really ended. The first call's context governs
+// the whole drain; later Stop calls observe the stored result instead of
+// running a second drain of their own.
+func (h *HealthService) performStop(ctx context.Context) error {
+	h.mu.Lock()
+	h.stopping = true
 	server := h.server
 	serveDone := h.serveDone
+	h.mu.Unlock()
+
+	shutdownErr := server.Shutdown(ctx)
+	if shutdownErr != nil {
+		// The graceful drain exceeded its budget. Close the listeners and
+		// every active connection now: an in-flight request must actually
+		// end, not merely be abandoned by the graceful path. Close's own
+		// result is ErrServerClosed — Shutdown already closed the listener —
+		// or repeats the failure Shutdown reported; the drain fault below is
+		// the verdict either way.
+		_ = server.Close()
+	}
+	// Serve returns when its listener closes — Shutdown or Close closed it —
+	// so the serve goroutine ends here by construction, not by luck.
+	<-serveDone
+	h.mu.Lock()
 	h.stopped = true
 	h.mu.Unlock()
-	if err := server.Shutdown(ctx); err != nil {
-		return faults.Wrap(err, faults.CategoryShutdown, codeHealthDrain, detailHealthDrain)
+	if shutdownErr != nil {
+		return faults.Wrap(shutdownErr, faults.CategoryShutdown, codeHealthDrain, detailHealthDrain)
 	}
-	select {
-	case <-serveDone:
-		return nil
-	case <-ctx.Done():
-		return faults.Wrap(ctx.Err(), faults.CategoryShutdown, codeHealthServeNotEnded, detailHealthServeNotEnded)
-	}
+	return nil
 }
 
 // newMux builds the fixed endpoint set: the two health paths and nothing

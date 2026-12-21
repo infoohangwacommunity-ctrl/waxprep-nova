@@ -84,8 +84,11 @@ type Report struct {
 //
 // Contract every implementation must honour:
 //
-//	Start must acquire all of the component's resources or fail; partial
-//	starts are rolled back by the runtime, which calls Stop on every
+//	Start must acquire all of the component's resources or fail; when it
+//	fails, it must release everything it already acquired before
+//	returning — the runtime never calls Stop on a component whose Start
+//	failed, so a failed Start owns its own partial cleanup. Starts that
+//	succeed are rolled back by the runtime, which calls Stop on every
 //	component that started. Report describes the component's CURRENT
 //	readiness contribution, not its eventual one. Stop must, in order:
 //	(1) immediately stop admitting new work; (2) let active work finish
@@ -170,6 +173,14 @@ type Runtime struct {
 	phase atomic.Value
 	// runStarted flips once, on the first Run call, and never resets.
 	runStarted atomic.Bool
+
+	// readinessMu guards the readiness map below.
+	readinessMu sync.Mutex
+	// readiness holds every component's latest readiness contribution,
+	// seeded from the startup Report pass and updated through SetReadiness.
+	// An absent entry means the startup pass has not run yet; Ready consults
+	// the map only while the phase is ready.
+	readiness map[string]Report
 
 	// lifecycle holds the validated process budgets.
 	lifecycle Lifecycle
@@ -318,10 +329,67 @@ func (r *Runtime) Live() bool {
 	}
 }
 
-// Ready reports whether the process is serving: true only in PhaseReady, so
-// readiness is withdrawn the instant draining begins.
+// Ready reports whether the process is currently serving: true only while
+// the phase is ready AND every registered component's latest readiness
+// contribution still says ready. Readiness is therefore re-evaluated on
+// every question, not remembered from startup: a component that withdraws
+// its contribution after startup (through SetReadiness) withdraws the
+// process's readiness immediately, so the health endpoint stops admitting
+// work, while liveness is untouched — a supervisor keeps the process
+// alive and redirects work instead of restarting it. An ordinary
+// dependency failure is exactly this shape: stop accepting work, keep the
+// process. Only a draining or stopped process is not ready AND not live.
 func (r *Runtime) Ready() bool {
-	return r.Phase() == PhaseReady
+	if r.Phase() != PhaseReady {
+		return false
+	}
+	r.readinessMu.Lock()
+	defer r.readinessMu.Unlock()
+	for _, report := range r.readiness {
+		if !report.Ready {
+			return false
+		}
+	}
+	return true
+}
+
+// SetReadiness records one registered component's current readiness
+// contribution, replacing the contribution its startup Report seeded. It is
+// the explicit readiness-update channel the health answer is built from: a
+// component that can no longer accept work withdraws its contribution, and
+// a component that recovers restores it, without either event touching the
+// process's phase or liveness. Updates arrive from the owning component
+// itself (or its test double); an update naming a component that is not
+// registered is a wiring fault, because readiness from nobody is fiction.
+// Updates before the startup pass are stored and then superseded by the
+// component's startup Report; updates after Run has ended are stored and
+// have no effect, because Ready consults the map only in PhaseReady.
+func (r *Runtime) SetReadiness(ctx context.Context, name string, report Report) error {
+	if name == "" {
+		return faults.New(faults.CategoryConfiguration, codeEmptyName, detailEmptyName)
+	}
+	r.stateMu.Lock()
+	known := r.names[name]
+	r.stateMu.Unlock()
+	if !known {
+		return faults.New(faults.CategoryConfiguration, codeUnknownComponent, unknownComponentDetail(name))
+	}
+	r.readinessMu.Lock()
+	if r.readiness == nil {
+		r.readiness = make(map[string]Report)
+	}
+	previous := r.readiness[name]
+	r.readiness[name] = report
+	r.readinessMu.Unlock()
+	if previous.Ready != report.Ready {
+		// Only the verdict's change is an operational event; repeated
+		// updates of the same verdict are suppressed so a chatty component
+		// cannot flood the log.
+		r.logger.Info(ctx, eventReadinessChanged,
+			slog.String(attrComponent, name),
+			slog.Bool(attrReady, report.Ready))
+	}
+	return nil
 }
 
 // Components returns the registered component names in sorted order, for
@@ -346,14 +414,21 @@ func (r *Runtime) Components() []string {
 //  2. The phase is starting, and the startup budget is
 //     context.WithTimeout(ctx, StartupTimeout). Each component is started in
 //     registration order. On the first failure the runtime rolls back: every
-//     already-started component is stopped in reverse order, each with a
-//     fresh StopTimeout budget, every stop attempted, failures logged (the
-//     returned fault is the start fault). The phase becomes stopped and the
-//     start failure is returned, wrapped with the component's name unless it
-//     is already a fault.
+//     already-started component is stopped in reverse order under ONE
+//     overall StopTimeout budget guarded by the same watchdog as a normal
+//     shutdown — not a fresh budget per component — so a failed startup can
+//     never stretch into several stop budgets or hang on a stuck Stop. A
+//     component whose Start failed is NOT stopped: the contract above makes
+//     a failed Start own its own partial cleanup, and the code, the tests and
+//     this comment all say the same thing. Every stop is attempted, and
+//     failures are logged (the returned fault is the start fault). The phase
+//     becomes stopped and the start failure is returned, wrapped with the
+//     component's name unless it is already a fault.
 //  3. After every component started, each one's Report must say Ready; a
 //     component that started but is not ready is a startup failure and takes
-//     the same rollback path.
+//     the same rollback path. The reports also seed the runtime's readiness
+//     map, which later SetReadiness updates keep current; Ready consults it
+//     on every question while the phase is ready.
 //  4. The phase becomes ready and "startup complete" is logged with the
 //     startup duration and the component count.
 //  5. Run waits for ctx.Done() — the executable's termination decision.
@@ -402,8 +477,11 @@ func (r *Runtime) Run(ctx context.Context) error {
 		}
 		started = append(started, component)
 	}
+	reports := make(map[string]Report, len(components))
 	for _, component := range components {
-		if report := component.Report(startupCtx); !report.Ready {
+		report := component.Report(startupCtx)
+		reports[component.Name()] = report
+		if !report.Ready {
 			r.rollback(ctx, started)
 			r.setPhase(PhaseStopped)
 			r.countOperation(metricOpStartup, metricOutcomeFailure)
@@ -411,6 +489,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 				componentNotReadyDetail(component.Name(), report.Detail))
 		}
 	}
+	r.readinessMu.Lock()
+	r.readiness = reports
+	r.readinessMu.Unlock()
 
 	startupDuration := r.now().Sub(startupBegin)
 	r.setPhase(PhaseReady)
@@ -430,7 +511,9 @@ func (r *Runtime) Run(ctx context.Context) error {
 
 	drainCtx, cancelDrain := context.WithTimeout(context.Background(), r.lifecycle.DrainTimeout)
 	defer cancelDrain()
-	stopFailures, breached := r.stopWithinWatchdog(drainCtx, started, cancelDrain)
+	stopFailures, breached := r.stopWithinWatchdog(drainCtx, cancelDrain, len(started), func(stopCtx context.Context) []error {
+		return r.stopAll(stopCtx, started)
+	})
 
 	r.setPhase(PhaseStopped)
 	r.instruments.shutdownDuration.Record(drainCtx, r.now().Sub(shutdownBegin).Seconds())
@@ -447,19 +530,19 @@ func (r *Runtime) Run(ctx context.Context) error {
 	return faults.Join(stopFailures...)
 }
 
-// stopWithinWatchdog runs the reverse-order stop sequence in one goroutine
+// stopWithinWatchdog runs one reverse-order stop sequence in a goroutine
 // owned by Run and races it against the StopTimeout watchdog timer. It
 // returns the stop failures collected so far and whether the watchdog
-// breached. The goroutine's stop mechanism is the drain budget, which the
+// breached. The sequence's stop mechanism is its context budget, which the
 // breach path cancels; its completion channel is buffered so a late
 // completion never blocks it, and it always finishes once the stuck Stop
 // call it is stranded in returns.
-func (r *Runtime) stopWithinWatchdog(ctx context.Context, started []Component, cancelDrain context.CancelFunc) ([]error, bool) {
+func (r *Runtime) stopWithinWatchdog(ctx context.Context, cancelBudget context.CancelFunc, stopping int, sequence func(context.Context) []error) ([]error, bool) {
 	var collectedMu sync.Mutex
 	var collected []error
 	stopped := make(chan struct{}, 1)
 	go func() {
-		failures := r.stopAll(ctx, started)
+		failures := sequence(ctx)
 		collectedMu.Lock()
 		collected = append(collected, failures...)
 		collectedMu.Unlock()
@@ -473,12 +556,12 @@ func (r *Runtime) stopWithinWatchdog(ctx context.Context, started []Component, c
 		defer collectedMu.Unlock()
 		return append([]error(nil), collected...), false
 	case <-watchdog.C:
-		r.logger.Warn(ctx, eventStopDeadline,
-			slog.Duration(attrStopTimeout, r.lifecycle.StopTimeout),
-			slog.Int(attrComponentCount, len(started)))
-		cancelDrain()
+		cancelBudget()
 		collectedMu.Lock()
 		defer collectedMu.Unlock()
+		r.logger.Warn(ctx, eventStopDeadline,
+			slog.Duration(attrStopTimeout, r.lifecycle.StopTimeout),
+			slog.Int(attrComponentCount, stopping))
 		return append([]error(nil), collected...), true
 	}
 }
@@ -499,22 +582,46 @@ func (r *Runtime) stopAll(ctx context.Context, started []Component) []error {
 }
 
 // rollback stops the already-started components in reverse order after a
-// failed startup, giving each stop a fresh StopTimeout budget and attempting
-// every stop. Stop failures are logged here and not returned: the caller
-// returns the startup fault, and these are secondary cleanup results, so
-// logging is their report, not a duplicate of a returned error.
+// failed startup, under ONE overall stop budget guarded by the same
+// watchdog as a normal shutdown: the rollback gets a single StopTimeout for
+// the whole sequence, not one StopTimeout per component, so five components
+// cannot stretch a failed startup into five stop budgets and a stuck Stop
+// is abandoned at the deadline instead of hanging Run. Stop failures are
+// logged here and not returned: the caller returns the startup fault, and
+// these are secondary cleanup results, so logging is their report, not a
+// duplicate of a returned error.
 func (r *Runtime) rollback(ctx context.Context, started []Component) {
+	rollbackCtx, cancelRollback := context.WithTimeout(context.Background(), r.lifecycle.StopTimeout)
+	defer cancelRollback()
+	_, _ = r.stopWithinWatchdog(rollbackCtx, cancelRollback, len(started), func(stopCtx context.Context) []error {
+		return r.rollbackStops(stopCtx, ctx, started)
+	})
+}
+
+// rollbackStops is the rollback's stop sequence: like stopAll it stops in
+// reverse order and attempts every stop, but each failure is also logged
+// with the component's name, because rollback results ride on no returned
+// error — the log is their report. The sequence runs under its own stop
+// budget; reportCtx is the logging context the caller handed rollback.
+func (r *Runtime) rollbackStops(stopCtx, reportCtx context.Context, started []Component) []error {
+	failures := make([]error, 0, len(started))
 	for i := len(started) - 1; i >= 0; i-- {
 		component := started[i]
-		stopCtx, cancel := context.WithTimeout(context.Background(), r.lifecycle.StopTimeout)
-		err := component.Stop(stopCtx)
-		cancel()
-		if err != nil {
-			r.logger.Warn(ctx, eventComponentStopFailed,
+		if err := component.Stop(stopCtx); err != nil {
+			failure := componentStopFault(component.Name(), err)
+			failures = append(failures, failure)
+			r.logger.Warn(reportCtx, eventComponentStopFailed,
 				slog.String(attrComponent, component.Name()),
-				slog.Any(attrFault, componentStopFault(component.Name(), err)))
+				slog.Any(attrFault, failure))
 		}
 	}
+	return failures
+}
+
+// unknownComponentDetail renders the unregistered-readiness fault detail
+// with the offending component name.
+func unknownComponentDetail(name string) string {
+	return fmt.Sprintf(detailUnknownComponentTemplate, name)
 }
 
 // duplicateComponentDetail renders the duplicate-registration fault detail

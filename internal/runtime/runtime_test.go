@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -202,10 +203,15 @@ func noopTestMeter() otelmetric.Meter {
 	return metricnoop.NewMeterProvider().Meter(scopeTest)
 }
 
-// flakyMeter is a no-op meter that refuses exactly one instrument kind, to
-// drive newInstruments' failure path.
+// flakyMeter is a no-op meter that refuses every instrument kind, so each
+// of newInstruments' three failure paths is reachable in tests.
 type flakyMeter struct {
 	otelmetric.Meter
+}
+
+// Float64Histogram refuses, which newInstruments must surface as a fault.
+func (flakyMeter) Float64Histogram(name string, opts ...otelmetric.Float64HistogramOption) (otelmetric.Float64Histogram, error) {
+	return nil, errors.New(errInstrumentText)
 }
 
 // Int64Counter refuses, which newInstruments must surface as a fault.
@@ -976,33 +982,113 @@ func TestHealthServiceDrainsActiveRequestWithinBudget(t *testing.T) {
 		t.Fatalf("the in-flight request never reached the prober within %s", testDeadline)
 	}
 
-	stopCtx, cancelStop := context.WithTimeout(context.Background(), testStalledStopBudget)
-	defer cancelStop()
-	if err := hs.Stop(stopCtx); err == nil {
-		t.Fatal("an in-flight request must exhaust a short stop budget")
-	} else {
-		assertFault(t, err, codeHealthDrain, faults.CategoryShutdown)
-	}
-	if conn, dialErr := net.DialTimeout(networkTCP, address, testDialTimeout); dialErr == nil {
-		conn.Close()
-		t.Fatal("the first Stop must already have closed the listener")
-	}
-
+	// The drain runs under an unbounded context, and the request is released
+	// while it waits: the graceful path finishes inside the budget, so Stop
+	// returns nil and the request completes with its answer.
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- hs.Stop(context.Background()) }()
 	close(prober.release)
+	select {
+	case stopErr := <-stopDone:
+		if stopErr != nil {
+			t.Fatalf("a drain that finishes inside its budget must return nil, got %v", stopErr)
+		}
+	case <-time.After(testDeadline):
+		t.Fatalf("Stop did not return within %s", testDeadline)
+	}
 	select {
 	case <-requestDone:
 	case <-time.After(testDeadline):
 		t.Fatalf("the in-flight request never completed within %s", testDeadline)
 	}
 	if requestErr != nil {
-		t.Fatalf("the in-flight request failed: %v", requestErr)
+		t.Fatalf("the drained request failed: %v", requestErr)
 	}
 	if statusCode != http.StatusOK {
-		t.Fatalf("the released request answered %d, want %d", statusCode, http.StatusOK)
+		t.Fatalf("the drained request answered %d, want %d", statusCode, http.StatusOK)
 	}
+	// The second Stop of a clean drain observes the first's clean result.
 	if err := hs.Stop(context.Background()); err != nil {
-		t.Fatalf("the idempotent second Stop must return nil, got %v", err)
+		t.Fatalf("the idempotent second Stop must observe the clean result, got %v", err)
 	}
+}
+
+// TestHealthServiceForceClosesStalledRequestAtDeadline pins the escalation
+// the drain contract demands: a request still in flight when the stop budget
+// expires is actually terminated — its connection is force-closed, not
+// merely abandoned by the graceful path — and the failed stop stays failed
+// for every later caller.
+func TestHealthServiceForceClosesStalledRequestAtDeadline(t *testing.T) {
+	hs, err := NewHealthService(addrLoopbackZero)
+	if err != nil {
+		t.Fatalf("valid health address rejected: %v", err)
+	}
+	prober := &blockingProber{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	hs.Bind(prober)
+	if err := hs.Start(context.Background()); err != nil {
+		t.Fatalf("health start failed: %v", err)
+	}
+	address := boundAddress(t, hs)
+	liveURL := schemeHTTPTest + address + healthLivePath
+
+	requestDone := make(chan struct{})
+	var requestErr error
+	client := &http.Client{Timeout: testInflightDeadline}
+	go func() {
+		defer close(requestDone)
+		response, getErr := client.Get(liveURL)
+		if getErr != nil {
+			requestErr = getErr
+			return
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}()
+
+	select {
+	case <-prober.entered:
+	case <-time.After(testDeadline):
+		t.Fatalf("the in-flight request never reached the prober within %s", testDeadline)
+	}
+
+	// The stalled request holds the drain open past the whole budget.
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), testStalledStopBudget)
+	defer cancelStop()
+	first := hs.Stop(stopCtx)
+	if first == nil {
+		t.Fatal("an in-flight request holding the drain past its budget must fault the stop")
+	}
+	assertFault(t, first, codeHealthDrain, faults.CategoryShutdown)
+	if conn, dialErr := net.DialTimeout(networkTCP, address, testDialTimeout); dialErr == nil {
+		conn.Close()
+		t.Fatal("the first Stop must already have closed the listener")
+	}
+	// The stall is terminated, not just the listener: the client's connection
+	// is force-closed and the request observes it.
+	select {
+	case <-requestDone:
+		if requestErr == nil {
+			t.Fatal("the stalled request's connection must have been force-closed")
+		}
+	case <-time.After(testDeadline):
+		t.Fatalf("the stalled request was not terminated within %s", testDeadline)
+	}
+	// A failed stop is never repainted as a clean success by a later call.
+	second := hs.Stop(context.Background())
+	if second == nil {
+		t.Fatal("the second Stop of a failed drain must observe the first's fault")
+	} else if second != first {
+		t.Fatalf("the second Stop observed %v, want the first's result %v", second, first)
+	}
+	// The stopped state tells the truth for readiness.
+	if report := hs.Report(context.Background()); report.Ready {
+		t.Fatal("a force-stopped health service must not report ready")
+	}
+	// Unstick the server-side handler goroutine the stall is parked in.
+	close(prober.release)
 }
 
 func TestUnboundHealthMuxAnswersUnhealthy(t *testing.T) {
@@ -1133,5 +1219,353 @@ func TestRuntimeMetricsThroughDisabledObservability(t *testing.T) {
 	}
 	if got := rt2.Phase(); got != PhaseStopped {
 		t.Fatalf("phase after failed instrumented startup is %s, want %s", got, PhaseStopped)
+	}
+}
+
+// TestRollbackRunsUnderOneWatchdogBudget pins the reviewer's lifecycle rule:
+// a failed startup rolls back under ONE overall stop budget guarded by the
+// same watchdog as a normal shutdown. Two started components with
+// deliberately stuck Stops cannot stretch the rollback into several budgets
+// or hang Run; the watchdog abandons the sequence at the deadline, the
+// component queued behind the stuck stop is never reached, and Run still
+// returns the startup fault promptly.
+func TestRollbackRunsUnderOneWatchdogBudget(t *testing.T) {
+	log := &callLog{}
+	rt, err := New(Options{
+		Lifecycle: Lifecycle{
+			StartupTimeout: testStartupTimeout,
+			DrainTimeout:   watchdogDrainBudget,
+			StopTimeout:    watchdogStopTimeout,
+		},
+		Logger: newTestLogger(t),
+		Meter:  noopTestMeter(),
+	},
+		&fakeComponent{name: compAlpha, log: log, ready: true, stopDelay: watchdogSlowStop},
+		&fakeComponent{name: compGamma, log: log, ready: true, stopDelay: watchdogSlowStop},
+		&fakeComponent{name: compBeta, log: log, startErr: errors.New(errBetaStartText)})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+
+	begin := time.Now()
+	runErr := rt.Run(context.Background())
+	elapsed := time.Since(begin)
+	assertFault(t, runErr, codeComponentStart, faults.CategoryDependency)
+	if elapsed >= testBreachCap {
+		t.Fatalf("rollback with two stuck stops ran %s; the watchdog must bound it to ~%s",
+			elapsed, watchdogStopTimeout)
+	}
+	// The first stuck stop was attempted exactly once, the second never
+	// started: the whole sequence was abandoned at the deadline.
+	if got := log.count(callEntry(compGamma, callStop)); got != 1 {
+		t.Fatalf("the first stuck rollback stop was recorded %d times, want 1", got)
+	}
+	if got := log.count(callEntry(compAlpha, callStop)); got != 0 {
+		t.Fatalf("the stop queued behind the stuck stop must not run, got %d", got)
+	}
+	if got := log.count(callEntry(compBeta, callStop)); got != 0 {
+		t.Fatalf("the component whose Start failed must own its own cleanup, got %d stop calls", got)
+	}
+	if got := rt.Phase(); got != PhaseStopped {
+		t.Fatalf("phase after a watchdog-bounded rollback is %s, want %s", got, PhaseStopped)
+	}
+}
+
+// TestRollbackStopsEveryStartedComponentWithoutDelay pins the non-stuck
+// rollback path under the single budget: with quick components, the failed
+// startup still stops every started component in reverse order inside the
+// overall budget.
+func TestRollbackStopsEveryStartedComponentWithoutDelay(t *testing.T) {
+	log := &callLog{}
+	rt, err := New(Options{
+		Lifecycle: Lifecycle{
+			StartupTimeout: testStartupTimeout,
+			DrainTimeout:   testDrainTimeout,
+			StopTimeout:    testStopTimeout,
+		},
+		Logger: newTestLogger(t),
+		Meter:  noopTestMeter(),
+	},
+		&fakeComponent{name: compAlpha, log: log, ready: true, stopErr: errors.New(errBetaStopText)},
+		&fakeComponent{name: compGamma, log: log, ready: true},
+		&fakeComponent{name: compBeta, log: log, startErr: errors.New(errBetaStartText)})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+	runErr := rt.Run(context.Background())
+	assertFault(t, runErr, codeComponentStart, faults.CategoryDependency)
+	for _, entry := range []string{
+		callEntry(compAlpha, callStart),
+		callEntry(compGamma, callStart),
+		callEntry(compGamma, callStop),
+		callEntry(compAlpha, callStop),
+	} {
+		if got := log.count(entry); got != 1 {
+			t.Fatalf("rollback recorded %s %d times, want 1 (all: %v)", entry, got, log.snapshot())
+		}
+	}
+	// Reverse order holds: gamma stopped before alpha.
+	entries := log.snapshot()
+	gammaStop, alphaStop := -1, -1
+	for i, entry := range entries {
+		switch entry {
+		case callEntry(compGamma, callStop):
+			gammaStop = i
+		case callEntry(compAlpha, callStop):
+			alphaStop = i
+		}
+	}
+	if gammaStop < 0 || alphaStop < 0 || gammaStop > alphaStop {
+		t.Fatalf("rollback stop order was not reverse: gamma at %d, alpha at %d (%v)", gammaStop, alphaStop, entries)
+	}
+}
+
+// TestRuntimeReadinessIsDynamicAfterStartup pins the reviewer's readiness
+// rule: readiness is re-evaluated from the components' current contributions,
+// not remembered from startup. A component that withdraws its contribution
+// withdraws the process's readiness without touching liveness — the
+// supervisor shape for a temporary condition — and a recovery restores it
+// without any restart.
+func TestRuntimeReadinessIsDynamicAfterStartup(t *testing.T) {
+	log := &callLog{}
+	rt := newTestRuntime(t,
+		&fakeComponent{name: compAlpha, log: log, ready: true},
+		&fakeComponent{name: compBeta, log: log, ready: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.Run(ctx) }()
+	awaitPhase(t, rt, PhaseReady, testDeadline)
+
+	if !rt.Ready() {
+		t.Fatal("a fully started runtime must report ready")
+	}
+	if !rt.Live() {
+		t.Fatal("a ready runtime must report live")
+	}
+
+	if err := rt.SetReadiness(ctx, compBeta, Report{Ready: false, Detail: detailNotReadyText}); err != nil {
+		t.Fatalf("a registered component's withdrawal must be accepted: %v", err)
+	}
+	if rt.Ready() {
+		t.Fatal("a withdrawn contribution must withdraw the process's readiness immediately")
+	}
+	if !rt.Live() {
+		t.Fatal("a readiness withdrawal must not touch liveness")
+	}
+
+	if err := rt.SetReadiness(ctx, compBeta, Report{Ready: true}); err != nil {
+		t.Fatalf("a recovering component's update must be accepted: %v", err)
+	}
+	if !rt.Ready() {
+		t.Fatal("a restored contribution must restore the process's readiness")
+	}
+
+	cancel()
+	if err := waitRunResult(t, done, testDeadline); err != nil {
+		t.Fatalf("shutdown after readiness churn must stay clean: %v", err)
+	}
+	if rt.Ready() || rt.Live() {
+		t.Fatal("a stopped runtime is neither ready nor live")
+	}
+}
+
+// TestSetReadinessRejectsUnknownAndEmptyNames pins the wiring guards of the
+// readiness channel: readiness from a component the runtime does not own is
+// fiction, and an empty name is the same wiring defect New rejects.
+func TestSetReadinessRejectsUnknownAndEmptyNames(t *testing.T) {
+	log := &callLog{}
+	rt := newTestRuntime(t, &fakeComponent{name: compAlpha, log: log, ready: true})
+	err := rt.SetReadiness(context.Background(), "nobody", Report{Ready: true})
+	assertFault(t, err, codeUnknownComponent, faults.CategoryConfiguration)
+	if err := rt.SetReadiness(context.Background(), "", Report{Ready: true}); err == nil {
+		t.Fatal("an empty component name must be refused")
+	} else {
+		assertFault(t, err, codeEmptyName, faults.CategoryConfiguration)
+	}
+	// Before Run the channel already accepts the registered component's
+	// updates; the startup Report pass supersedes them once it runs.
+	if err := rt.SetReadiness(context.Background(), compAlpha, Report{Ready: false}); err != nil {
+		t.Fatalf("a pre-run update for a registered component must be accepted: %v", err)
+	}
+}
+
+// TestRuntimeReadinessWithdrawalReachesHealthEndpoints proves the dynamic
+// readiness through the real surfaces: the real runtime bound as the real
+// health service's prober, its component withdrawing and restoring readiness,
+// and the two endpoints answering 503 and 200 accordingly while liveness
+// stays 200 throughout.
+func TestRuntimeReadinessWithdrawalReachesHealthEndpoints(t *testing.T) {
+	log := &callLog{}
+	rt := newTestRuntime(t, &fakeComponent{name: compAlpha, log: log, ready: true})
+	hs, err := NewHealthService(addrLoopbackZero)
+	if err != nil {
+		t.Fatalf("valid health address rejected: %v", err)
+	}
+	hs.Bind(rt)
+	if err := rt.Attach(hs); err != nil {
+		t.Fatalf("health attach failed: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.Run(ctx) }()
+	awaitPhase(t, rt, PhaseReady, testDeadline)
+
+	address := boundAddress(t, hs)
+	liveURL := schemeHTTPTest + address + healthLivePath
+	readyURL := schemeHTTPTest + address + healthReadyPath
+
+	if code, payload := healthResponse(t, http.MethodGet, liveURL); code != http.StatusOK || payload != testBodyOK {
+		t.Fatalf("live endpoint answered %d %q before withdrawal", code, payload)
+	}
+	if code, payload := healthResponse(t, http.MethodGet, readyURL); code != http.StatusOK || payload != testBodyOK {
+		t.Fatalf("ready endpoint answered %d %q before withdrawal", code, payload)
+	}
+
+	// The component withdraws: readiness flips on the endpoint, liveness
+	// does not budge — the exact temporary-condition shape a supervisor
+	// needs to stop sending work without restarting the process.
+	if err := rt.SetReadiness(ctx, compAlpha, Report{Ready: false, Detail: detailNotReadyText}); err != nil {
+		t.Fatalf("withdrawal failed: %v", err)
+	}
+	if code, payload := healthResponse(t, http.MethodGet, readyURL); code != http.StatusServiceUnavailable || payload != testBodyUnavailable {
+		t.Fatalf("ready endpoint answered %d %q after withdrawal", code, payload)
+	}
+	if code, payload := healthResponse(t, http.MethodGet, liveURL); code != http.StatusOK || payload != testBodyOK {
+		t.Fatalf("live endpoint answered %d %q after withdrawal; liveness must be untouched", code, payload)
+	}
+
+	// The component recovers: readiness returns without a restart.
+	if err := rt.SetReadiness(ctx, compAlpha, Report{Ready: true}); err != nil {
+		t.Fatalf("recovery update failed: %v", err)
+	}
+	if code, payload := healthResponse(t, http.MethodGet, readyURL); code != http.StatusOK || payload != testBodyOK {
+		t.Fatalf("ready endpoint answered %d %q after recovery", code, payload)
+	}
+
+	cancel()
+	if err := waitRunResult(t, done, testDeadline); err != nil {
+		t.Fatalf("shutdown must stay clean after readiness churn: %v", err)
+	}
+}
+
+// TestHealthServiceStopBeforeStartIsClean pins the no-op edge of the
+// one-time stop: a service that never started owns nothing, and its stop is
+// a clean nil rather than an invented failure.
+func TestHealthServiceStopBeforeStartIsClean(t *testing.T) {
+	hs, err := NewHealthService(addrLoopbackZero)
+	if err != nil {
+		t.Fatalf("valid health address rejected: %v", err)
+	}
+	if err := hs.Stop(context.Background()); err != nil {
+		t.Fatalf("stopping a service that never started must be a clean no-op, got %v", err)
+	}
+}
+
+// TestHealthServiceBindFailureFailsStart covers the in-package bind branch:
+// a second listener holding the address makes Start refuse with the stable
+// port code, and the service keeps owning nothing.
+func TestHealthServiceBindFailureFailsStart(t *testing.T) {
+	listener, err := net.Listen(networkTCP, addrLoopbackZero)
+	if err != nil {
+		t.Fatalf("reserving a port failed: %v", err)
+	}
+	defer listener.Close()
+	hs, err := NewHealthService(listener.Addr().String())
+	if err != nil {
+		t.Fatalf("valid health address rejected: %v", err)
+	}
+	hs.Bind(&stubProber{})
+	if err := hs.Start(context.Background()); err == nil {
+		t.Fatal("starting against an occupied port must fail")
+	} else {
+		assertFault(t, err, codePortBindFailed, faults.CategoryResource)
+	}
+}
+
+// TestRunNotReadyWithoutDetailStillNamesComponent pins the not-ready
+// detail's no-report branch: a component that started but reports not ready
+// without operational detail is still named, and nothing is appended after
+// the verdict.
+func TestRunNotReadyWithoutDetailStillNamesComponent(t *testing.T) {
+	log := &callLog{}
+	rt, err := New(Options{
+		Lifecycle: testLifecycle(),
+		Logger:    newTestLogger(t),
+		Meter:     noopTestMeter(),
+	}, &fakeComponent{name: compBeta, log: log, ready: false})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+	runErr := rt.Run(context.Background())
+	assertFault(t, runErr, codeComponentNotReady, faults.CategoryDependency)
+	if !strings.Contains(runErr.Error(), compBeta) {
+		t.Fatalf("the not-ready fault must name the component, got %v", runErr)
+	}
+	var f *faults.Fault
+	if !errors.As(runErr, &f) {
+		t.Fatalf("error %v is not a *faults.Fault", runErr)
+	}
+	if got := f.Detail(); got != "component beta started but is not ready" {
+		t.Fatalf("detail = %q, want the bare not-ready template", got)
+	}
+}
+
+// TestSetReadinessLogsVerdictTransitionsOnly pins the transition log: a
+// component's readiness verdict change is one operational event, and a
+// repeated update of the same verdict is silence — a chatty component cannot
+// flood the log through the channel the runtime owns.
+func TestSetReadinessLogsVerdictTransitionsOnly(t *testing.T) {
+	buf := new(bytes.Buffer)
+	logger, err := logging.New(slog.LevelInfo, buf)
+	if err != nil {
+		t.Fatalf("logger construction failed: %v", err)
+	}
+	rt, err := New(Options{
+		Lifecycle: testLifecycle(),
+		Logger:    logger,
+		Meter:     noopTestMeter(),
+	}, &fakeComponent{name: compBeta, log: &callLog{}, ready: true})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.Run(ctx) }()
+	awaitPhase(t, rt, PhaseReady, testDeadline)
+
+	if err := rt.SetReadiness(ctx, compBeta, Report{Ready: false, Detail: detailNotReadyText}); err != nil {
+		t.Fatalf("withdrawal failed: %v", err)
+	}
+	if got := strings.Count(buf.String(), eventReadinessChanged); got != 1 {
+		t.Fatalf("withdrawal logged %d readiness-change events, want 1: %s", got, buf.String())
+	}
+	if !strings.Contains(buf.String(), `"ready":false`) {
+		t.Fatalf("the withdrawal event must carry the false verdict: %s", buf.String())
+	}
+	// Repeating the same verdict adds no event.
+	before := buf.Len()
+	if err := rt.SetReadiness(ctx, compBeta, Report{Ready: false, Detail: detailNotReadyText}); err != nil {
+		t.Fatalf("repeated withdrawal failed: %v", err)
+	}
+	if buf.Len() != before {
+		t.Fatalf("a repeated verdict must not log again: %s", buf.String())
+	}
+	// Restoring the verdict is the second transition.
+	if err := rt.SetReadiness(ctx, compBeta, Report{Ready: true}); err != nil {
+		t.Fatalf("recovery failed: %v", err)
+	}
+	if got := strings.Count(buf.String(), eventReadinessChanged); got != 2 {
+		t.Fatalf("recovery logged %d readiness-change events, want 2: %s", got, buf.String())
+	}
+	if !strings.Contains(buf.String(), `"ready":true`) {
+		t.Fatalf("the recovery event must carry the true verdict: %s", buf.String())
+	}
+
+	cancel()
+	if err := waitRunResult(t, done, testDeadline); err != nil {
+		t.Fatalf("shutdown must stay clean: %v", err)
 	}
 }

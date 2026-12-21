@@ -6,25 +6,25 @@ import "time"
 // technical vocabulary. A code names the exact problem; the category carries
 // the operational classification.
 const (
-	codeInvalidLifecycle    = "RUNTIME-INVALID-LIFECYCLE"
-	codeNilLogger           = "RUNTIME-NIL-LOGGER"
-	codeNilMeter            = "RUNTIME-NIL-METER"
-	codeNilComponent        = "RUNTIME-NIL-COMPONENT"
-	codeEmptyName           = "RUNTIME-EMPTY-COMPONENT-NAME"
-	codeDuplicateComponent  = "RUNTIME-DUPLICATE-COMPONENT"
-	codeInstrumentInit      = "RUNTIME-INSTRUMENT-INIT"
-	codeLateAttach          = "RUNTIME-LATE-ATTACH"
-	codeAlreadyRun          = "RUNTIME-ALREADY-RUN"
-	codeComponentStart      = "RUNTIME-COMPONENT-START"
-	codeComponentNotReady   = "RUNTIME-COMPONENT-NOT-READY"
-	codeComponentStop       = "RUNTIME-COMPONENT-STOP"
-	codeStopDeadline        = "RUNTIME-STOP-DEADLINE"
-	codeProberMissing       = "RUNTIME-PROBER-MISSING"
-	codeInvalidAddress      = "RUNTIME-INVALID-HEALTH-ADDRESS"
-	codeAlreadyStarted      = "RUNTIME-ALREADY-STARTED"
-	codePortBindFailed      = "PORT-BIND-FAILED"
-	codeHealthDrain         = "RUNTIME-HEALTH-DRAIN"
-	codeHealthServeNotEnded = "RUNTIME-HEALTH-SERVE-ENDED"
+	codeInvalidLifecycle   = "RUNTIME-INVALID-LIFECYCLE"
+	codeNilLogger          = "RUNTIME-NIL-LOGGER"
+	codeNilMeter           = "RUNTIME-NIL-METER"
+	codeNilComponent       = "RUNTIME-NIL-COMPONENT"
+	codeEmptyName          = "RUNTIME-EMPTY-COMPONENT-NAME"
+	codeDuplicateComponent = "RUNTIME-DUPLICATE-COMPONENT"
+	codeUnknownComponent   = "RUNTIME-UNKNOWN-COMPONENT"
+	codeInstrumentInit     = "RUNTIME-INSTRUMENT-INIT"
+	codeLateAttach         = "RUNTIME-LATE-ATTACH"
+	codeAlreadyRun         = "RUNTIME-ALREADY-RUN"
+	codeComponentStart     = "RUNTIME-COMPONENT-START"
+	codeComponentNotReady  = "RUNTIME-COMPONENT-NOT-READY"
+	codeComponentStop      = "RUNTIME-COMPONENT-STOP"
+	codeStopDeadline       = "RUNTIME-STOP-DEADLINE"
+	codeProberMissing      = "RUNTIME-PROBER-MISSING"
+	codeInvalidAddress     = "RUNTIME-INVALID-HEALTH-ADDRESS"
+	codeAlreadyStarted     = "RUNTIME-ALREADY-STARTED"
+	codePortBindFailed     = "PORT-BIND-FAILED"
+	codeHealthDrain        = "RUNTIME-HEALTH-DRAIN"
 )
 
 // Fault details and detail templates. Templates are named constants whose
@@ -41,20 +41,20 @@ const (
 	detailAlreadyRun     = "Run was called more than once on one runtime"
 
 	detailDuplicateComponentTemplate   = "component %s is registered more than once"
+	detailUnknownComponentTemplate     = "readiness update for component %s, which is not registered"
 	detailStopDeadlineTemplate         = "stop sequence did not return within the stop timeout of %s"
 	detailComponentStartFailedTemplate = "component %s failed to start"
 	detailComponentNotReadyTemplate    = "component %s started but is not ready"
 	detailComponentStopFailedTemplate  = "component %s did not stop cleanly"
 	detailSeparator                    = "; "
 
-	detailInvalidAddress      = "health address must be a host:port listener address"
-	detailProberMissing       = "health service has no prober; Bind must be called before the runtime starts it"
-	detailPortBindFailed      = "health service cannot bind its listener address"
-	detailAlreadyStarted      = "health service was started more than once"
-	detailHealthNotBound      = "health listener is not bound"
-	detailHealthBound         = "listener bound on %s"
-	detailHealthDrain         = "health service did not drain within its stop budget"
-	detailHealthServeNotEnded = "health serve goroutine did not end within its stop budget"
+	detailInvalidAddress = "health address must be a host:port listener address"
+	detailProberMissing  = "health service has no prober; Bind must be called before the runtime starts it"
+	detailPortBindFailed = "health service cannot bind its listener address"
+	detailAlreadyStarted = "health service was started more than once"
+	detailHealthNotBound = "health listener is not bound"
+	detailHealthBound    = "listener bound on %s"
+	detailHealthDrain    = "health service did not drain within its stop budget and its active connections were force-closed"
 )
 
 // Operational event names, carried in the logger's event slot. They are
@@ -65,6 +65,7 @@ const (
 	eventShutdownBeginning   = "shutdown beginning"
 	eventStopDeadline        = "stop deadline exceeded"
 	eventComponentStopFailed = "component stop failed"
+	eventReadinessChanged    = "readiness changed"
 )
 
 // Log-attribute keys of the runtime's events.
@@ -76,6 +77,7 @@ const (
 	attrStopTimeout     = "stop_timeout"
 	attrComponent       = "component"
 	attrFault           = "fault"
+	attrReady           = "ready"
 )
 
 // The runtime's own metric names, units and label vocabulary. The label
