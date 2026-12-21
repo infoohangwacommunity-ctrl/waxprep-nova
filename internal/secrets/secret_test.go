@@ -209,3 +209,57 @@ func TestSecretSharedAcrossGoroutines(t *testing.T) {
 		}
 	}
 }
+
+// TestUseClearsRetainedBuffer pins the reviewer's first Use requirement: a
+// consumer that retains the slice it was handed sees zeroes after the
+// callback returns, because the buffer it saw was a temporary copy the
+// secret cleared — not the secret's own storage.
+func TestUseClearsRetainedBuffer(t *testing.T) {
+	secret := New("model-gateway-api-key", []byte(canaryMaterial))
+	var retained []byte
+	if err := secret.Use(func(material []byte) error {
+		// The hostile consumer keeps the slice past the callback.
+		retained = material
+		return nil
+	}); err != nil {
+		t.Fatalf("Use failed: %v", err)
+	}
+	if len(retained) == 0 {
+		t.Fatal("the retained buffer was never filled")
+	}
+	for i, b := range retained {
+		if b != 0 {
+			t.Fatalf("retained buffer byte %d survived the callback as %q", i, string(b))
+		}
+	}
+	if bytes.Contains(retained, []byte(canaryMaterial)) {
+		t.Fatal("the retained buffer still holds material after the callback")
+	}
+	// The secret itself keeps serving the material to later consumers.
+	useAll(t, secret, canaryMaterial)
+}
+
+// TestUseModificationCannotAlterSecret pins the reviewer's second Use
+// requirement: a consumer that writes into the slice it was handed cannot
+// alter the secret or any copy of it, because the slice was an independent
+// temporary copy.
+func TestUseModificationCannotAlterSecret(t *testing.T) {
+	secret := New("model-gateway-api-key", []byte(canaryMaterial))
+	sameName := New("model-gateway-api-key", []byte(canaryMaterial))
+	if err := secret.Use(func(material []byte) error {
+		// The hostile consumer overwrites the whole buffer.
+		for i := range material {
+			material[i] = 'X'
+		}
+		if bytes.Equal(material, []byte(canaryMaterial)) {
+			t.Fatal("the hostile write did not land in the buffer the consumer saw")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Use failed: %v", err)
+	}
+	useAll(t, secret, canaryMaterial)
+	if !secret.Equal(sameName) {
+		t.Fatal("a modified callback buffer must not change the secret's material")
+	}
+}

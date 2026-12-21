@@ -21,6 +21,9 @@ const (
 	codeSecretUnexpected      = "SECRET-UNEXPECTED"
 	codeSecretResolveFailed   = "SECRET-RESOLVE-FAILED"
 
+	// Vault lifecycle.
+	codeVaultClosed = "SECRET-VAULT-CLOSED"
+
 	// Consumer scoping.
 	codeScopeUnknown     = "SCOPE-UNKNOWN"
 	codeSecretNotGranted = "SECRET-NOT-GRANTED"

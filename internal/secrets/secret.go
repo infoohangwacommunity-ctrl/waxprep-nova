@@ -12,9 +12,10 @@
 // The representation rules are enforced by construction:
 //   - String, GoString, MarshalJSON, MarshalText and LogValue all render a
 //     redacted marker, never the material;
-//   - the material leaves the type only inside Use, which hands it to a
-//     consumer function and returns its error; there is no accessor that
-//     returns the bytes as a slice or string;
+//   - the material leaves the type only inside Use, which hands an
+//     independent temporary copy to a consumer function and clears that copy
+//     the moment the callback returns; there is no accessor that returns the
+//     bytes as a slice or string;
 //   - constructors and loading errors never include file contents.
 package secrets
 
@@ -80,11 +81,30 @@ func (s Secret) MarshalText() ([]byte, error) {
 func (s Secret) LogValue() slog.Value { return slog.StringValue(RedactedMarker) }
 
 // Use hands the material to the consumer function and returns its error.
-// This is the only path by which the material can be consumed: the consumer
-// sees the buffer for the duration of the call and must not retain it, and
-// every use is an explicit, greppable statement of intent.
+// This is the only path by which the material can be consumed, and every use
+// is an explicit, greppable statement of intent.
+//
+// The consumer never receives the secret's own buffer: it receives an
+// independent temporary copy that is cleared the moment the callback
+// returns. A consumer that retains the slice therefore sees zeroes, and a
+// consumer that writes into the slice cannot alter the secret or any of its
+// copies.
+//
+// Go cannot stop a consumer that deliberately makes a further copy inside
+// the callback or converts the buffer to a string; that is a limit of the
+// language, not of this type. What the type guarantees is that no *casual*
+// escape exists: nothing short of a deliberate copy inside the callback can
+// hold the material after Use returns.
 func (s Secret) Use(fn func(material []byte) error) error {
-	return fn(s.material)
+	if len(s.material) == 0 {
+		// An empty secret has no material to copy; the consumer observes the
+		// same empty buffer a copy would carry.
+		return fn(nil)
+	}
+	scratch := make([]byte, len(s.material))
+	copy(scratch, s.material)
+	defer wipeBytes(scratch)
+	return fn(scratch)
 }
 
 // Equal reports whether two secrets carry the same name and material. The
@@ -106,8 +126,15 @@ func (s Secret) Equal(other Secret) bool {
 // construction make absolute erasure impossible to promise), but the secret
 // owns this buffer and clears it on demand. The secret is unusable afterwards.
 func (s *Secret) Wipe() {
-	for i := range s.material {
-		s.material[i] = 0
-	}
+	wipeBytes(s.material)
 	s.material = nil
+}
+
+// wipeBytes zeroes a buffer in place so the bytes cannot survive the
+// buffer's own lifetime. It is the one erasure primitive the package uses,
+// for both a single secret and the temporary copies Use hands out.
+func wipeBytes(buf []byte) {
+	for i := range buf {
+		buf[i] = 0
+	}
 }

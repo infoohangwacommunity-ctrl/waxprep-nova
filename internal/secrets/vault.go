@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
 )
@@ -25,11 +26,15 @@ const consumerListSeparator = ", "
 // Vault is the resolved, consumer-scoped set of secrets for one process
 // snapshot. It is constructed only by Resolve, holds exactly the requirements
 // it was resolved from and nothing else, and hands out consumer views
-// through For. A Vault and its scopes are immutable after construction and
-// safe for concurrent read use.
+// through For. A Vault is safe for concurrent use; Close destroys its
+// contents once, at the end of the owning component's lifecycle.
 type Vault struct {
 	requirements []Requirement
-	secrets      map[string]Secret
+	// mu guards the secrets map and the closed flag; For, Scope.Secret and
+	// Close take it, so a scope can never observe a half-destroyed vault.
+	mu      sync.Mutex
+	closed  bool
+	secrets map[string]Secret
 }
 
 // Resolve validates a requirement set, enforces the acquisition policy
@@ -107,12 +112,51 @@ func Resolve(ctx context.Context, src Source, policy Policy, reqs ...Requirement
 	}, nil
 }
 
-// For returns the Scope holding the requirements the given consumer owns and
-// the secrets they name. A consumer that owns no requirement is refused with
-// SCOPE-UNKNOWN: it is not an error to hold zero secrets, but claiming a
+// Close destroys the vault's contents: every secret it holds is wiped in
+// place and the vault refuses every later scope claim or secret grant with
+// SECRET-VAULT-CLOSED. It implements io.Closer, so the component that owns
+// the vault can hand it to its own cleanup path — when a future stage's
+// component holds a vault, its Stop must Close the vault, the same way it
+// closes every other resource it owns.
+//
+// Scopes handed out before Close keep their grants but answer SECRET-VAULT-
+// CLOSED afterwards, and wiping clears the backing buffer of every Secret
+// value already handed to a consumer, to the limit Go's memory model allows:
+// a consumer that retained the Use buffer beyond its callback already holds
+// zeroes, because Use clears its temporary copy, and only a deliberate copy
+// made inside a callback could outlive the wipe. Close is idempotent and
+// safe for concurrent use; the returned error is always nil, because wiping
+// a buffer in place cannot fail.
+func (v *Vault) Close() error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return nil
+	}
+	for name, secret := range v.secrets {
+		// Secret is a value type in the map; wipe the copy and store the
+		// wiped value back so the cleared buffer is the one every scope
+		// and every outstanding copy points at.
+		secret.Wipe()
+		v.secrets[name] = secret
+	}
+	v.closed = true
+	return nil
+}
+
+// For returns the Scope holding the requirements the given consumer owns
+// and the secrets they name. A consumer that owns no requirement is refused
+// with SCOPE-UNKNOWN: it is not an error to hold zero secrets, but claiming a
 // scope that owns nothing is either a wiring mistake or an attempt to probe
-// the vault, and the detail lists the consumers that do exist.
+// the vault, and the detail lists the consumers that do exist. Claiming a
+// scope from a closed vault is refused with SECRET-VAULT-CLOSED.
 func (v *Vault) For(consumer string) (*Scope, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return nil, faults.New(faults.CategoryShutdown, codeVaultClosed,
+			fmt.Sprintf("the vault has been closed; consumer %q cannot claim a scope", consumer))
+	}
 	var owned []Requirement
 	for _, req := range v.requirements {
 		if req.Consumer == consumer {
@@ -129,7 +173,7 @@ func (v *Vault) For(consumer string) (*Scope, error) {
 		}
 		return nil, faults.New(faults.CategoryAuthorization, codeScopeUnknown, detail)
 	}
-	return &Scope{consumer: consumer, requirements: owned, secrets: v.secrets}, nil
+	return &Scope{consumer: consumer, requirements: owned, vault: v}, nil
 }
 
 // knownConsumers returns the sorted, de-duplicated consumers of a
@@ -149,23 +193,33 @@ func knownConsumers(reqs []Requirement) []string {
 }
 
 // Scope is one consumer's view of a resolved Vault: the requirements that
-// consumer owns and the secrets they name. It grants nothing the consumer
-// did not declare, so one component cannot read another component's
-// credentials by knowing their names.
+// consumer owns and the grants those requirements name. It grants nothing
+// the consumer did not declare, so one component cannot read another
+// component's credentials by knowing their names. The scope reads through
+// the vault, so a vault closed after the scope was claimed answers
+// SECRET-VAULT-CLOSED instead of serving from destroyed storage.
 type Scope struct {
 	consumer     string
 	requirements []Requirement
-	secrets      map[string]Secret
+	vault        *Vault
 }
 
 // Secret returns the secret granted to this consumer under the given
 // credential name. A name the consumer does not own — another consumer's or
 // nobody's — is refused with SECRET-NOT-GRANTED, an authorization fault: the
-// vault holds the credential, and the decision to refuse is the scope's.
+// vault holds the credential, and the decision to refuse is the scope's. A
+// closed vault is refused with SECRET-VAULT-CLOSED.
 func (s *Scope) Secret(name string) (Secret, error) {
+	v := s.vault
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return Secret{}, faults.New(faults.CategoryShutdown, codeVaultClosed,
+			fmt.Sprintf("the vault holding required credential %q has been closed", name))
+	}
 	for _, req := range s.requirements {
 		if req.Name == name {
-			return s.secrets[name], nil
+			return v.secrets[name], nil
 		}
 	}
 	return Secret{}, faults.New(faults.CategoryAuthorization, codeSecretNotGranted,

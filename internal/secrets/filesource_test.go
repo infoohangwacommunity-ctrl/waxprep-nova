@@ -179,7 +179,10 @@ func TestFileSourceDirectoryIsNotASecret(t *testing.T) {
 	}
 	_, err := NewFileSource(dir).Fetch(context.Background(),
 		[]Requirement{{Name: "k", Consumer: "runtime", File: "hole"}})
-	requireFault(t, err, codeSecretUnavailable, faults.CategoryResource)
+	f := requireFault(t, err, codeSecretUnavailable, faults.CategoryResource)
+	if !strings.Contains(f.Error(), "regular file") {
+		t.Fatalf("the not-a-regular-file verdict must name the reason, got %s", f.Error())
+	}
 }
 
 func TestFileSourceRejectsEscapingRequirements(t *testing.T) {
