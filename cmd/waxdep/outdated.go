@@ -25,15 +25,20 @@ const (
 const (
 	arrow              = " -> "
 	markerUnapproved   = " (unapproved)"
+	markerIndirect     = " (indirect)"
 	formatOutdatedLine = "%s %s" + arrow + "%s"
 )
 
-// OutdatedReport describes one direct module with a newer version available.
+// OutdatedReport describes one module with a newer version available.
+// Approved and Indirect are orthogonal: an indirect module can carry a
+// governed approval (golang.org/x/net did exactly that for GO-2026-7051),
+// and a direct module can lack one.
 type OutdatedReport struct {
 	Module   string
 	Current  string
 	Update   string
 	Approved bool // present in the contract's dependencies map
+	Indirect bool // required only indirectly in the module graph
 }
 
 // moduleInfo is the subset of one `go list -m -json all` record the tool
@@ -68,9 +73,13 @@ func runOutdated(ctx context.Context, root string, count bool, list outdatedList
 }
 
 // listOutdated shells out to `go list -m -u -json all` in root, decodes the
-// stream of module records, keeps the direct modules with an available
-// update, and returns them sorted by module path with each report's
-// approval marked from the assurance contract loaded at root. When `go
+// stream of module records, keeps the modules — direct AND indirect — with
+// an available update, and returns them sorted by module path with each
+// report's approval marked from the assurance contract loaded at root.
+// Indirect modules are first-class: the vulnerability the nightly scan
+// caught on the x/net module was an indirect one, so the report covers the
+// whole module graph and the update strategy applies governed patch steps
+// to indirect modules exactly as it does to direct ones. When `go
 // list -u` cannot reach the module proxy the command fails honestly with a
 // dependency fault, never an empty success.
 func listOutdated(ctx context.Context, root string) ([]OutdatedReport, error) {
@@ -114,16 +123,17 @@ func decodeModules(r io.Reader) ([]moduleInfo, error) {
 	}
 }
 
-// filterOutdated keeps the direct modules that carry an available update,
-// marks each report's approval from the governed dependencies map of the
-// contract, and returns the reports sorted by module path. A record whose
-// update carries no version is not an update and is dropped. Presence in
-// the map is the whole approval test: the contract's own validation has
-// already rejected entries without a licensed approval.
+// filterOutdated keeps every module — direct or indirect — that carries an
+// available update, marks each report's approval from the governed
+// dependencies map of the contract and its place in the module graph, and
+// returns the reports sorted by module path. A record whose update carries
+// no version is not an update and is dropped. Presence in the map is the
+// whole approval test: the contract's own validation has already rejected
+// entries without a licensed approval.
 func filterOutdated(mods []moduleInfo, dependencies map[string]string) []OutdatedReport {
 	reports := []OutdatedReport{}
 	for _, mod := range mods {
-		if mod.Indirect || mod.Update == nil || mod.Update.Version == "" {
+		if mod.Update == nil || mod.Update.Version == "" {
 			continue
 		}
 		_, approved := dependencies[mod.Path]
@@ -132,16 +142,18 @@ func filterOutdated(mods []moduleInfo, dependencies map[string]string) []Outdate
 			Current:  mod.Version,
 			Update:   mod.Update.Version,
 			Approved: approved,
+			Indirect: mod.Indirect,
 		})
 	}
 	sort.Slice(reports, func(i, j int) bool { return reports[i].Module < reports[j].Module })
 	return reports
 }
 
-// printOutdated writes one line per report — "MODULE CURRENT -> UPDATE" —
-// appending " (unapproved)" to every module without a governed approval,
-// and returns the number of governed updates. With count=true it prints
-// only that number: the CI job's gate value.
+// printOutdated writes one line per report — "MODULE CURRENT -> UPDATE",
+// marking the indirect modules of the graph and appending
+// " (unapproved)" to every module without a governed approval — and returns
+// the number of governed updates. With count=true it prints only that
+// number: the CI job's gate value.
 func printOutdated(reports []OutdatedReport, count bool) (int, error) {
 	governed := governedCount(reports)
 	if count {
@@ -152,6 +164,9 @@ func printOutdated(reports []OutdatedReport, count bool) (int, error) {
 	}
 	for _, report := range reports {
 		line := fmt.Sprintf(formatOutdatedLine, report.Module, report.Current, report.Update)
+		if report.Indirect {
+			line += markerIndirect
+		}
 		if !report.Approved {
 			line += markerUnapproved
 		}

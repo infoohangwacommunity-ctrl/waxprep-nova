@@ -18,7 +18,8 @@ import (
 
 // fixtureContract is the minimal assurance contract fixture, the same shape
 // cmd/waxcheck's tests use, governing the example.org modules the update
-// tests report on.
+// tests report on — including an indirect module carrying a governed
+// approval, the x/net shape the nightly scan exercised for GO-2026-7051.
 const fixtureContract = `{
   "schemaVersion": 3,
   "requiredChecks": ["format", "hygiene"],
@@ -34,7 +35,8 @@ const fixtureContract = `{
     "example.org/mod": "MIT",
     "example.org/minor": "MIT",
     "example.org/pre": "MIT",
-    "example.org/pseudo": "MIT"
+    "example.org/pseudo": "MIT",
+    "example.org/indirect": "MIT"
   },
   "exceptions": [],
   "maxExceptions": 4
@@ -45,8 +47,9 @@ const contractFileName = "assurance.json"
 
 // goListFixture is the module stream a fake lister decodes: a governed
 // patch step, a governed minor step, a governed prerelease, a governed
-// pseudo-version, an unapproved module and an indirect module that must not
-// become a decision at all.
+// pseudo-version, an unapproved module and an indirect module carrying a
+// governed approval — which the report and the update strategy must treat
+// exactly like a direct one.
 const goListFixture = `
 {"Path": "example.org/mod", "Version": "v1.0.0", "Update": {"Path": "example.org/mod", "Version": "v1.0.1"}}
 {"Path": "example.org/minor", "Version": "v1.0.0", "Update": {"Version": "v1.9.0"}}
@@ -393,6 +396,7 @@ func TestFilterOutdated(t *testing.T) {
 	dependencies := map[string]string{"example.org/alpha": "MIT"}
 	want := []OutdatedReport{
 		{Module: "example.org/alpha", Current: "v2.0.0", Update: "v2.1.0", Approved: true},
+		{Module: "example.org/indirect", Current: "v1.0.0", Update: "v1.0.9", Indirect: true},
 		{Module: "example.org/zeta", Current: "v1.0.0", Update: "v1.0.1"},
 	}
 	reports := filterOutdated(mods, dependencies)
@@ -497,6 +501,7 @@ func TestPrintOutdated(t *testing.T) {
 		{Module: "example.org/governed", Current: "v1.0.0", Update: "v1.0.2", Approved: true},
 		{Module: "example.org/stranger", Current: "v2.0.0", Update: "v2.1.0"},
 		{Module: "example.org/second", Current: "v0.5.0", Update: "v0.5.1", Approved: true},
+		{Module: "example.org/through-graph", Current: "v3.0.0", Update: "v3.0.1", Approved: true, Indirect: true},
 	}
 	cases := []struct {
 		name         string
@@ -506,20 +511,21 @@ func TestPrintOutdated(t *testing.T) {
 		wantGoverned int
 	}{
 		{
-			name:    "listing marks unapproved updates",
+			name:    "listing marks unapproved and indirect updates",
 			reports: reports,
 			count:   false,
 			wantOut: "example.org/governed v1.0.0 -> v1.0.2\n" +
 				"example.org/stranger v2.0.0 -> v2.1.0 (unapproved)\n" +
-				"example.org/second v0.5.0 -> v0.5.1\n",
-			wantGoverned: 2,
+				"example.org/second v0.5.0 -> v0.5.1\n" +
+				"example.org/through-graph v3.0.0 -> v3.0.1 (indirect)\n",
+			wantGoverned: 3,
 		},
 		{
 			name:         "count prints the governed gate value",
 			reports:      reports,
 			count:        true,
-			wantOut:      "2\n",
-			wantGoverned: 2,
+			wantOut:      "3\n",
+			wantGoverned: 3,
 		},
 		{
 			name:         "count with no governed updates",
@@ -642,20 +648,21 @@ func TestRunUpdatePatchModeAppliesOnlyGovernedPatches(t *testing.T) {
 	text := out.String()
 	for _, wantLine := range []string{
 		"example.org/ghost v2.0.0 -> v2.1.0 skipped " + skipUnapproved,
+		"example.org/indirect v1.0.0 -> v1.0.9 applied",
 		"example.org/minor v1.0.0 -> v1.9.0 skipped " + skipNotPatch,
 		"example.org/mod v1.0.0 -> v1.0.1 applied",
 		"example.org/pre v1.0.0 -> v1.0.0-rc1 skipped " + skipPrerelease,
 		"example.org/pseudo v0.0.0-20261202194610-22e8acf14972 -> v0.0.0-20261202194700-22e8acf14972 skipped " + skipPseudo,
-		"applied 1 updates",
+		"applied 2 updates",
 	} {
 		if !strings.Contains(text, wantLine+"\n") {
 			t.Errorf("decision line missing: %q, have:\n%s", wantLine, text)
 		}
 	}
-	if strings.Contains(text, "example.org/indirect") {
-		t.Error("an indirect module must not become a decision")
-	}
 	wantCalls := []recordedCall{
+		{name: toolGo, args: []string{verbGet, "example.org/indirect@v1.0.9"}},
+		{name: toolGo, args: []string{verbMod, verbTidy}},
+		{name: toolGo, args: []string{verbMod, verbVerify}},
 		{name: toolGo, args: []string{verbGet, "example.org/mod@v1.0.1"}},
 		{name: toolGo, args: []string{verbMod, verbTidy}},
 		{name: toolGo, args: []string{verbMod, verbVerify}},
@@ -682,13 +689,16 @@ func TestRunUpdateDryRunCallsNothing(t *testing.T) {
 	if !strings.Contains(text, "example.org/mod v1.0.0 -> v1.0.1 would-apply\n") {
 		t.Errorf("dry-run decision line missing, have:\n%s", text)
 	}
+	if !strings.Contains(text, "example.org/indirect v1.0.0 -> v1.0.9 would-apply\n") {
+		t.Errorf("the governed indirect module's dry-run decision line missing, have:\n%s", text)
+	}
 	if !strings.Contains(text, "example.org/ghost v2.0.0 -> v2.1.0 skipped "+skipUnapproved+"\n") {
 		t.Errorf("unapproved skip line missing, have:\n%s", text)
 	}
-	if !strings.Contains(text, "dry run: 1 updates would be applied\n") {
+	if !strings.Contains(text, "dry run: 2 updates would be applied\n") {
 		t.Errorf("dry-run summary line missing, have:\n%s", text)
 	}
-	if strings.Contains(text, "applied 1 updates") {
+	if strings.Contains(text, "applied 2 updates") {
 		t.Error("a dry run must not print the applied summary")
 	}
 }
@@ -706,10 +716,11 @@ func TestRunUpdateWithoutPatchAppliesEveryApprovedUpdate(t *testing.T) {
 	text := out.String()
 	for _, wantLine := range []string{
 		"example.org/ghost v2.0.0 -> v2.1.0 skipped " + skipUnapproved,
+		"example.org/indirect v1.0.0 -> v1.0.9 applied",
 		"example.org/minor v1.0.0 -> v1.9.0 applied",
 		"example.org/mod v1.0.0 -> v1.0.1 applied",
 		"example.org/pre v1.0.0 -> v1.0.0-rc1 applied",
-		"applied 4 updates",
+		"applied 5 updates",
 	} {
 		if !strings.Contains(text, wantLine+"\n") {
 			t.Errorf("decision line missing: %q, have:\n%s", wantLine, text)
@@ -735,7 +746,7 @@ func TestRunUpdateWithoutPatchAppliesEveryApprovedUpdate(t *testing.T) {
 			t.Errorf("an unapproved module must never reach the runner: %s", joined)
 		}
 	}
-	if gets != 4 || tidys != 4 || verifies != 4 {
+	if gets != 5 || tidys != 5 || verifies != 5 {
 		t.Fatalf("each applied update runs the three-step pipeline; got %d gets, %d tidys, %d verifies", gets, tidys, verifies)
 	}
 }
@@ -900,6 +911,9 @@ func TestRunOutdatedListsGovernedUpdates(t *testing.T) {
 	if !strings.Contains(out, "example.org/ghost v2.0.0 -> v2.1.0 (unapproved)\n") {
 		t.Errorf("unapproved marker missing, have:\n%s", out)
 	}
+	if !strings.Contains(out, "example.org/indirect v1.0.0 -> v1.0.9 (indirect)\n") {
+		t.Errorf("indirect marker missing, have:\n%s", out)
+	}
 	counted, err := captureStdout(t, func() error {
 		var runErr error
 		code, runErr = runOutdated(ctx, root, true, fixtureLister)
@@ -908,9 +922,10 @@ func TestRunOutdatedListsGovernedUpdates(t *testing.T) {
 	if err != nil || code != exitOK {
 		t.Fatalf("count exit %d, err %v; a completed listing is a reportable outcome", code, err)
 	}
-	// The fixture approves four modules and leaves the ghost unapproved.
-	if counted != "4\n" {
-		t.Fatalf("governed gate value %q, want \"4\\n\"", counted)
+	// The fixture approves five modules — the indirect one included — and
+	// leaves the ghost unapproved.
+	if counted != "5\n" {
+		t.Fatalf("governed gate value %q, want \"5\\n\"", counted)
 	}
 }
 

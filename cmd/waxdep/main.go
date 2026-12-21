@@ -15,7 +15,8 @@
 //
 // Subcommands:
 //
-//	outdated [--count]        list direct modules with newer versions
+//	outdated [--count]        list modules with newer versions,
+//	                          direct and indirect
 //	update [--patch] [--dry-run] [--root DIR]
 //	                          apply governed updates
 //
