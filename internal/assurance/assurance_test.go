@@ -192,6 +192,287 @@ func TestArchitectureCanaryExternalDep(t *testing.T) {
 	}
 }
 
+// depPolicyTree writes one module with a consumer, a permitted provider, a
+// denied provider and an undeclared package, so the dependency-policy rules
+// can be exercised against real production imports. Each variant prunes the
+// tree to the case under test.
+func depPolicyTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	fixture := map[string]string{
+		"go.mod": "module " + ModulePath + "\n\ngo 1.27\n",
+		"internal/consumer/consumer.go": `// Package consumer is a fixture consumer.
+package consumer
+
+import "` + ModulePath + `/internal/provider"
+
+// Use exercises a permitted internal dependency.
+func Use() string { return provider.Name() }
+`,
+		"internal/provider/provider.go": `// Package provider is a fixture provider.
+package provider
+
+// Name returns the fixture identity.
+func Name() string { return "provider" }
+`,
+		"internal/denied/denied.go": `// Package denied is a fixture provider nobody may import.
+package denied
+
+// Name returns the fixture identity.
+func Name() string { return "denied" }
+`,
+		"internal/undeclared/undeclared.go": `// Package undeclared is a fixture package without a policy declaration.
+package undeclared
+
+// Name returns the fixture identity.
+func Name() string { return "undeclared" }
+`,
+	}
+	for rel, content := range files {
+		if content == "" {
+			delete(fixture, rel)
+			continue
+		}
+		fixture[rel] = content
+	}
+	return writeTree(t, fixture)
+}
+
+// depPolicyConfig classifies the fixture packages and declares the policy
+// variants the dependency-policy tests need.
+func depPolicyConfig(t *testing.T, deps map[string][]string) *Config {
+	t.Helper()
+	return &Config{
+		Packages: map[string]string{
+			"internal/consumer":   "application",
+			"internal/provider":   "application",
+			"internal/denied":     "application",
+			"internal/undeclared": "application",
+		},
+		InternalDependencies: deps,
+		Embeds:               map[string]string{},
+		ProvenanceAccessFile: ".wax/provenance-access.json",
+	}
+}
+
+// depFinding reports the finding of one rule, if any.
+func depFinding(res gate.CheckResult, rule string) *gate.Finding {
+	for i, f := range res.Findings {
+		if f.Rule == rule {
+			return &res.Findings[i]
+		}
+	}
+	return nil
+}
+
+// TestArchitectureInternalDependencyPolicy proves the explicit internal
+// dependency policy end to end on real production imports: a declared
+// dependency passes, an undeclared import fails, a classified package with
+// no declaration fails, an import of an executable fails with its own
+// message, and the checker does not silently skip unexamined packages.
+func TestArchitectureInternalDependencyPolicy(t *testing.T) {
+	module := ModulePath
+
+	t.Run("permitted import passes", func(t *testing.T) {
+		root := depPolicyTree(t, nil)
+		cfg := depPolicyConfig(t, map[string][]string{
+			"internal/consumer":   {"internal/provider"},
+			"internal/provider":   {},
+			"internal/denied":     {},
+			"internal/undeclared": {},
+		})
+		res := CheckArchitecture(context.Background(), root, module, cfg)
+		if res.Status != gate.StatusPass {
+			t.Fatalf("a declared internal dependency must pass the architecture gate: %+v", res)
+		}
+	})
+
+	t.Run("undeclared import fails", func(t *testing.T) {
+		root := depPolicyTree(t, map[string]string{
+			"internal/consumer/consumer.go": `// Package consumer is a fixture consumer.
+package consumer
+
+import "` + ModulePath + `/internal/denied"
+
+// Use exercises a dependency the policy does not permit.
+func Use() string { return denied.Name() }
+`,
+		})
+		cfg := depPolicyConfig(t, map[string][]string{
+			"internal/consumer":   {"internal/provider"},
+			"internal/provider":   {},
+			"internal/denied":     {},
+			"internal/undeclared": {},
+		})
+		res := CheckArchitecture(context.Background(), root, module, cfg)
+		if res.Status != gate.StatusFail {
+			t.Fatalf("an import outside the declared policy must fail: %+v", res)
+		}
+		f := depFinding(res, RuleArchDepDenied)
+		if f == nil {
+			t.Fatalf("the finding must carry %s: %+v", RuleArchDepDenied, res.Findings)
+		}
+		if f.Package != "internal/consumer" {
+			t.Fatalf("the finding must name the importing package, got %q", f.Package)
+		}
+		if !strings.Contains(f.Message, "internal/denied") {
+			t.Fatalf("the finding must name the denied target, got %q", f.Message)
+		}
+	})
+
+	t.Run("package without declaration fails", func(t *testing.T) {
+		root := depPolicyTree(t, nil)
+		cfg := depPolicyConfig(t, map[string][]string{
+			"internal/consumer": {"internal/provider"},
+			"internal/provider": {},
+			"internal/denied":   {},
+			// internal/undeclared is classified but carries no declaration.
+		})
+		res := CheckArchitecture(context.Background(), root, module, cfg)
+		if res.Status != gate.StatusFail {
+			t.Fatalf("a classified package without a dependency declaration must fail: %+v", res)
+		}
+		f := depFinding(res, RuleArchDepUndeclared)
+		if f == nil {
+			t.Fatalf("the finding must carry %s: %+v", RuleArchDepUndeclared, res.Findings)
+		}
+		if f.Package != "internal/undeclared" {
+			t.Fatalf("the finding must name the undeclared package, got %q", f.Package)
+		}
+		// An undeclared package also has no permits, so its own imports are
+		// denied until the policy declares them.
+	})
+
+	t.Run("executable import fails", func(t *testing.T) {
+		root := depPolicyTree(t, map[string]string{
+			"internal/consumer/consumer.go": `// Package consumer is a fixture consumer.
+package consumer
+
+import _ "` + ModulePath + `/cmd/tool"
+
+// Use exists so the import is exercised.
+func Use() {}
+`,
+		})
+		cfg := depPolicyConfig(t, map[string][]string{
+			"internal/consumer":   {"internal/provider"},
+			"internal/provider":   {},
+			"internal/denied":     {},
+			"internal/undeclared": {},
+		})
+		res := CheckArchitecture(context.Background(), root, module, cfg)
+		if res.Status != gate.StatusFail {
+			t.Fatalf("an import of a cmd package must fail: %+v", res)
+		}
+		f := depFinding(res, RuleArchDepDenied)
+		if f == nil {
+			t.Fatalf("the finding must carry %s: %+v", RuleArchDepDenied, res.Findings)
+		}
+		if !strings.Contains(f.Message, "cmd package") {
+			t.Fatalf("an executable import must carry the executable message, got %q", f.Message)
+		}
+	})
+
+	t.Run("no package is skipped", func(t *testing.T) {
+		root := depPolicyTree(t, map[string]string{
+			"internal/consumer/consumer.go": `// Package consumer is a fixture consumer.
+package consumer
+
+import "` + ModulePath + `/internal/provider"
+
+// Use exercises the permitted dependency.
+func Use() string { return provider.Name() }
+`,
+			"internal/provider/provider.go": `// Package provider is a fixture provider.
+package provider
+
+import "` + ModulePath + `/internal/denied"
+
+// Name returns the fixture identity.
+func Name() string { return "provider/" + denied.Name() }
+`,
+		})
+		cfg := depPolicyConfig(t, map[string][]string{
+			"internal/consumer":   {"internal/provider"},
+			"internal/provider":   {},
+			"internal/denied":     {},
+			"internal/undeclared": {},
+		})
+		res := CheckArchitecture(context.Background(), root, module, cfg)
+		f := depFinding(res, RuleArchDepDenied)
+		if f == nil {
+			t.Fatalf("the middle package's undeclared import must be a finding: %+v", res.Findings)
+		}
+		if f.Package != "internal/provider" {
+			t.Fatalf("the finding must name the package that owns the violation, got %q", f.Package)
+		}
+		for _, finding := range res.Findings {
+			if finding.Package != "internal/provider" {
+				t.Fatalf("a clean package must not collect another package's finding: %+v", finding)
+			}
+		}
+	})
+}
+
+// TestConfigInternalDependenciesValidation proves the dependency policy's
+// strict configuration rules: every classified package needs an explicit
+// declaration, and an invalid reference is a load fault, never a guess.
+func TestConfigInternalDependenciesValidation(t *testing.T) {
+	base := func(deps string) string {
+		doc := `{
+  "schemaVersion": 3,
+  "requiredChecks": ["format", "hygiene"],
+  "suites": {"ci": ["format", "hygiene"], "nightly": ["race"]},
+  "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
+  "packages": {"internal/a": "tooling", "internal/b": "tooling"},
+  "coverage": {"internal/a": 50, "internal/b": 50},
+  "mutation": {},
+  "embeds": {},
+  "provenanceAccessFile": ".wax/provenance-access.json",
+  "transportPackages": [],
+  "internalDependencies": __DEPS__,
+  "dependencies": {},
+  "exceptions": [],
+  "maxExceptions": 4
+}`
+		if deps == "" {
+			// The absent-map case removes the field entirely: the document
+			// must stay valid JSON while the policy declaration is missing.
+			return strings.Replace(doc, "  \"internalDependencies\": __DEPS__,\n", "", 1)
+		}
+		return strings.Replace(doc, "__DEPS__", deps, 1)
+	}
+	cases := []struct {
+		name string
+		deps string
+		want string
+	}{
+		{"valid declarations", `{"internal/a": [], "internal/b": ["internal/a"]}`, ""},
+		{"absent map", "", "internalDependencies must not be empty"},
+		{"empty map", `{}`, "no dependency declaration"},
+		{"classified package missing", `{"internal/a": []}`, "no dependency declaration"},
+		{"unclassified key", `{"internal/a": [], "internal/b": [], "internal/ghost": []}`, "package is not classified"},
+		{"unclassified target", `{"internal/a": ["internal/ghost"], "internal/b": []}`, "not a classified package"},
+		{"executable target", `{"internal/a": ["cmd/waxcheck"], "internal/b": []}`, "nothing may depend on a cmd package"},
+		{"self reference", `{"internal/a": ["internal/a"], "internal/b": []}`, "never depends on itself"},
+		{"duplicate target", `{"internal/a": ["internal/b", "internal/b"], "internal/b": []}`, "declared twice"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeConfig(strings.NewReader(base(tc.deps)))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("a valid dependency policy must load: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("policy %s must fail with %q, got %v", tc.deps, tc.want, err)
+			}
+		})
+	}
+}
+
 func coverageConfig() *Config {
 	return &Config{
 		Packages: map[string]string{
@@ -224,6 +505,7 @@ func plainContentConfig(t *testing.T, profile string) *Config {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {"internal/app": []},
   "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4
@@ -708,6 +990,7 @@ func validConfigJSON() string {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4
@@ -1107,6 +1390,32 @@ func FuzzAssetScan(f *testing.F) {
 	})
 }
 
+// FuzzDecodeConfig verifies the strict assurance-contract decoder never
+// panics on arbitrary input, and that anything it accepts satisfies the
+// invariant its validation promises: every classified package carries an
+// internal dependency declaration, so an accepted contract can never leave
+// a package's dependency policy to guesswork.
+func FuzzDecodeConfig(f *testing.F) {
+	f.Add(validConfigJSON())
+	f.Add(strings.Replace(validConfigJSON(), `"internal/a": []`, `"internal/a": ["internal/a"]`, 1))
+	f.Add(strings.Replace(validConfigJSON(), `"internalDependencies": {"internal/a": []},\n  `, "", 1))
+	f.Add(`{"schemaVersion": 3, "trailing`)
+	f.Add("")
+	f.Add("\x00\x01binary")
+	f.Add(`{"schemaVersion": 3, "packages": {"internal/a": "tooling"}, "internalDependencies": {"internal/a": ["cmd/x"]}}`)
+	f.Fuzz(func(t *testing.T, data string) {
+		cfg, err := DecodeConfig(strings.NewReader(data))
+		if err != nil {
+			return
+		}
+		for dir := range cfg.Packages {
+			if _, declared := cfg.InternalDependencies[dir]; !declared {
+				t.Fatalf("an accepted contract must not leave %q without a dependency declaration", dir)
+			}
+		}
+	})
+}
+
 // ---- job-level permission elevation canaries ----
 
 // elevatedWorkflow carries the audited job-level permission grant: only the
@@ -1193,6 +1502,7 @@ func suiteConfigJSON(suites string) string {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4
@@ -1250,6 +1560,7 @@ func TestApprovedImportsPassArchitecture(t *testing.T) {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {"internal/app": []},
   "dependencies": {"example.org/lib": "MIT"},
   "exceptions": [],
   "maxExceptions": 4

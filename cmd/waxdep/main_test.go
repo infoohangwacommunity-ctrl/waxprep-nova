@@ -31,6 +31,7 @@ const fixtureContract = `{
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {"internal/a": []},
   "dependencies": {
     "example.org/mod": "MIT",
     "example.org/minor": "MIT",

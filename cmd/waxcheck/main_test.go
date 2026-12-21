@@ -175,6 +175,7 @@ const minimalConfig = `{
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
   "maxExceptions": 4

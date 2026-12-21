@@ -73,7 +73,8 @@
     "internal/secrets": "application",
     "internal/logging": "application",
     "internal/observability": "application",
-    "internal/runtime": "application"
+    "internal/runtime": "application",
+    "internal/composition": "application"
   },
   "coverage": {
     "internal/assurance": 65,
@@ -87,7 +88,8 @@
     "internal/secrets": 99,
     "internal/logging": 97,
     "internal/observability": 94,
-    "internal/runtime": 95
+    "internal/runtime": 95,
+    "internal/composition": 95
   },
   "mutation": {
     "internal/assurance/gate": 65,
@@ -97,11 +99,30 @@
     "internal/logging": 84,
     "internal/observability": 76,
     "internal/runtime": 87,
-    "internal/secrets": 96
+    "internal/secrets": 96,
+    "internal/composition": 80
   },
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "internalDependencies": {
+    "cmd/waxcheck": ["internal/assurance", "internal/assurance/gate", "internal/assurance/testevidence"],
+    "cmd/waxdep": ["internal/assurance", "internal/faults"],
+    "cmd/waxprep": ["internal/composition", "internal/config", "internal/faults", "internal/logging"],
+    "internal/assurance": ["internal/assurance/gate", "internal/assurance/hardcoding", "internal/assurance/testevidence"],
+    "internal/assurance/behavior": ["internal/assurance/gate", "internal/assurance/provenance"],
+    "internal/assurance/gate": [],
+    "internal/assurance/hardcoding": ["internal/assurance/gate"],
+    "internal/assurance/provenance": [],
+    "internal/assurance/testevidence": ["internal/assurance/gate"],
+    "internal/composition": ["internal/config", "internal/faults", "internal/logging", "internal/observability", "internal/runtime"],
+    "internal/config": ["internal/faults"],
+    "internal/faults": [],
+    "internal/logging": ["internal/faults", "internal/secrets"],
+    "internal/observability": ["internal/faults"],
+    "internal/runtime": ["internal/faults", "internal/logging"],
+    "internal/secrets": ["internal/config", "internal/faults"]
+  },
   "dependencies": {
     "go.opentelemetry.io/otel": "Apache-2.0",
     "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp": "Apache-2.0",

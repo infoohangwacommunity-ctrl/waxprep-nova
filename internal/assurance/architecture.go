@@ -20,15 +20,17 @@ import (
 
 // Architecture rule identifiers.
 const (
-	RuleArchUnclassified = "ARCH-UNCLASSIFIED"
-	RuleArchNoComment    = "ARCH-NOCOMMENT"
-	RuleArchExternalDep  = "ARCH-EXTERNALDEP"
-	RuleArchCgo          = "ARCH-CGO"
-	RuleArchRevealCall   = "ARCH-REVEAL"
-	RuleArchProviderReq  = "ARCH-PROVIDERREQUEST"
-	RuleArchAccessCtor   = "ARCH-ACCESSCTOR"
-	RuleArchUnregEmbed   = "ARCH-UNREGISTEREDEMBED"
-	RuleArchPlainContent = "ARCH-PLAINCONTENT"
+	RuleArchUnclassified  = "ARCH-UNCLASSIFIED"
+	RuleArchNoComment     = "ARCH-NOCOMMENT"
+	RuleArchExternalDep   = "ARCH-EXTERNALDEP"
+	RuleArchCgo           = "ARCH-CGO"
+	RuleArchRevealCall    = "ARCH-REVEAL"
+	RuleArchProviderReq   = "ARCH-PROVIDERREQUEST"
+	RuleArchAccessCtor    = "ARCH-ACCESSCTOR"
+	RuleArchUnregEmbed    = "ARCH-UNREGISTEREDEMBED"
+	RuleArchPlainContent  = "ARCH-PLAINCONTENT"
+	RuleArchDepUndeclared = "ARCH-DEP-UNDECLARED"
+	RuleArchDepDenied     = "ARCH-DEP-DENIED"
 )
 
 // Profiles whose packages carry student-originated content, declared as
@@ -72,9 +74,12 @@ const (
 // CheckArchitecture enforces package classification (fail-closed for new
 // packages), package comments, the no-third-party-import rule, the cgo ban,
 // the Layer 1 access boundary on Reveal, ProviderRequest and Access
-// construction, and go:embed registration. It uses type information from the
-// hardcoding loader so import aliases and indirection cannot hide a
-// reference.
+// construction, go:embed registration, and the explicit internal dependency
+// policy: every classified package must carry an internalDependencies
+// declaration, and every direct production import of another package of
+// this module must be inside that declaration. It uses type information
+// from the hardcoding loader so import aliases and indirection cannot hide
+// a reference.
 func CheckArchitecture(ctx context.Context, root, modulePath string, cfg *Config) gate.CheckResult {
 	res := gate.CheckResult{Name: "architecture", Status: gate.StatusPass}
 	if cfg == nil {
@@ -97,6 +102,23 @@ func CheckArchitecture(ctx context.Context, root, modulePath string, cfg *Config
 					Message:  "new package is not classified in .wax/assurance.json; classify it consciously or remove it",
 				})
 			}
+		}
+	}
+	// Fail-closed dependency policy: a classified package without an
+	// internalDependencies declaration has no permits, and every
+	// internal import it takes is denied until the policy says otherwise.
+	for _, dir := range dirs {
+		if _, ok := cfg.Classified(dir); !ok {
+			continue
+		}
+		if _, declared := cfg.InternalDependencies[dir]; !declared && cfg.ExceptionFor(RuleArchDepUndeclared, dir) == nil {
+			res.Status = gate.StatusFail
+			res.Findings = append(res.Findings, gate.Finding{
+				Rule:     RuleArchDepUndeclared,
+				Severity: gate.SeverityHigh,
+				Package:  dir,
+				Message:  "classified package has no internalDependencies declaration in .wax/assurance.json; declare its permitted internal imports, an empty list for none",
+			})
 		}
 	}
 	// Type-aware load of every discovered package.
@@ -122,11 +144,13 @@ func CheckArchitecture(ctx context.Context, root, modulePath string, cfg *Config
 		checked++
 		dir := unit.Dir
 		hasDoc := false
+		permits := cfg.PermittedInternalDeps(dir)
 		for _, file := range unit.Files {
 			if hasPackageComment(file) {
 				hasDoc = true
 			}
 			checkImports(dir, file, cfg, &res)
+			checkInternalDeps(dir, file, modulePath, permits, cfg, &res)
 			checkEmbeds(dir, file, cfg, &res)
 			checkAccessRefs(dir, file, unit, allowedReveal, transportAllowed, cfg, &res)
 			checkPlainContent(dir, file, unit, cfg, &res)
@@ -201,6 +225,44 @@ func isStdlibPath(path string) bool {
 		first = path[:i]
 	}
 	return !strings.Contains(first, ".")
+}
+
+// checkInternalDeps enforces the explicit internal dependency policy against
+// the actual production imports: an import of another package of this
+// module must be inside the importing package's internalDependencies
+// declaration, and an import of a cmd executable is denied outright because
+// nothing may depend on an executable. The enforcement is derived from the
+// parsed source of the repository, not from documentation, so a dependency
+// cannot enter the graph without a reviewed declaration.
+func checkInternalDeps(dir string, file *ast.File, modulePath string, permits map[string]bool, cfg *Config, res *gate.CheckResult) {
+	for _, imp := range file.Imports {
+		path := strings.Trim(imp.Path.Value, `"`)
+		if !strings.HasPrefix(path, modulePath+"/") {
+			continue
+		}
+		target := toModuleDir(modulePath, path)
+		if permits[target] {
+			continue
+		}
+		if cfg.ExceptionFor(RuleArchDepDenied, dir) != nil {
+			continue
+		}
+		message := fmt.Sprintf(
+			"production code imports internal package %q which the dependency policy in .wax/assurance.json does not permit; add a reviewed internalDependencies declaration or remove the import",
+			target)
+		if strings.HasPrefix(target, "cmd/") {
+			message = fmt.Sprintf(
+				"production code imports executable package %q; nothing may depend on a cmd package",
+				target)
+		}
+		res.Status = gate.StatusFail
+		res.Findings = append(res.Findings, gate.Finding{
+			Rule:     RuleArchDepDenied,
+			Severity: gate.SeverityHigh,
+			Package:  dir,
+			Message:  message,
+		})
+	}
 }
 
 func checkEmbeds(dir string, file *ast.File, cfg *Config, res *gate.CheckResult) {

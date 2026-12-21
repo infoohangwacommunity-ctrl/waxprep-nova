@@ -76,6 +76,17 @@ type Config struct {
 	// TransportPackages are packages allowed to reference the opaque
 	// ProviderRequest transport edge (the model gateway, Stage 09).
 	TransportPackages []string `json:"transportPackages"`
+	// InternalDependencies is the explicit internal dependency policy: it
+	// maps every classified package directory to exactly the classified
+	// packages its production code is permitted to import directly. An
+	// empty list means no internal dependency is permitted, and a package
+	// missing from the map is a configuration fault — the declaration is
+	// the reviewed decision, never a guess. Validation rejects entries
+	// naming unclassified packages, cmd executables, self-references and
+	// duplicates; the architecture check enforces the policy against the
+	// actual production imports of the repository's source, so the
+	// permitted graph and the real graph cannot drift apart silently.
+	InternalDependencies map[string][]string `json:"internalDependencies"`
 	// Suites names the check suites the repository's workflows aggregate.
 	// The "ci" suite must match requiredChecks exactly, so the default
 	// aggregate and the suite can never drift apart; the "nightly" suite is
@@ -182,6 +193,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("embeds[%q]: package is not classified", dir)
 		}
 	}
+	if err := c.validateInternalDependencies(); err != nil {
+		return err
+	}
 	for module, licence := range c.Dependencies {
 		if !approvedLicences[licence] {
 			return fmt.Errorf("dependencies[%q]: licence %q is not on the approved licence list", module, licence)
@@ -229,6 +243,58 @@ func (c *Config) Validate() error {
 // suiteCI is the suite name whose membership must mirror requiredChecks, so
 // the ordinary pull-request aggregate and the named suite cannot disagree.
 const suiteCI = "ci"
+
+// validateInternalDependencies enforces the internal dependency policy's
+// structural rules: every classified package carries one explicit
+// declaration (an empty list for none), every declared target is itself a
+// classified non-executable package, and no self-reference or duplicate
+// exists. The rule set is deliberately fail-closed: an undeclared package
+// or an unclassified target is an error at load time, never a silent
+// default the architecture check would have to guess.
+func (c *Config) validateInternalDependencies() error {
+	if c.InternalDependencies == nil {
+		return errors.New("internalDependencies must not be empty: declare every classified package's permitted internal imports, an empty list for none")
+	}
+	for dir, profile := range c.Packages {
+		if _, ok := c.InternalDependencies[dir]; !ok {
+			return fmt.Errorf("internalDependencies[%q]: the classified %q package has no dependency declaration; declare its permitted internal imports, an empty list for none", dir, profile)
+		}
+	}
+	for dir, permitted := range c.InternalDependencies {
+		if _, ok := c.Packages[dir]; !ok {
+			return fmt.Errorf("internalDependencies[%q]: package is not classified", dir)
+		}
+		seen := make(map[string]bool, len(permitted))
+		for _, target := range permitted {
+			if target == dir {
+				return fmt.Errorf("internalDependencies[%q]: a package never depends on itself", dir)
+			}
+			if strings.HasPrefix(target, "cmd/") {
+				return fmt.Errorf("internalDependencies[%q]: %q is an executable; nothing may depend on a cmd package", dir, target)
+			}
+			if _, ok := c.Packages[target]; !ok {
+				return fmt.Errorf("internalDependencies[%q]: %q is not a classified package", dir, target)
+			}
+			if seen[target] {
+				return fmt.Errorf("internalDependencies[%q]: %q is declared twice", dir, target)
+			}
+			seen[target] = true
+		}
+	}
+	return nil
+}
+
+// PermittedInternalDeps returns the dependency policy's permit set for one
+// package directory: the classified packages its production code may import
+// directly. A package without a declaration gets an empty set — never nil
+// leniency — so the architecture check can deny everything undeclared.
+func (c *Config) PermittedInternalDeps(dir string) map[string]bool {
+	permitted := make(map[string]bool, len(c.InternalDependencies[dir]))
+	for _, target := range c.InternalDependencies[dir] {
+		permitted[target] = true
+	}
+	return permitted
+}
 
 // validateSuites enforces the suite rules: names use the closed check-name
 // vocabulary, no suite is empty, no check appears twice in one suite, and the
