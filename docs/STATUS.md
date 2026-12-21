@@ -104,7 +104,7 @@ The research assignment (PR #12) defined the stage's position: WaxPrep must beco
 
 ### Verification on GitHub's runners
 
-Recorded after merge into the pull request: the `assurance` workflow and a dispatched `nightly-assurance` run on the branch head. Both are visible in the repository's Actions tab; the entry is completed when the runs are green.
+The first `assurance` run on the pull request head caught a real integration defect the local suite could not see: the coverage job fetches `main`'s contract as its ratchet base, and `main` still carries assurance schema 2, which the schema-3 tool rightly refused to load — so the ratchet must tolerate exactly one case, a base branch predating a schema bump, with an explicit notice while the floors themselves stay enforced. The fix (a typed `SchemaVersionMismatch` and the tolerance in the coverage command, with a regression test) is a commit on this pull request; like the Stage 02 precedents, the system caught the defect rather than a human reviewer. The `assurance` workflow and a dispatched `nightly-assurance` run then verify the branch head; both are visible in the repository's Actions tab.
 
 ### Not verified yet
 

@@ -93,6 +93,21 @@ type Config struct {
 	MaxExceptions int `json:"maxExceptions"`
 }
 
+// SchemaVersionMismatch is the explicit error for an assurance contract whose
+// schema version this package cannot read. It is a distinct type so callers
+// that compare a PR against its base branch can recognise the one tolerated
+// case — a base branch predating a schema bump — and skip the ratchet with a
+// notice instead of guessing from error text.
+type SchemaVersionMismatch struct {
+	Have int
+	Want int
+}
+
+// Error keeps the historical wording so logs remain greppable across stages.
+func (e *SchemaVersionMismatch) Error() string {
+	return fmt.Sprintf("schemaVersion %d is not supported (want %d)", e.Have, e.Want)
+}
+
 // LoadConfigFile reads, strictly decodes and validates the assurance
 // configuration from disk.
 func LoadConfigFile(ctx context.Context, path string) (*Config, error) {
@@ -133,7 +148,7 @@ func (c *Config) Validate() error {
 		return errors.New("config is nil")
 	}
 	if c.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("schemaVersion %d is not supported (want %d)", c.SchemaVersion, SchemaVersion)
+		return &SchemaVersionMismatch{Have: c.SchemaVersion, Want: SchemaVersion}
 	}
 	// Reuse the gate contract rules for the embedded half.
 	embedded := c.Contract

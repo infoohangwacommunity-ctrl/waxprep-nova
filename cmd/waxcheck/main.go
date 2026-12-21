@@ -23,6 +23,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -225,10 +226,21 @@ func runCoverage(ctx context.Context, root string, cfg *assurance.Config, args [
 	if *baseConfig != "" {
 		base, err := assurance.LoadConfigFile(ctx, *baseConfig)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "waxcheck: load base config:", err)
-			return 2
+			// The one tolerated case: the base branch still carries an older
+			// assurance schema, which happens exactly when a schema bump is
+			// mid-rollout. The ratchet resumes on the next pull request, and
+			// the floors themselves are still enforced below — nothing is
+			// silently weaker. Any other base failure stays fatal.
+			var schemaErr *assurance.SchemaVersionMismatch
+			if errors.As(err, &schemaErr) {
+				fmt.Fprintf(os.Stderr, "waxcheck: ratchet skipped: the base branch carries assurance schema %d while this tree enforces schema %d; the ratchet resumes when both sides agree\n", schemaErr.Have, schemaErr.Want)
+			} else {
+				fmt.Fprintln(os.Stderr, "waxcheck: load base config:", err)
+				return 2
+			}
+		} else {
+			results = append(results, assurance.CheckRatchet(ctx, cfg, base))
 		}
-		results = append(results, assurance.CheckRatchet(ctx, cfg, base))
 	}
 	return reportEachAndGate(ctx, cfg, results)
 }

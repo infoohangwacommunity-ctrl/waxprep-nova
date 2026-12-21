@@ -3,6 +3,7 @@ package assurance
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1298,5 +1299,23 @@ var _ = true
 	}
 	if !found {
 		t.Fatal("an unapproved third-party import must be a finding")
+	}
+}
+
+func TestSchemaVersionMismatchIsTyped(t *testing.T) {
+	_, err := DecodeConfig(strings.NewReader(`{"schemaVersion": 2, "requiredChecks": []}`))
+	var schemaErr *SchemaVersionMismatch
+	if !errors.As(err, &schemaErr) {
+		t.Fatalf("decoding an older schema must surface the typed mismatch, got %v", err)
+	}
+	if schemaErr.Have != 2 || schemaErr.Want != SchemaVersion {
+		t.Fatalf("mismatch fields = %d, %d", schemaErr.Have, schemaErr.Want)
+	}
+	if got := schemaErr.Error(); !strings.Contains(got, "schemaVersion 2") {
+		t.Fatalf("error text changed and logs would lose their greppable shape: %q", got)
+	}
+	// A different load failure stays a plain error, not the tolerated case.
+	if errors.As(fmt.Errorf("wrap: %w", errors.New("plain")), &schemaErr) {
+		t.Fatal("unrelated errors must not match the typed mismatch")
 	}
 }
