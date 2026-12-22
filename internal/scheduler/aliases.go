@@ -1,6 +1,12 @@
 package scheduler
 
-import "github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler/internal/schedmodel"
+import (
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/provenance"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler/internal/pgstore"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler/internal/recurrence"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler/internal/schedmodel"
+)
 
 // The scheduler's public API speaks in its own names so the composition
 // root never imports the schedmodel contract package directly. Every
@@ -89,4 +95,64 @@ var (
 // turns.
 func OwnerConcurrencyKey(owner OwnerID) ConcurrencyKey {
 	return schedmodel.OwnerConcurrencyKey(owner)
+}
+
+// The time grammar the public operations accept is re-exported under the
+// package's own names: the grammar package is internal to the scheduler
+// tree, and a caller outside it could not construct the rules the public
+// API takes as parameters without these aliases.
+type (
+	// RuleSet is one schedule revision's complete time grammar.
+	RuleSet = recurrence.RuleSet
+	// Rule is one repeat pattern inside a grammar.
+	Rule = recurrence.Rule
+	// Step is a rule's repeat: every Count units from the start.
+	Step = recurrence.Step
+	// Unit is the unit of a rule's step.
+	Unit = recurrence.Unit
+	// Selectors narrow a period's candidates.
+	Selectors = recurrence.Selectors
+	// WeekdaySelection selects days by weekday inside a period.
+	WeekdaySelection = recurrence.WeekdaySelection
+	// LocalDate is a calendar date without a zone.
+	LocalDate = recurrence.LocalDate
+	// LocalClock is a wall-clock time without a zone.
+	LocalClock = recurrence.LocalClock
+	// LocalDateTime is a calendar date and wall clock without a zone.
+	LocalDateTime = recurrence.LocalDateTime
+)
+
+// The step units a rule's grammar accepts.
+const (
+	// UnitSeconds measures elapsed seconds.
+	UnitSeconds = recurrence.UnitSeconds
+	// UnitMinutes measures elapsed minutes.
+	UnitMinutes = recurrence.UnitMinutes
+	// UnitHours measures elapsed hours.
+	UnitHours = recurrence.UnitHours
+	// UnitDays follows calendar days.
+	UnitDays = recurrence.UnitDays
+	// UnitWeeks follows calendar weeks anchored on the start weekday.
+	UnitWeeks = recurrence.UnitWeeks
+	// UnitMonths follows calendar months, calculated from the original
+	// start so month-end dates never drift.
+	UnitMonths = recurrence.UnitMonths
+	// UnitYears follows calendar years, calculated from the original start.
+	UnitYears = recurrence.UnitYears
+)
+
+// NewPostgresStore re-exports the PostgreSQL store's constructor so the
+// composition root wires the durable store without importing the store
+// package. The governed reveal access is handed down unchanged: the store
+// persists a revision's instruction only through it, and fails closed when
+// the reveal is denied.
+func NewPostgresStore(pool *persistence.Pool, access *provenance.Access) (Store, error) {
+	return pgstore.New(pool, access)
+}
+
+// Migrations re-exports the PostgreSQL store's schema steps, so the
+// composition root appends them to the pool's approved migration list
+// without importing the store package.
+func Migrations() []persistence.Migration {
+	return pgstore.Migrations()
 }

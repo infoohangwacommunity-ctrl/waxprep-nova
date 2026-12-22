@@ -1,6 +1,10 @@
 package scheduler
 
-import "time"
+import (
+	"time"
+
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
+)
 
 // Settings bounds the firing loop and the self-service schedule operations.
 // Every value is a technical policy: how often due schedules are collected,
@@ -39,8 +43,68 @@ type Settings struct {
 	PreviewCount int
 }
 
+// Details for the settings checks. One stable fault code, one fixed technical
+// sentence per defect, so a rejected configuration names its constraint
+// without ever carrying the offending value.
+const (
+	detailSettingsPoll         = "the poll interval must be positive"
+	detailSettingsGrace        = "the recovery grace must be positive"
+	detailSettingsSpread       = "the recovery spread must not be negative"
+	detailSettingsBatch        = "the recovery batch must allow at least one occurrence"
+	detailSettingsOwnerSched   = "the per-owner schedule cap must allow at least one schedule"
+	detailSettingsRules        = "the per-revision rule cap must allow at least one rule"
+	detailSettingsOwnerChanges = "the per-owner change cap must allow at least one change"
+	detailSettingsMinGap       = "the minimum firing gap must be positive"
+	detailSettingsHorizon      = "the recurrence horizon must be positive"
+	detailSettingsUsefulness   = "the default usefulness window must be positive"
+	detailSettingsPreviewCount = "the preview count must allow at least one run"
+)
+
 // Validate rejects settings the firing loop could not run with: every
-// interval must be positive, every batch and limit at least one.
+// interval must be positive (the recovery spread may be zero, because a
+// stagger of zero is a legitimate single-server choice), and every batch,
+// limit and the preview count must allow at least one. Construction fails
+// closed with a SCHED-INVALID-SETTINGS fault.
 func (s Settings) Validate() error {
-	return unwired()
+	if s.Poll <= 0 {
+		return settingsFault(detailSettingsPoll)
+	}
+	if s.RecoveryGrace <= 0 {
+		return settingsFault(detailSettingsGrace)
+	}
+	if s.RecoverySpread < 0 {
+		return settingsFault(detailSettingsSpread)
+	}
+	if s.RecoveryBatch < 1 {
+		return settingsFault(detailSettingsBatch)
+	}
+	if s.MaxSchedulesPerOwner < 1 {
+		return settingsFault(detailSettingsOwnerSched)
+	}
+	if s.MaxRulesPerRevision < 1 {
+		return settingsFault(detailSettingsRules)
+	}
+	if s.MaxOwnerChangesPerDay < 1 {
+		return settingsFault(detailSettingsOwnerChanges)
+	}
+	if s.MinGap <= 0 {
+		return settingsFault(detailSettingsMinGap)
+	}
+	if s.Horizon <= 0 {
+		return settingsFault(detailSettingsHorizon)
+	}
+	if s.UsefulnessWindowDefault <= 0 {
+		return settingsFault(detailSettingsUsefulness)
+	}
+	if s.PreviewCount < 1 {
+		return settingsFault(detailSettingsPreviewCount)
+	}
+	return nil
+}
+
+// settingsFault builds the settings validation fault under the one stable
+// code: settings are configuration, so the fault carries the configuration
+// category.
+func settingsFault(detail string) error {
+	return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detail)
 }

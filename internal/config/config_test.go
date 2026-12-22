@@ -189,6 +189,9 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 	if got := cfg.ProvenanceAccessFile(); got != ".wax/provenance-access.json" {
 		t.Errorf("ProvenanceAccessFile() = %q, want the default access file path", got)
 	}
+	if got := cfg.SecretFileRoot(); got != "secrets" {
+		t.Errorf("SecretFileRoot() = %q, want the default credential root directory", got)
+	}
 	summary := cfg.Summary()
 	for _, want := range []string{
 		"environment=development",
@@ -552,6 +555,15 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 			verify: func(t *testing.T, cfg *Config) {
 				if got := cfg.ProvenanceAccessFile(); got != "assurance/access.json" {
 					t.Errorf("ProvenanceAccessFile() = %q, want the supplied relative path", got)
+				}
+			},
+		},
+		{
+			name: "secrets file root",
+			src:  Map{"WAXPREP_SECRETS_FILE_ROOT": "credentials/prod"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.SecretFileRoot(); got != "credentials/prod" {
+					t.Errorf("SecretFileRoot() = %q, want the supplied relative path", got)
 				}
 			},
 		},
@@ -1626,6 +1638,74 @@ func TestLoadBackgroundLeaseCombinations(t *testing.T) {
 	}
 	if !cfg.Background().Enabled {
 		t.Errorf("Background().Enabled = false, want true")
+	}
+}
+
+// TestLoadSecretFileRootForms pins the credential file-root parser: it
+// accepts the same relative-path forms the provenance access file accepts,
+// stores the cleaned path, and refuses an empty value, parent traversal and
+// absolute paths with a CFG-INVALID-VALUE fault whose detail names the key
+// and the constraint, never the supplied path.
+func TestLoadSecretFileRootForms(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"default form", "secrets", "secrets"},
+		{"nested directory", "credentials/production", "credentials/production"},
+		{"redundant dot cleaned", "./secrets", "secrets"},
+		{"double separator cleaned", "credentials//prod", "credentials/prod"},
+		{"dot-prefixed name is not traversal", "..secrets/keys", "..secrets/keys"},
+	} {
+		cfg, err := Load(context.Background(), devSource(Map{"WAXPREP_SECRETS_FILE_ROOT": row.value}))
+		if err != nil {
+			t.Errorf("%s: Load failed: %v", row.name, err)
+			continue
+		}
+		if got := cfg.SecretFileRoot(); got != row.want {
+			t.Errorf("%s: SecretFileRoot() = %q, want %q", row.name, got, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"parent traversal", "../secrets"},
+		{"parent traversal inside", "secrets/../secrets"},
+		{"parent traversal at the end", "secrets/.."},
+		{"deep parent traversal", "secrets/a/../../keys"},
+		{"absolute path", "/etc/waxprep/secrets"},
+	} {
+		err := loadErr(Map{"WAXPREP_SECRETS_FILE_ROOT": row.value})
+		if err == nil {
+			t.Errorf("%s: Load accepted the credential root path", row.name)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", row.name, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-VALUE" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-VALUE", row.name, got)
+		}
+		if !strings.Contains(f.Detail(), "WAXPREP_SECRETS_FILE_ROOT") {
+			t.Errorf("%s: fault detail %q does not name the key", row.name, f.Detail())
+		}
+		if strings.Contains(f.Detail(), "secrets") {
+			t.Errorf("%s: fault detail %q echoes the supplied path", row.name, f.Detail())
+		}
+	}
+	// The credential-root key sits outside the reserved WAXPREP_SECRET_
+	// namespace on purpose: the reserved spellings stay credentials, skipped
+	// by Load, while the settings key parses as a setting. Both coexist.
+	if _, err := Load(context.Background(), devSource(Map{
+		"WAXPREP_SECRETS_FILE_ROOT":   "operator-secrets",
+		"WAXPREP_SECRET_DATABASE_URL": "material-with-no-config-meaning",
+	})); err != nil {
+		t.Fatalf("Load with the credential-root setting and a reserved credential variable failed: %v", err)
 	}
 }
 

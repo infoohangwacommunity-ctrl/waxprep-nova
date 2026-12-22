@@ -253,6 +253,24 @@ type Provenance struct {
 	AccessFile string
 }
 
+// Secrets holds the credential-acquisition configuration, following the
+// same small-section precedent. The credential material itself never
+// passes through this package: the setting below names only where the
+// production file source looks for it.
+type Secrets struct {
+	// FileRoot is the directory the file source resolves every credential
+	// requirement's file location against, when the deployment
+	// environment's acquisition policy requires the file source. It is a
+	// cleaned relative path below the process working directory with no
+	// parent-directory segment, so the configuration cannot point the
+	// credential loader outside the deployment tree. The reserved
+	// WAXPREP_SECRET_ variables carry the material itself when the
+	// environment source is allowed; this key deliberately sits outside
+	// that reserved namespace so one key can never be read as both a
+	// setting and a credential.
+	FileRoot string
+}
+
 // Config is the validated, immutable application configuration produced by
 // Load. It contains value copies only, so two loads of the same source yield
 // independent values. There is deliberately no setter: settings never change
@@ -267,6 +285,7 @@ type Config struct {
 	background Background
 	scheduler  Scheduler
 	provenance Provenance
+	secrets    Secrets
 
 	// levelName is the canonical level token the log level was parsed
 	// from; Summary renders it instead of re-deriving it.
@@ -363,6 +382,10 @@ func (c *Config) Scheduler() Scheduler { return c.scheduler }
 // ProvenanceAccessFile returns the owner-governed reveal allow list's path,
 // cleaned to a relative path below the process working directory.
 func (c *Config) ProvenanceAccessFile() string { return c.provenance.AccessFile }
+
+// SecretFileRoot returns the credential file source's root directory,
+// cleaned to a relative path below the process working directory.
+func (c *Config) SecretFileRoot() string { return c.secrets.FileRoot }
 
 // Summary renders the safe operational summary of the configuration, one
 // line per section: environment, log level, telemetry (an enabled endpoint

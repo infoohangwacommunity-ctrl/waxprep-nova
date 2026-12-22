@@ -73,6 +73,15 @@ const (
 	envNameSchedPreview      = "WAXPREP_SCHEDULER_PREVIEW_COUNT"
 
 	envNameProvenanceAccess = "WAXPREP_PROVENANCE_ACCESS_FILE"
+
+	// envNameSecretFileRoot sits deliberately outside the reserved
+	// WAXPREP_SECRET_ credential namespace: Load skips every key carrying
+	// that prefix before parsing (the prefix belongs to internal/secrets
+	// material), and the environment source maps a credential named
+	// file-root onto exactly the prefixed spelling, so a settings key inside
+	// the reserved prefix could never be parsed and would collide with a
+	// credential. The plural keeps the two vocabularies disjoint.
+	envNameSecretFileRoot = "WAXPREP_SECRETS_FILE_ROOT"
 )
 
 // Log-level token constants: the declared level vocabulary of
@@ -155,6 +164,7 @@ const (
 	defaultSchedulerOwnerChanges  = 50
 	defaultSchedulerPreviewCount  = 3
 	defaultProvenanceAccessFile   = ".wax/provenance-access.json"
+	defaultSecretsFileRoot        = "secrets"
 )
 
 // defaultQueueName is the name of the shared lane every job kind lands in
@@ -309,6 +319,9 @@ func newBuilder() *builder {
 			provenance: Provenance{
 				AccessFile: defaultProvenanceAccessFile,
 			},
+			secrets: Secrets{
+				FileRoot: defaultSecretsFileRoot,
+			},
 			levelName: levelTokenInfo,
 		},
 		seen: make(map[string]bool),
@@ -395,6 +408,8 @@ func (b *builder) apply(key, value string) error {
 		return b.applyIntSetting(envNameSchedPreview, value, minSchedulerPreviewCount, maxSchedulerPreviewCount, &b.cfg.scheduler.PreviewCount)
 	case envNameProvenanceAccess:
 		return b.applyProvenanceAccessFile(value)
+	case envNameSecretFileRoot:
+		return b.applySecretFileRoot(value)
 	default:
 		return faults.New(faults.CategoryConfiguration, codeUnknownSetting, settingDetail(key, "is not a recognised setting in the "+Prefix+" namespace"))
 	}
@@ -598,6 +613,34 @@ func (b *builder) applyProvenanceAccessFile(value string) error {
 			settingDetail(envNameProvenanceAccess, "must be a relative path, not an absolute path"))
 	}
 	b.cfg.provenance.AccessFile = cleaned
+	return nil
+}
+
+// applySecretFileRoot parses WAXPREP_SECRETS_FILE_ROOT as the credential
+// file source's root directory: a non-empty relative path below the process
+// working directory, with no parent-directory segment anywhere in the
+// supplied value, so the configuration cannot point the credential loader
+// outside the deployment tree. The cleaned path is what the configuration
+// stores, mirroring the provenance access file's parser exactly, because the
+// two paths obey the same confinement rule and two spellings of one root
+// must not become two different roots.
+func (b *builder) applySecretFileRoot(value string) error {
+	if value == "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameSecretFileRoot, "must be a non-empty relative directory path"))
+	}
+	for _, segment := range strings.Split(value, pathSeparator) {
+		if segment == parentDirSegment {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameSecretFileRoot, "must be a relative path without a parent-directory segment"))
+		}
+	}
+	cleaned := path.Clean(value)
+	if path.IsAbs(cleaned) {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameSecretFileRoot, "must be a relative path, not an absolute path"))
+	}
+	b.cfg.secrets.FileRoot = cleaned
 	return nil
 }
 
