@@ -360,6 +360,11 @@ type Store interface {
 	RecoverLapsed(ctx context.Context, req RecoverRequest) (repeated int, uncertain int, err error)
 	// Depth returns the number of pending jobs per queue.
 	Depth(ctx context.Context, req DepthRequest) (map[Queue]int, error)
+	// HasActiveConcurrency reports whether any pending or running job
+	// carries the concurrency key. The scheduler's overlap policy consults it
+	// through the dispatcher adapter before queueing a new turn behind an
+	// active one.
+	HasActiveConcurrency(ctx context.Context, key string) (bool, error)
 	// OldestWait returns the earliest RunAt among pending jobs of the given
 	// queues and whether any exists.
 	OldestWait(ctx context.Context, req DepthRequest) (time.Time, bool, error)

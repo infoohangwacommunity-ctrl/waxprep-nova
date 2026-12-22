@@ -238,11 +238,14 @@ type Turn struct {
 	// OccurrenceID makes the dispatch idempotent: the same occurrence
 	// handed off twice becomes one job.
 	OccurrenceID OccurrenceID
-	// Owner names whose turn it is, so the concurrency key can hold
-	// overlapping turns.
+	// Owner names whose turn it is.
 	Owner OwnerID
 	// Due is the planned run instant.
 	Due time.Time
+	// ConcurrencyKey is the key the overlap policy decided on: the owner's
+	// key to queue the turn behind an active one, or empty to run alongside
+	// one. The dispatcher adapter copies it to the job verbatim.
+	ConcurrencyKey ConcurrencyKey
 }
 
 // Dispatcher is the consumer-owned capability the scheduler needs from
