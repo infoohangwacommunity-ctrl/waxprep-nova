@@ -1,0 +1,282 @@
+Understood. All decisions are made, and we build our own engine. This is the complete Stage 05 design: no implementation, nothing run, and I'm taking your word that the current tree is green.
+
+# 1. Final decisions
+
+| Topic | Decision |
+| --- | --- |
+| Job engine | Our own |
+| Scheduler and recurrence engine | Our own, so `rrule-go` is dropped |
+| Database | PostgreSQL, pulled into Stage 05 for jobs and schedules only |
+| Driver | `pgx/v5`; writing our own database protocol and security code would be a poor risk |
+| Migrations, backoff | Our own |
+| IDs, time testing, timezones | Standard library: `uuid`, `testing/synctest`, `time/tzdata` |
+| Stage 04 | Merged; `STATUS.md` gets updated in the Stage 05 change |
+
+# 2. The rule against hardcoding
+
+The system never lists what students can schedule.
+
+- **What to do** is free-form content that only the intelligence interprets, at the moment it runs.
+- **When to do it** is built from small composable time parts, not a menu of phrases.
+- **The engine** never reads, compares or branches on the instruction.
+
+Job states such as `running` or `failed` are technical states, which your engineering rules allow.
+
+There is also no "reminder type" or "quiz type". A scheduled tutoring turn is one general mechanism.
+
+# 3. Package layout
+
+| Package | Owns | May import |
+| --- | --- | --- |
+| `internal/persistence` | Connection pool, transactions, migration runner | config, secrets, faults, logging, runtime |
+| `internal/jobs` | Registry, queue, workers, leases, retries | persistence, faults, logging, runtime |
+| `internal/jobs/internal/pgstore` | Job SQL | persistence, faults |
+| `internal/scheduler` | Schedules, occurrences, recovery, handoff | persistence, faults, logging, runtime, provenance |
+| `internal/scheduler/internal/recurrence` | Pure time calculation | faults |
+| `internal/scheduler/internal/pgstore` | Schedule SQL | persistence, faults, provenance |
+
+The scheduler never imports jobs. It declares a small `Dispatcher` interface, and composition adapts jobs to it.
+
+The private store packages share their types through further private packages where needed, so there are no import cycles. Every new package is declared in `.wax/assurance.json`.
+
+# 4. The job engine
+
+## A job record
+
+| Field | Purpose |
+| --- | --- |
+| ID | Time-ordered UUID |
+| Kind, payload version | Which handler decodes it |
+| Payload | IDs and technical values only |
+| Queue, priority | Which workers take it, and in what order |
+| State, run at, deadline | Where it is and when it matters |
+| Attempts, maximum | Retry budget |
+| Fence | Increases on every claim, never goes back |
+| Lease owner, lease expiry | Who holds it |
+| Idempotency key | Unique per kind |
+| Concurrency key | Usually the owner |
+| Effect started | Whether an irreversible step began |
+| Cancel requested | Cooperative stop |
+| Trace context, fault code, timestamps | Diagnosis |
+
+A second table records every attempt.
+
+## Registration
+
+Composition registers each kind before start, and the registry is then frozen. Each registration has a typed payload, a decoder per version, a handler and a policy: timeout, retries, backoff, queue and effect safety.
+
+Startup fails on duplicates, missing policy or student content in a payload. Reusing an idempotency key with a different payload is an error.
+
+## Handler results
+
+| Result | Meaning |
+| --- | --- |
+| Done | Succeeded, including "nothing needed sending" |
+| Snooze | Run again later without spending an attempt, within a limit |
+| Fault | The engine follows its retry advice |
+
+## State changes
+
+| From | Event | To |
+| --- | --- | --- |
+| pending | claimed | running |
+| pending | cancelled or past deadline | cancelled or expired |
+| running | done | succeeded |
+| running | retryable fault, attempts left | pending |
+| running | permanent fault or attempts exhausted | failed |
+| running | snooze or graceful release | pending, attempt refunded |
+| running | cancel observed | cancelled |
+| running | lease lapsed, safe to repeat | pending |
+| running | lease lapsed, unsafe to repeat | uncertain |
+| failed or uncertain | deliberate requeue | pending |
+
+## Claiming
+
+1. A worker asks only when it has a free slot.
+2. In one short transaction, it picks the highest-priority due job of a kind it knows.
+3. It uses `FOR UPDATE SKIP LOCKED`.
+4. It skips any concurrency key already running; a partial unique index enforces this across servers.
+5. It sets the lease, raises the fence and counts the attempt.
+6. The handler runs **outside** the transaction.
+
+## Leases
+
+- Default lease 30s, renewed every 10s by a separate goroutine.
+- A worker that can't renew cancels its handler before expiry.
+- Every renewal and completion must match the job ID and fence.
+- The database clock decides expiry.
+- A reaper recovers lapsed leases; any number of servers can run it safely.
+
+## Retries
+
+The delay is random between zero and an exponentially growing, capped ceiling. A recommended delay from the fault is always respected. Unknown or unclassified faults are not retried.
+
+The engine records **why** it cancelled a handler: timeout, shutdown, lost lease or user cancellation. Each therefore gets the right outcome.
+
+## Safe effects
+
+| Declaration | After a crash |
+| --- | --- |
+| Repeatable | Run again |
+| Keyed | Run again with the same downstream key |
+| Once only | Run again only if the effect never started; otherwise `uncertain` |
+
+A once-only handler records "effect started" before acting. The system gives at-least-once execution, not magical exactly-once delivery.
+
+# 5. The scheduler
+
+## One time grammar
+
+A schedule holds one or more rules, minus any exclusions.
+
+| Part | Meaning |
+| --- | --- |
+| Start | Local date and time |
+| Zone | Named timezone |
+| Step | A number and a unit, or none for one time |
+| Selectors | Months, days of month, weekdays with position, hours, minutes |
+| Set position | For example, the last match in each period |
+| Bounds | End date or maximum count |
+| Exclusions and extras | Skipped or added times |
+
+The parts combine freely. "Weekdays at 7 and Saturdays at 10" is two rules. "Last working day each month" is a monthly step, a weekday selector and a last position.
+
+Seconds, minutes and hours measure **elapsed time**. Days and larger follow the **local calendar**.
+
+## Calculating the next time
+
+For elapsed rules, count whole steps from the start. For calendar rules:
+
+1. Jump close to the current period.
+2. Calculate that period from the original start, never from the previous result, so month-end dates don't drift.
+3. Apply the selectors, sort, then apply the set position.
+4. Turn local times into instants.
+5. Remove exclusions and duplicates.
+6. Return the first instant after the reference time.
+
+The search is bounded. A rule that can never fire, such as 30 February, is rejected at creation.
+
+## Daylight saving
+
+Read the zone's offsets on both sides of the local time, then check which candidates convert back to it.
+
+- **One match:** use it.
+- **Two:** fire once, at the earlier.
+- **None:** move forward by the gap.
+
+Store local intent and the zone. Recalculate future instants when timezone data changes.
+
+## Records
+
+| Record | Holds |
+| --- | --- |
+| Schedule | Owner, state, current revision, next due, counts, policies |
+| Revision | Rules and instruction, never edited in place |
+| Occurrence | Schedule, revision, due time, state |
+
+Schedule states are active, paused, completed and cancelled. Occurrence states are recorded, dispatched and skipped, each skip with a technical reason.
+
+The instruction is kept as opaque model-derived content. Only the scheduler's store is added to the governed reveal list. Jobs carry just the occurrence, schedule and revision IDs.
+
+## Firing and handoff
+
+1. In one transaction, lock a due schedule, write the occurrence and advance the next due time.
+2. Dispatch a job keyed by the occurrence ID.
+3. Mark it dispatched.
+
+A recovery pass repeats steps 2 and 3 for unfinished occurrences. The key makes repetition safe, and schedule plus due time is unique.
+
+## Missed runs and overlaps
+
+| Policy | Options |
+| --- | --- |
+| After downtime | Run once late (default), skip, or run all up to a cap |
+| Usefulness window | Too-late runs are recorded as skipped |
+| Previous run still active | Skip (default), queue one, or allow |
+
+Recovery uses the normal firing loop, in batches, with a small random spread.
+
+# 6. How students use it
+
+The model gets general operations: create, list, change, pause, resume and cancel. No phrase matching exists anywhere.
+
+1. The model turns the request into rules plus an instruction.
+2. Code validates the structure and limits.
+3. It returns the next few run times.
+4. The tutor confirms them naturally.
+5. Commit saves the exact proposal that was shown.
+
+Missing time or timezone means the tutor asks. A request the grammar can't express gets an honest answer.
+
+**Adaptive schedules:** a running tutoring turn can use these same operations. If a student says "space my revision out as I improve", the intelligence decides the next date each time. No spacing rules are written into the engine. A key derived from the job stops retries creating duplicates.
+
+Default limits are settings: a 15-minute minimum gap, 20 active schedules per owner, and caps on rules, horizon and self-made changes.
+
+# 7. Runtime integration
+
+**Start:** health, persistence, jobs, scheduler. **Stop:** the reverse.
+
+- Worker loops get their own context, not the startup one.
+- On shutdown, claiming stops at once.
+- Workers keep about 3s of the drain budget to release jobs and close the database.
+- A stubborn handler is abandoned, and its lease recovers it.
+- A failed database or stalled loop withdraws readiness, not liveness.
+
+Background execution is an explicit setting. When enabled, a database is required; there is no silent in-memory fallback. The database URL comes through `internal/secrets`.
+
+**Settings:** enabled flag, slots, queues, lease, heartbeat, polling, batch size, drain reserve, retention and schedule limits. Invalid combinations fail startup, such as a heartbeat longer than a lease.
+
+**Telemetry:** queue depth, oldest wait, schedule lag, duration, retries, lost leases, failures and uncertain jobs. No student IDs or content.
+
+**Housekeeping:** pruning old records runs as a job on the engine itself. Every owner has a "delete all" operation for Stage 08. Ownership checks are built in now; Stage 07 supplies real identity.
+
+# 8. Tests and acceptance
+
+| Area | Must prove |
+| --- | --- |
+| Store contract | Memory test store and PostgreSQL behave the same |
+| Crashes | Every handoff and completion point recovers |
+| Concurrency | Stale fences are rejected; concurrency keys hold across servers |
+| Time | Gaps, overlaps, leap days, month ends, all missed-run policies |
+| Recurrence | Fuzzed rules only move forward and always terminate |
+| Formats | Fixed examples for every payload and rule version |
+| Privacy | Instruction text never reaches logs, errors, metrics or job payloads |
+| Shutdown | Finishes within budget under load |
+
+Database tests run against a real PostgreSQL service in CI, with no skipped tests. This includes test evidence and coverage. The assurance tool or workflow audit gets extended if either can't support that. Coverage and mutation floors are set from measured results.
+
+# 9. Build order
+
+1. Documents, dependency approvals and package declarations.
+2. Persistence and migrations.
+3. Time calculation and state rules, tests first.
+4. Job store, then workers and leases.
+5. Schedule store, then firing and handoff.
+6. Composition, settings and telemetry.
+7. Crash, load and independent adversarial review.
+
+A test-only job kind proves the full path. Real tutoring turns arrive with Stages 12 and 14.
+
+# 10. Text for your documents
+
+**Decisions log**
+
+- 2026-12-22: Stage 05 uses its own job, scheduling and recurrence engine.
+- 2026-12-22: PostgreSQL and `pgx/v5` are approved early, limited to persistence basics and Stage 05 tables; Stage 06 keeps the wider database design.
+- 2026-12-22: Scheduler and jobs stay separate, connected by an idempotent handoff.
+- 2026-12-22: Execution is at-least-once, with fenced leases and declared effect safety.
+- 2026-12-22: The scheduler stores instructions as opaque content; job payloads carry no student content.
+
+**Dependencies:** `pgx/v5` is MIT. Record its transitive modules and their licences from the real module graph when it's added.
+
+# 11. Instruction for your coding agent
+
+> Implement Stage 05 from this design, on `stage05/` branches. Read `AGENTS.md` and the project guide first. Record the decisions above and update `STATUS.md`. Follow the build order and write tests first. Don't classify student meaning with words or patterns. Don't weaken any gate to make a check pass. Report what was and wasn't verified. Don't merge your own pull request.
+
+# 12. Limits to remember
+
+- This design isn't implemented or proven yet.
+- Outside WhatsApp's 24-hour window, a scheduled message needs an approved template. Stage 14 and 15 must handle that.
+- Time triggers are covered. "After my next lesson" is an event trigger and needs a later stage.
+
+That's the whole of Stage 05, boss. Save this message and give it to whoever builds it.
