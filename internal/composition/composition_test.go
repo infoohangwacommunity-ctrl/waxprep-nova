@@ -108,7 +108,7 @@ const (
 	testBackgroundOn          = "true"
 	testEnvironmentProduction = "production"
 	testEnvProvenanceAccess   = "WAXPREP_PROVENANCE_ACCESS_FILE"
-	testAccessFile            = "internal/composition/testdata/composition-test-access.json"
+	testAccessFile            = "testdata/composition-test-access.json"
 	testAccessContent         = `{"allow": []}`
 	testSecretDatabaseURL     = "WAXPREP_SECRET_DATABASE_URL"
 	testDatabaseURLUnused     = "postgres://composition-test-unused@127.0.0.1:1/unused?sslmode=disable"
