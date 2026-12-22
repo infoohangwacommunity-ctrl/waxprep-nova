@@ -52,6 +52,8 @@ jobs:
         run: go test -run '^$' -fuzz 'FuzzWorkflowYAML' -fuzztime 2m ./internal/assurance
       - name: Fuzz the asset scanner
         run: go test -run '^$' -fuzz 'FuzzAssetScan' -fuzztime 2m ./internal/assurance
+      - name: Fuzz the assurance-contract decoder
+        run: go test -run '^$' -fuzz 'FuzzDecodeConfig' -fuzztime 2m ./internal/assurance
       - name: Fuzz the configuration loader
         run: go test -run '^$' -fuzz 'FuzzLoad' -fuzztime 2m ./internal/config
       - name: Fuzz the fault classifier
