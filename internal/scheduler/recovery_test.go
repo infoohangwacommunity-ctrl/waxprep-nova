@@ -1,8 +1,10 @@
 // The recovery tests prove the at-least-once handoff: the startup pass
 // finishes what a previous process left recorded, a dispatch that failed at
-// fire time is re-dispatched once the grace has passed, the pass staggers
-// full batches with the injected spread, a dispatcher that refuses everything
-// ends the pass instead of looping, and a cancelled context ends it at once.
+// fire time is re-dispatched once the grace has passed, the pass settles a
+// stale due the way the fire path would when it reaches one the fire path has
+// not decided yet, the pass staggers full batches with the injected spread, a
+// dispatcher that refuses everything ends the pass instead of looping, and a
+// cancelled context ends it at once.
 
 package scheduler
 
@@ -63,6 +65,45 @@ func TestRecoveryStartupPassFinishesHandoffs(t *testing.T) {
 	}
 	if states := h.occurrenceStates(t, schedule.ID); states[OccurrenceDispatched] != 1 {
 		t.Fatalf("occurrence states = %v, want one dispatched", states)
+	}
+}
+
+// TestRecoveryAppliesTheUsefulnessWindow proves the pass cannot dispatch a due
+// the window has already expired. A recorded occurrence is not evidence the
+// fire path admitted it, because the fire path records before it decides, so a
+// pass that reaches the occurrence first has to settle it the way the fire path
+// would. Without that, a fire tick delayed past the grace — a slow host, a
+// loaded runner — hands a stale due to the dispatcher that the window exists to
+// refuse, and the two paths disagree on the same occurrence.
+func TestRecoveryAppliesTheUsefulnessWindow(t *testing.T) {
+	h := buildService(t, harnessParts{})
+	schedule := h.seedSchedule(t, testOwnerAna, hourlyRules(), h.now().Add(time.Hour),
+		RevisionPolicies{})
+	createdAt := h.now().Add(-2 * h.service.settings.RecoveryGrace)
+	staleDue := h.now().Add(-2 * time.Hour)
+	recorded := h.seedRecorded(t, schedule, staleDue, createdAt)
+	h.mustStart(t)
+	waitFor(t, "the pass settled the stale recorded occurrence", waitBudget, func() bool {
+		return len(h.store.skipMarks()) == 1
+	})
+	if turns := h.fake.dispatchedTurns(); len(turns) != 0 {
+		t.Fatalf("the recovery pass dispatched %d turns for a due %v old against a %v window, "+
+			"want none", len(turns), h.now().Sub(staleDue),
+			h.service.settings.UsefulnessWindowDefault)
+	}
+	// The mark is matched on the occurrence rather than through the harness's
+	// due index: the seeded occurrence entered the store directly, the way a
+	// previous process's would, so it never passed the recording store's fire.
+	marks := h.store.skipMarks()
+	if len(marks) != 1 || marks[0].id != recorded.ID || marks[0].reason != SkipUsefulness {
+		t.Fatalf("skip marks = %+v, want the seeded occurrence %v skipped for usefulness",
+			marks, recorded.ID)
+	}
+	if states := h.occurrenceStates(t, schedule.ID); states[OccurrenceSkipped] != 1 {
+		t.Fatalf("occurrence states = %v, want the recovered occurrence skipped", states)
+	}
+	if got := h.getSchedule(t, schedule.ID).FiredCount; got != 0 {
+		t.Fatalf("fired count after the window's skip = %d, want 0", got)
 	}
 }
 

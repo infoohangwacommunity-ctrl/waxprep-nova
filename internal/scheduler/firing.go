@@ -427,10 +427,13 @@ func (s *Service) sleepSpread(ctx context.Context) bool {
 // other policy under the owner's key. The key is the whole guarantee the
 // recovery needs — background execution holds one running job per key, so a
 // recovered turn can never run alongside the owner's active one whatever the
-// fire-time probe answered. No active-turn probe runs here: the occurrence
-// was admitted for dispatch at fire time, and finishing an admitted handoff
-// late once is the at-least-once contract. It reports whether the occurrence
-// reached dispatched, the progress signal that bounds the pass's rounds.
+// fire-time probe answered. No active-turn probe runs here: finishing an
+// admitted handoff late once is the at-least-once contract. The usefulness
+// window does apply, because a recorded occurrence is not proof of admission
+// — the fire path records before it decides, so a pass that reaches an
+// occurrence the fire path has not settled yet must not dispatch a due the
+// window has already expired. It reports whether the occurrence reached
+// dispatched, the progress signal that bounds the pass's rounds.
 func (s *Service) recoverOccurrence(ctx context.Context, occurrence Occurrence, now time.Time) bool {
 	schedule, err := s.store.Get(ctx, occurrence.ScheduleID)
 	if err != nil {
@@ -451,6 +454,14 @@ func (s *Service) recoverOccurrence(ctx context.Context, occurrence Occurrence, 
 			return false
 		}
 		s.storeFailed(ctx, eventRecoveryFailed, err)
+		return false
+	}
+	// The window the fire path would have applied, on the pass's own instant.
+	// Settling the occurrence here keeps the two paths' verdicts identical
+	// whichever of them reached the occurrence first.
+	window := effectiveWindow(revision.UsefulnessWindow, s.settings.UsefulnessWindowDefault)
+	if now.Sub(occurrence.Due) > window {
+		s.skipOccurrence(ctx, occurrence.ID, SkipUsefulness)
 		return false
 	}
 	key := OwnerConcurrencyKey(schedule.Owner)
