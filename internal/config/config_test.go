@@ -115,6 +115,80 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 	if lifecycle.StopTimeout != 20*time.Second {
 		t.Errorf("Lifecycle().StopTimeout = %v, want 20s", lifecycle.StopTimeout)
 	}
+	background := cfg.Background()
+	if background.Enabled {
+		t.Errorf("Background().Enabled = true, want false")
+	}
+	if background.Slots != 4 {
+		t.Errorf("Background().Slots = %d, want 4", background.Slots)
+	}
+	if len(background.Queues) != 1 || background.Queues[0] != "default" {
+		t.Errorf("Background().Queues = %v, want the single default queue", background.Queues)
+	}
+	if background.Lease != 30*time.Second {
+		t.Errorf("Background().Lease = %v, want 30s", background.Lease)
+	}
+	if background.Heartbeat != 10*time.Second {
+		t.Errorf("Background().Heartbeat = %v, want 10s", background.Heartbeat)
+	}
+	if background.Poll != time.Second {
+		t.Errorf("Background().Poll = %v, want 1s", background.Poll)
+	}
+	if background.Batch != 50 {
+		t.Errorf("Background().Batch = %d, want 50", background.Batch)
+	}
+	if background.DrainReserve != 3*time.Second {
+		t.Errorf("Background().DrainReserve = %v, want 3s", background.DrainReserve)
+	}
+	if background.Retention != 168*time.Hour {
+		t.Errorf("Background().Retention = %v, want 168h", background.Retention)
+	}
+	if background.MaintenanceInterval != time.Hour {
+		t.Errorf("Background().MaintenanceInterval = %v, want 1h", background.MaintenanceInterval)
+	}
+	if background.BackoffBase != 5*time.Second {
+		t.Errorf("Background().BackoffBase = %v, want 5s", background.BackoffBase)
+	}
+	if background.BackoffCap != 10*time.Minute {
+		t.Errorf("Background().BackoffCap = %v, want 10m", background.BackoffCap)
+	}
+	if background.SnoozeLimit != 10 {
+		t.Errorf("Background().SnoozeLimit = %d, want 10", background.SnoozeLimit)
+	}
+	scheduler := cfg.Scheduler()
+	if scheduler.MinGap != 15*time.Minute {
+		t.Errorf("Scheduler().MinGap = %v, want 15m", scheduler.MinGap)
+	}
+	if scheduler.MaxSchedulesPerOwner != 20 {
+		t.Errorf("Scheduler().MaxSchedulesPerOwner = %d, want 20", scheduler.MaxSchedulesPerOwner)
+	}
+	if scheduler.MaxRulesPerRevision != 8 {
+		t.Errorf("Scheduler().MaxRulesPerRevision = %d, want 8", scheduler.MaxRulesPerRevision)
+	}
+	if scheduler.Horizon != 8760*time.Hour {
+		t.Errorf("Scheduler().Horizon = %v, want 8760h", scheduler.Horizon)
+	}
+	if scheduler.UsefulnessWindow != time.Hour {
+		t.Errorf("Scheduler().UsefulnessWindow = %v, want 1h", scheduler.UsefulnessWindow)
+	}
+	if scheduler.RecoveryGrace != 30*time.Second {
+		t.Errorf("Scheduler().RecoveryGrace = %v, want 30s", scheduler.RecoveryGrace)
+	}
+	if scheduler.RecoveryBatch != 100 {
+		t.Errorf("Scheduler().RecoveryBatch = %d, want 100", scheduler.RecoveryBatch)
+	}
+	if scheduler.RecoverySpread != 5*time.Second {
+		t.Errorf("Scheduler().RecoverySpread = %v, want 5s", scheduler.RecoverySpread)
+	}
+	if scheduler.MaxOwnerChangesPerDay != 50 {
+		t.Errorf("Scheduler().MaxOwnerChangesPerDay = %d, want 50", scheduler.MaxOwnerChangesPerDay)
+	}
+	if scheduler.PreviewCount != 3 {
+		t.Errorf("Scheduler().PreviewCount = %d, want 3", scheduler.PreviewCount)
+	}
+	if got := cfg.ProvenanceAccessFile(); got != ".wax/provenance-access.json" {
+		t.Errorf("ProvenanceAccessFile() = %q, want the default access file path", got)
+	}
 	summary := cfg.Summary()
 	for _, want := range []string{
 		"environment=development",
@@ -124,6 +198,7 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 		"startup_timeout=30s",
 		"drain_timeout=15s",
 		"stop_timeout=20s",
+		"background=disabled slots=4 queues=1",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("Summary() = %q, missing %q", summary, want)
@@ -263,6 +338,223 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "background enabled",
+			src:  Map{"WAXPREP_BACKGROUND_ENABLED": "true"},
+			verify: func(t *testing.T, cfg *Config) {
+				if !cfg.Background().Enabled {
+					t.Errorf("Background().Enabled = false, want true")
+				}
+			},
+		},
+		{
+			name: "background slots",
+			src:  Map{"WAXPREP_BACKGROUND_SLOTS": "16"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().Slots; got != 16 {
+					t.Errorf("Background().Slots = %d, want 16", got)
+				}
+			},
+		},
+		{
+			name: "background queues",
+			src:  Map{"WAXPREP_BACKGROUND_QUEUES": "default, maintenance"},
+			verify: func(t *testing.T, cfg *Config) {
+				want := []string{"default", "maintenance"}
+				if got := cfg.Background().Queues; !slices.Equal(got, want) {
+					t.Errorf("Background().Queues = %v, want %v", got, want)
+				}
+			},
+		},
+		{
+			name: "background lease",
+			src:  Map{"WAXPREP_BACKGROUND_LEASE": "2m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().Lease; got != 2*time.Minute {
+					t.Errorf("Background().Lease = %v, want 2m", got)
+				}
+			},
+		},
+		{
+			name: "background heartbeat",
+			src:  Map{"WAXPREP_BACKGROUND_LEASE": "2m", "WAXPREP_BACKGROUND_HEARTBEAT": "45s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().Heartbeat; got != 45*time.Second {
+					t.Errorf("Background().Heartbeat = %v, want 45s", got)
+				}
+			},
+		},
+		{
+			name: "background poll",
+			src:  Map{"WAXPREP_BACKGROUND_POLL": "2s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().Poll; got != 2*time.Second {
+					t.Errorf("Background().Poll = %v, want 2s", got)
+				}
+			},
+		},
+		{
+			name: "background batch",
+			src:  Map{"WAXPREP_BACKGROUND_BATCH": "25"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().Batch; got != 25 {
+					t.Errorf("Background().Batch = %d, want 25", got)
+				}
+			},
+		},
+		{
+			name: "background drain reserve",
+			src:  Map{"WAXPREP_BACKGROUND_DRAIN_RESERVE": "10s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().DrainReserve; got != 10*time.Second {
+					t.Errorf("Background().DrainReserve = %v, want 10s", got)
+				}
+			},
+		},
+		{
+			name: "background retention",
+			src:  Map{"WAXPREP_BACKGROUND_RETENTION": "72h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().Retention; got != 72*time.Hour {
+					t.Errorf("Background().Retention = %v, want 72h", got)
+				}
+			},
+		},
+		{
+			name: "background maintenance interval",
+			src:  Map{"WAXPREP_BACKGROUND_MAINTENANCE_INTERVAL": "6h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().MaintenanceInterval; got != 6*time.Hour {
+					t.Errorf("Background().MaintenanceInterval = %v, want 6h", got)
+				}
+			},
+		},
+		{
+			name: "background backoff base",
+			src:  Map{"WAXPREP_BACKGROUND_BACKOFF_BASE": "30s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().BackoffBase; got != 30*time.Second {
+					t.Errorf("Background().BackoffBase = %v, want 30s", got)
+				}
+			},
+		},
+		{
+			name: "background backoff cap",
+			src:  Map{"WAXPREP_BACKGROUND_BACKOFF_CAP": "1h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().BackoffCap; got != time.Hour {
+					t.Errorf("Background().BackoffCap = %v, want 1h", got)
+				}
+			},
+		},
+		{
+			name: "background snooze limit",
+			src:  Map{"WAXPREP_BACKGROUND_SNOOZE_LIMIT": "3"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Background().SnoozeLimit; got != 3 {
+					t.Errorf("Background().SnoozeLimit = %d, want 3", got)
+				}
+			},
+		},
+		{
+			name: "scheduler min gap",
+			src:  Map{"WAXPREP_SCHEDULER_MIN_GAP": "30m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().MinGap; got != 30*time.Minute {
+					t.Errorf("Scheduler().MinGap = %v, want 30m", got)
+				}
+			},
+		},
+		{
+			name: "scheduler max schedules",
+			src:  Map{"WAXPREP_SCHEDULER_MAX_SCHEDULES_PER_OWNER": "5"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().MaxSchedulesPerOwner; got != 5 {
+					t.Errorf("Scheduler().MaxSchedulesPerOwner = %d, want 5", got)
+				}
+			},
+		},
+		{
+			name: "scheduler max rules",
+			src:  Map{"WAXPREP_SCHEDULER_MAX_RULES_PER_REVISION": "2"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().MaxRulesPerRevision; got != 2 {
+					t.Errorf("Scheduler().MaxRulesPerRevision = %d, want 2", got)
+				}
+			},
+		},
+		{
+			name: "scheduler horizon",
+			src:  Map{"WAXPREP_SCHEDULER_HORIZON": "4380h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().Horizon; got != 4380*time.Hour {
+					t.Errorf("Scheduler().Horizon = %v, want 4380h", got)
+				}
+			},
+		},
+		{
+			name: "scheduler usefulness window",
+			src:  Map{"WAXPREP_SCHEDULER_USEFULNESS_WINDOW": "30m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().UsefulnessWindow; got != 30*time.Minute {
+					t.Errorf("Scheduler().UsefulnessWindow = %v, want 30m", got)
+				}
+			},
+		},
+		{
+			name: "scheduler recovery grace",
+			src:  Map{"WAXPREP_SCHEDULER_RECOVERY_GRACE": "1m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().RecoveryGrace; got != time.Minute {
+					t.Errorf("Scheduler().RecoveryGrace = %v, want 1m", got)
+				}
+			},
+		},
+		{
+			name: "scheduler recovery batch",
+			src:  Map{"WAXPREP_SCHEDULER_RECOVERY_BATCH": "64"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().RecoveryBatch; got != 64 {
+					t.Errorf("Scheduler().RecoveryBatch = %d, want 64", got)
+				}
+			},
+		},
+		{
+			name: "scheduler recovery spread",
+			src:  Map{"WAXPREP_SCHEDULER_RECOVERY_SPREAD": "10s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().RecoverySpread; got != 10*time.Second {
+					t.Errorf("Scheduler().RecoverySpread = %v, want 10s", got)
+				}
+			},
+		},
+		{
+			name: "scheduler owner changes",
+			src:  Map{"WAXPREP_SCHEDULER_MAX_OWNER_CHANGES_PER_DAY": "10"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().MaxOwnerChangesPerDay; got != 10 {
+					t.Errorf("Scheduler().MaxOwnerChangesPerDay = %d, want 10", got)
+				}
+			},
+		},
+		{
+			name: "scheduler preview count",
+			src:  Map{"WAXPREP_SCHEDULER_PREVIEW_COUNT": "5"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Scheduler().PreviewCount; got != 5 {
+					t.Errorf("Scheduler().PreviewCount = %d, want 5", got)
+				}
+			},
+		},
+		{
+			name: "provenance access file",
+			src:  Map{"WAXPREP_PROVENANCE_ACCESS_FILE": "assurance/access.json"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.ProvenanceAccessFile(); got != "assurance/access.json" {
+					t.Errorf("ProvenanceAccessFile() = %q, want the supplied relative path", got)
+				}
+			},
+		},
 	}
 	for _, row := range rows {
 		cfg, err := Load(context.Background(), devSource(row.src))
@@ -327,6 +619,9 @@ func TestLoadDuplicateSettingFaults(t *testing.T) {
 		{"WAXPREP_ENV=development", "WAXPREP_ENV=production"},
 		{"WAXPREP_ENV=development", "WAXPREP_LOG_LEVEL=info", "WAXPREP_ENV=test"},
 		{"WAXPREP_LOG_LEVEL=info", "WAXPREP_LOG_LEVEL=warn"},
+		{"WAXPREP_ENV=development", "WAXPREP_BACKGROUND_SLOTS=8", "WAXPREP_BACKGROUND_SLOTS=16"},
+		{"WAXPREP_ENV=development", "WAXPREP_SCHEDULER_HORIZON=4380h", "WAXPREP_SCHEDULER_HORIZON=8760h"},
+		{"WAXPREP_PROVENANCE_ACCESS_FILE=.wax/one.json", "WAXPREP_PROVENANCE_ACCESS_FILE=.wax/two.json"},
 	}
 	for _, src := range sources {
 		err := loadErr(src)
@@ -420,6 +715,60 @@ func TestLoadInvalidValueFaults(t *testing.T) {
 		{"health empty host", "WAXPREP_HEALTH_ADDRESS", ":9999"},
 		{"health empty port", "WAXPREP_HEALTH_ADDRESS", "example.com:"},
 		{"health named port", "WAXPREP_HEALTH_ADDRESS", "127.0.0.1:metrics"},
+		{"bool parse background enabled", "WAXPREP_BACKGROUND_ENABLED", "affirmative"},
+		{"int parse background slots", "WAXPREP_BACKGROUND_SLOTS", "four"},
+		{"slots below range", "WAXPREP_BACKGROUND_SLOTS", "0"},
+		{"slots above range", "WAXPREP_BACKGROUND_SLOTS", "257"},
+		{"duration parse background lease", "WAXPREP_BACKGROUND_LEASE", "short"},
+		{"lease above range", "WAXPREP_BACKGROUND_LEASE", "2h"},
+		{"duration parse background heartbeat", "WAXPREP_BACKGROUND_HEARTBEAT", "often"},
+		{"heartbeat above range", "WAXPREP_BACKGROUND_HEARTBEAT", "20m"},
+		{"duration parse background poll", "WAXPREP_BACKGROUND_POLL", "whenever"},
+		{"poll above range", "WAXPREP_BACKGROUND_POLL", "10m"},
+		{"int parse background batch", "WAXPREP_BACKGROUND_BATCH", "dozens"},
+		// The below-range probes use -1 where the bound text itself contains
+		// the digit zero, so the value-echo check cannot false-positive on the
+		// fixed constraint phrase.
+		{"batch below range", "WAXPREP_BACKGROUND_BATCH", "-1"},
+		{"batch above range", "WAXPREP_BACKGROUND_BATCH", "1001"},
+		{"duration parse background drain reserve", "WAXPREP_BACKGROUND_DRAIN_RESERVE", "quickly"},
+		{"drain reserve above range", "WAXPREP_BACKGROUND_DRAIN_RESERVE", "30m"},
+		{"duration parse background retention", "WAXPREP_BACKGROUND_RETENTION", "forever"},
+		{"retention above range", "WAXPREP_BACKGROUND_RETENTION", "2161h"},
+		{"duration parse background maintenance interval", "WAXPREP_BACKGROUND_MAINTENANCE_INTERVAL", "rarely"},
+		{"maintenance interval above range", "WAXPREP_BACKGROUND_MAINTENANCE_INTERVAL", "169h"},
+		{"duration parse background backoff base", "WAXPREP_BACKGROUND_BACKOFF_BASE", "later"},
+		{"backoff base above range", "WAXPREP_BACKGROUND_BACKOFF_BASE", "2h"},
+		{"duration parse background backoff cap", "WAXPREP_BACKGROUND_BACKOFF_CAP", "eventually"},
+		{"backoff cap above range", "WAXPREP_BACKGROUND_BACKOFF_CAP", "48h"},
+		{"int parse background snooze limit", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "few"},
+		{"snooze limit below range", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "-1"},
+		{"snooze limit above range", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "1001"},
+		{"duration parse scheduler min gap", "WAXPREP_SCHEDULER_MIN_GAP", "never"},
+		{"min gap above range", "WAXPREP_SCHEDULER_MIN_GAP", "48h"},
+		{"int parse scheduler max schedules", "WAXPREP_SCHEDULER_MAX_SCHEDULES_PER_OWNER", "many"},
+		{"max schedules below range", "WAXPREP_SCHEDULER_MAX_SCHEDULES_PER_OWNER", "-1"},
+		{"max schedules above range", "WAXPREP_SCHEDULER_MAX_SCHEDULES_PER_OWNER", "1001"},
+		{"int parse scheduler max rules", "WAXPREP_SCHEDULER_MAX_RULES_PER_REVISION", "several"},
+		{"max rules below range", "WAXPREP_SCHEDULER_MAX_RULES_PER_REVISION", "0"},
+		{"max rules above range", "WAXPREP_SCHEDULER_MAX_RULES_PER_REVISION", "65"},
+		{"duration parse scheduler horizon", "WAXPREP_SCHEDULER_HORIZON", "someday"},
+		{"horizon above range", "WAXPREP_SCHEDULER_HORIZON", "87601h"},
+		{"duration parse scheduler usefulness window", "WAXPREP_SCHEDULER_USEFULNESS_WINDOW", "late"},
+		{"usefulness window above range", "WAXPREP_SCHEDULER_USEFULNESS_WINDOW", "48h"},
+		{"duration parse scheduler recovery grace", "WAXPREP_SCHEDULER_RECOVERY_GRACE", "soon"},
+		{"recovery grace above range", "WAXPREP_SCHEDULER_RECOVERY_GRACE", "2h"},
+		{"int parse scheduler recovery batch", "WAXPREP_SCHEDULER_RECOVERY_BATCH", "lots"},
+		{"recovery batch below range", "WAXPREP_SCHEDULER_RECOVERY_BATCH", "-1"},
+		{"recovery batch above range", "WAXPREP_SCHEDULER_RECOVERY_BATCH", "1001"},
+		{"duration parse scheduler recovery spread", "WAXPREP_SCHEDULER_RECOVERY_SPREAD", "eventually"},
+		{"recovery spread above range", "WAXPREP_SCHEDULER_RECOVERY_SPREAD", "10m"},
+		{"int parse scheduler owner changes", "WAXPREP_SCHEDULER_MAX_OWNER_CHANGES_PER_DAY", "plenty"},
+		{"owner changes below range", "WAXPREP_SCHEDULER_MAX_OWNER_CHANGES_PER_DAY", "-1"},
+		{"owner changes above range", "WAXPREP_SCHEDULER_MAX_OWNER_CHANGES_PER_DAY", "10001"},
+		{"int parse scheduler preview count", "WAXPREP_SCHEDULER_PREVIEW_COUNT", "some"},
+		{"preview count below range", "WAXPREP_SCHEDULER_PREVIEW_COUNT", "-1"},
+		{"preview count above range", "WAXPREP_SCHEDULER_PREVIEW_COUNT", "21"},
 	}
 	for _, row := range rows {
 		err := loadErr(Map{row.key: row.value})
@@ -454,6 +803,19 @@ func TestLoadZeroDurationsRejected(t *testing.T) {
 		"WAXPREP_STARTUP_TIMEOUT",
 		"WAXPREP_DRAIN_TIMEOUT",
 		"WAXPREP_STOP_TIMEOUT",
+		"WAXPREP_BACKGROUND_LEASE",
+		"WAXPREP_BACKGROUND_HEARTBEAT",
+		"WAXPREP_BACKGROUND_POLL",
+		"WAXPREP_BACKGROUND_DRAIN_RESERVE",
+		"WAXPREP_BACKGROUND_RETENTION",
+		"WAXPREP_BACKGROUND_MAINTENANCE_INTERVAL",
+		"WAXPREP_BACKGROUND_BACKOFF_BASE",
+		"WAXPREP_BACKGROUND_BACKOFF_CAP",
+		"WAXPREP_SCHEDULER_MIN_GAP",
+		"WAXPREP_SCHEDULER_HORIZON",
+		"WAXPREP_SCHEDULER_USEFULNESS_WINDOW",
+		"WAXPREP_SCHEDULER_RECOVERY_GRACE",
+		"WAXPREP_SCHEDULER_RECOVERY_SPREAD",
 	} {
 		err := loadErr(Map{key: "0s"})
 		if err == nil {
@@ -877,7 +1239,8 @@ func TestSummaryExactLines(t *testing.T) {
 		"log_level=warn\n" +
 		"telemetry=disabled\n" +
 		"health_address=0.0.0.0:8080\n" +
-		"lifecycle=startup_timeout=5s drain_timeout=4s stop_timeout=3s"
+		"lifecycle=startup_timeout=5s drain_timeout=4s stop_timeout=3s\n" +
+		"background=disabled slots=4 queues=1"
 	if got := cfg.Summary(); got != want {
 		t.Errorf("Summary() = %q, want %q", got, want)
 	}
@@ -945,6 +1308,20 @@ func TestLoadIndependentConfigs(t *testing.T) {
 	telemetry.QueueLimit = 999999
 	if first.Telemetry().QueueLimit != 1024 {
 		t.Errorf("mutating an accessor copy changed the Config: %d", first.Telemetry().QueueLimit)
+	}
+	background := first.Background()
+	background.Slots = 999
+	if first.Background().Slots != 4 {
+		t.Errorf("mutating an accessor copy changed the Config: %d", first.Background().Slots)
+	}
+	background.Queues[0] = "mutated"
+	if first.Background().Queues[0] != "default" {
+		t.Errorf("mutating the accessor's queue list changed the Config: %v", first.Background().Queues)
+	}
+	scheduler := first.Scheduler()
+	scheduler.MaxSchedulesPerOwner = 999999
+	if first.Scheduler().MaxSchedulesPerOwner != 20 {
+		t.Errorf("mutating an accessor copy changed the Config: %d", first.Scheduler().MaxSchedulesPerOwner)
 	}
 	if first.Summary() != second.Summary() {
 		t.Errorf("same source produced different summaries: %q vs %q", first.Summary(), second.Summary())
@@ -1028,6 +1405,278 @@ func TestLoadSkipsReservedSecretsNamespace(t *testing.T) {
 	}
 }
 
+// TestLoadQueuesListForms pins the bespoke queue-list parser: the list is
+// comma-separated, every name is trimmed and stored verbatim otherwise, and
+// an empty list, an empty name or a duplicate name is refused. The fault
+// detail names the key and the constraint, never the queue names themselves.
+func TestLoadQueuesListForms(t *testing.T) {
+	accepted := []struct {
+		name  string
+		value string
+		want  []string
+	}{
+		{"single queue", "default", []string{"default"}},
+		{"two queues", "default, maintenance", []string{"default", "maintenance"}},
+		{"trimmed values", " default ,maintenance ,\tnightly\t", []string{"default", "maintenance", "nightly"}},
+		{"lone lane with a dash", "night-shift", []string{"night-shift"}},
+	}
+	for _, row := range accepted {
+		cfg, err := Load(context.Background(), devSource(Map{"WAXPREP_BACKGROUND_QUEUES": row.value}))
+		if err != nil {
+			t.Errorf("%s: Load failed: %v", row.name, err)
+			continue
+		}
+		if got := cfg.Background().Queues; !slices.Equal(got, row.want) {
+			t.Errorf("%s: Background().Queues = %v, want %v", row.name, got, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		value string
+	}{
+		{"empty list", ""},
+		{"empty name", "default,,maintenance"},
+		{"leading comma", ",default"},
+		{"trailing comma", "default,"},
+		{"only blanks", "   "},
+		{"duplicate name", "default, maintenance, default"},
+		{"duplicate after trim", "default,maintenance ,  default"},
+	} {
+		err := loadErr(Map{"WAXPREP_BACKGROUND_QUEUES": row.value})
+		if err == nil {
+			t.Errorf("%s: Load accepted the queue list", row.name)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", row.name, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-VALUE" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-VALUE", row.name, got)
+		}
+		if !strings.Contains(f.Detail(), "WAXPREP_BACKGROUND_QUEUES") {
+			t.Errorf("%s: fault detail %q does not name the key", row.name, f.Detail())
+		}
+	}
+	// The duplicate fault hides the duplicated name, like every value fault.
+	err := loadErr(Map{"WAXPREP_BACKGROUND_QUEUES": "alpha,alpha"})
+	if err == nil {
+		t.Fatal("Load accepted a duplicated queue name")
+	}
+	var f *faults.Fault
+	if !errors.As(err, &f) {
+		t.Fatalf("error %v is not a *faults.Fault", err)
+	}
+	if strings.Contains(f.Detail(), "alpha") {
+		t.Errorf("fault detail %q echoes the duplicated queue name", f.Detail())
+	}
+}
+
+// TestLoadProvenanceAccessFileForms pins the bespoke access-file parser: a
+// non-empty relative path below the working directory, with no
+// parent-directory segment anywhere in the supplied value, cleaned before it
+// is stored. A traversal or an absolute path is refused because either would
+// move the governed reveal allow list outside the deployment tree, and the
+// fault detail names the key and the constraint, never the path.
+func TestLoadProvenanceAccessFileForms(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"default form", ".wax/provenance-access.json", ".wax/provenance-access.json"},
+		{"nested directory", ".wax/assurance/access.json", ".wax/assurance/access.json"},
+		{"redundant dot cleaned", "./.wax/provenance-access.json", ".wax/provenance-access.json"},
+		{"double separator cleaned", ".wax//provenance-access.json", ".wax/provenance-access.json"},
+		{"dot-prefixed name is not traversal", "..wax/access.json", "..wax/access.json"},
+	} {
+		cfg, err := Load(context.Background(), devSource(Map{"WAXPREP_PROVENANCE_ACCESS_FILE": row.value}))
+		if err != nil {
+			t.Errorf("%s: Load failed: %v", row.name, err)
+			continue
+		}
+		if got := cfg.ProvenanceAccessFile(); got != row.want {
+			t.Errorf("%s: ProvenanceAccessFile() = %q, want %q", row.name, got, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"parent traversal", "../secrets.json"},
+		{"parent traversal inside", ".wax/../secrets.json"},
+		{"parent traversal at the end", "secrets/.."},
+		{"deep parent traversal", ".wax/a/../../secrets.json"},
+		{"absolute path", "/etc/waxprep/access.json"},
+	} {
+		err := loadErr(Map{"WAXPREP_PROVENANCE_ACCESS_FILE": row.value})
+		if err == nil {
+			t.Errorf("%s: Load accepted the access file path", row.name)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", row.name, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-VALUE" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-VALUE", row.name, got)
+		}
+		if !strings.Contains(f.Detail(), "WAXPREP_PROVENANCE_ACCESS_FILE") {
+			t.Errorf("%s: fault detail %q does not name the key", row.name, f.Detail())
+		}
+		if strings.Contains(f.Detail(), "secrets.json") {
+			t.Errorf("%s: fault detail %q echoes the supplied path", row.name, f.Detail())
+		}
+	}
+}
+
+// TestLoadBackgroundLeaseCombinations pins the cross-field lease discipline:
+// the heartbeat and the drain reserve must each stay strictly shorter than
+// the lease, the fault names the offending key, the lease key and the
+// constraint, and it never names the configured values. The rules are
+// deliberately not special-cased on the enabled flag: the defaults satisfy
+// them, and a disabled section carrying an impossible combination still
+// fails closed.
+func TestLoadBackgroundLeaseCombinations(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		key  string
+		src  Map
+	}{
+		{"heartbeat equal to lease when enabled", "WAXPREP_BACKGROUND_HEARTBEAT", Map{
+			"WAXPREP_BACKGROUND_ENABLED":   "true",
+			"WAXPREP_BACKGROUND_LEASE":     "30s",
+			"WAXPREP_BACKGROUND_HEARTBEAT": "30s",
+		}},
+		{"heartbeat above lease when enabled", "WAXPREP_BACKGROUND_HEARTBEAT", Map{
+			"WAXPREP_BACKGROUND_ENABLED":   "true",
+			"WAXPREP_BACKGROUND_LEASE":     "10s",
+			"WAXPREP_BACKGROUND_HEARTBEAT": "45s",
+		}},
+		{"drain reserve equal to lease when enabled", "WAXPREP_BACKGROUND_DRAIN_RESERVE", Map{
+			"WAXPREP_BACKGROUND_ENABLED":       "true",
+			"WAXPREP_BACKGROUND_LEASE":         "30s",
+			"WAXPREP_BACKGROUND_DRAIN_RESERVE": "30s",
+		}},
+		{"drain reserve above lease when enabled", "WAXPREP_BACKGROUND_DRAIN_RESERVE", Map{
+			"WAXPREP_BACKGROUND_ENABLED":       "true",
+			"WAXPREP_BACKGROUND_LEASE":         "10s",
+			"WAXPREP_BACKGROUND_HEARTBEAT":     "5s",
+			"WAXPREP_BACKGROUND_DRAIN_RESERVE": "25s",
+		}},
+		{"heartbeat above lease while disabled", "WAXPREP_BACKGROUND_HEARTBEAT", Map{
+			"WAXPREP_BACKGROUND_LEASE":     "10s",
+			"WAXPREP_BACKGROUND_HEARTBEAT": "45s",
+		}},
+		{"drain reserve above lease while disabled", "WAXPREP_BACKGROUND_DRAIN_RESERVE", Map{
+			"WAXPREP_BACKGROUND_LEASE":         "10s",
+			"WAXPREP_BACKGROUND_HEARTBEAT":     "5s",
+			"WAXPREP_BACKGROUND_DRAIN_RESERVE": "25s",
+		}},
+	} {
+		err := loadErr(devSource(row.src))
+		if err == nil {
+			t.Errorf("%s: Load accepted the combination", row.name)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", row.name, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-COMBINATION" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-COMBINATION", row.name, got)
+		}
+		if got := f.Category(); got != faults.CategoryConfiguration {
+			t.Errorf("%s: fault category = %s, want configuration", row.name, got)
+		}
+		if !strings.Contains(f.Detail(), row.key) {
+			t.Errorf("%s: fault detail %q does not name the offending key %q", row.name, f.Detail(), row.key)
+		}
+		if !strings.Contains(f.Detail(), "WAXPREP_BACKGROUND_LEASE") {
+			t.Errorf("%s: fault detail %q does not name WAXPREP_BACKGROUND_LEASE", row.name, f.Detail())
+		}
+		if !strings.Contains(f.Detail(), "must be shorter than") {
+			t.Errorf("%s: fault detail %q does not state the constraint", row.name, f.Detail())
+		}
+		if strings.Contains(f.Detail(), "45s") || strings.Contains(f.Detail(), "25s") {
+			t.Errorf("%s: fault detail %q echoes a configured value", row.name, f.Detail())
+		}
+	}
+	// The defaults validate while background execution stays disabled, and a
+	// combination just inside the limit validates when enabled: the rules are
+	// strict inequalities, not fences one cannot stand on.
+	cfg, err := Load(context.Background(), devSource(Map{}))
+	if err != nil {
+		t.Fatalf("Load of the default background section failed: %v", err)
+	}
+	if cfg.Background().Enabled {
+		t.Errorf("Background().Enabled = true, want the default false")
+	}
+	cfg, err = Load(context.Background(), devSource(Map{
+		"WAXPREP_BACKGROUND_ENABLED":       "true",
+		"WAXPREP_BACKGROUND_HEARTBEAT":     "29s",
+		"WAXPREP_BACKGROUND_DRAIN_RESERVE": "29s",
+	}))
+	if err != nil {
+		t.Fatalf("Load with heartbeat and drain reserve just under the lease failed: %v", err)
+	}
+	if !cfg.Background().Enabled {
+		t.Errorf("Background().Enabled = false, want true")
+	}
+}
+
+// TestLoadUnknownNewSectionKeysFault pins the fail-closed vocabulary of the
+// new sections: a misspelled background, scheduler or provenance key is an
+// unknown setting and never a silent ignore, whatever the value.
+func TestLoadUnknownNewSectionKeysFault(t *testing.T) {
+	for _, key := range []string{
+		"WAXPREP_BACKGROUND_ENABLE",
+		"WAXPREP_BACKGROUND_QUEUE",
+		"WAXPREP_BACKGROUND_SNOOZE",
+		"WAXPREP_SCHEDULER_MINGAP",
+		"WAXPREP_SCHEDULER_RECOVERY_GRACE_PERIOD",
+		"WAXPREP_PROVENANCE_ACCESS",
+	} {
+		err := loadErr(devSource(Map{key: "1"}))
+		if err == nil {
+			t.Errorf("%s: Load accepted an unknown key", key)
+			continue
+		}
+		if code, ok := faults.CodeOf(err); !ok || code != "CFG-UNKNOWN-SETTING" {
+			t.Errorf("%s: fault code = %v, want CFG-UNKNOWN-SETTING", key, code)
+		}
+	}
+}
+
+// TestSummaryRendersBackgroundFacts pins what the background section
+// contributes to the summary: the enabled flag, the worker slot count and
+// the queue count, and nothing else from the section — no queue name, and no
+// path of any kind.
+func TestSummaryRendersBackgroundFacts(t *testing.T) {
+	cfg, err := Load(context.Background(), devSource(Map{
+		"WAXPREP_BACKGROUND_ENABLED": "true",
+		"WAXPREP_BACKGROUND_SLOTS":   "8",
+		"WAXPREP_BACKGROUND_QUEUES":  "default, maintenance",
+	}))
+	if err != nil {
+		t.Fatalf("Load of an enabled background section failed: %v", err)
+	}
+	summary := cfg.Summary()
+	if !strings.Contains(summary, "background=enabled slots=8 queues=2") {
+		t.Errorf("Summary() = %q, missing the background facts", summary)
+	}
+	if strings.Contains(summary, "maintenance") {
+		t.Errorf("Summary() = %q renders a queue name, which is not a summary fact", summary)
+	}
+	if strings.Contains(summary, ".wax") {
+		t.Errorf("Summary() = %q renders a path, which is not a summary fact", summary)
+	}
+}
+
 func TestLoadCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -1078,6 +1727,11 @@ func FuzzLoad(f *testing.F) {
 	f.Add("WAXPREP_TELEMETRY_QUEUE", "2048", "WAXPREP_TELEMETRY_BATCH", "512")
 	f.Add("WAXPREP_HEALTH_ADDRESS", "127.0.0.1:19190", "WAXPREP_STARTUP_TIMEOUT", "30s")
 	f.Add("WAXPREP_DRAIN_TIMEOUT", "15s", "WAXPREP_STOP_TIMEOUT", "20s")
+	f.Add("WAXPREP_BACKGROUND_ENABLED", "true", "WAXPREP_BACKGROUND_QUEUES", "default, maintenance")
+	f.Add("WAXPREP_BACKGROUND_HEARTBEAT", "10s", "WAXPREP_BACKGROUND_LEASE", "30s")
+	f.Add("WAXPREP_BACKGROUND_SLOTS", "4", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "10")
+	f.Add("WAXPREP_SCHEDULER_MIN_GAP", "15m", "WAXPREP_SCHEDULER_HORIZON", "8760h")
+	f.Add("WAXPREP_SCHEDULER_PREVIEW_COUNT", "3", "WAXPREP_PROVENANCE_ACCESS_FILE", ".wax/provenance-access.json")
 	f.Add("WAXPREP_TELEMETRY_ENDPOIN", "https://collector.example", "WAXPREP_", "")
 	f.Add("PATH", "/usr/bin", "HOME", "/home/operator")
 	f.Add("WAXPREP_ENV", "staging", "WAXPREP_TELEMETRY_SAMPLE", "nan")

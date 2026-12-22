@@ -151,17 +151,122 @@ type Lifecycle struct {
 	StopTimeout time.Duration
 }
 
+// Background holds the background execution configuration: whether this
+// process runs the background worker at all, how many worker slots it runs,
+// which queues it drains, and the lease, heartbeat, retry and retention
+// budgets that keep claimed work from being lost or executed twice. Every
+// field is parsed and validated even when background execution is disabled,
+// so a typo or a bad value can never pass silently behind a disabled
+// section.
+type Background struct {
+	// Enabled reports whether background execution is switched on. When it
+	// is false the process runs without the background worker and its
+	// database; the rest of the section still parses and validates.
+	Enabled bool
+	// Slots is the number of concurrent handler runs; work is claimed only
+	// while a slot is free, so the slot count bounds the worker's
+	// parallelism and its database footprint.
+	Slots int
+	// Queues lists the queue names the background workers claim work from,
+	// each named once. The names are technical identifiers the job kinds
+	// register under, not content.
+	Queues []string
+	// Lease is how long one claim holds a job before a reaper may hand the
+	// job to another worker; the database clock decides expiry.
+	Lease time.Duration
+	// Heartbeat is the lease renewal interval; it must stay strictly shorter
+	// than the lease so a single missed renewal cannot already lapse the
+	// claim.
+	Heartbeat time.Duration
+	// Poll is the claimer's tick: how long a worker with a free slot waits
+	// between claim attempts once a pass comes back empty.
+	Poll time.Duration
+	// Batch bounds how many jobs one poll tick may claim at once.
+	Batch int
+	// DrainReserve is the part of the stop budget held back after the drain
+	// deadline, for releasing claimed jobs and closing the store; it must
+	// stay strictly shorter than the lease.
+	DrainReserve time.Duration
+	// Retention is how long finished job records survive before the
+	// maintenance pass prunes them.
+	Retention time.Duration
+	// MaintenanceInterval is how often the engine self-enqueues its
+	// maintenance pass.
+	MaintenanceInterval time.Duration
+	// BackoffBase is the ceiling the retry backoff grows from when a fault
+	// carries no recommended delay of its own.
+	BackoffBase time.Duration
+	// BackoffCap is the upper bound the exponential backoff growth never
+	// passes.
+	BackoffCap time.Duration
+	// SnoozeLimit bounds how many times one job may defer itself in a row
+	// before it fails instead of deferring again.
+	SnoozeLimit int
+}
+
+// Scheduler holds the schedule service configuration: the firing discipline
+// limits (minimum gap, horizon, usefulness window) and the caps that keep an
+// owner from filling the store (active schedules, rules per revision,
+// self-made changes per day), plus the recovery pass budgets. Every field is
+// parsed and validated whatever the background section says, so a typo or a
+// bad value can never pass silently.
+type Scheduler struct {
+	// MinGap is the smallest allowed distance between two firings of one
+	// schedule; a schedule that would fire twice within it is rejected.
+	MinGap time.Duration
+	// Horizon bounds how far into the future the recurrence grammar searches
+	// for the next occurrence of a schedule.
+	Horizon time.Duration
+	// UsefulnessWindow is the default window past its due time within which
+	// an occurrence is still worth running; a later one is recorded as
+	// skipped instead of executed.
+	UsefulnessWindow time.Duration
+	// RecoveryGrace bounds how far back the recovery pass looks for
+	// occurrences a previous process left dispatched but unfinished.
+	RecoveryGrace time.Duration
+	// RecoverySpread is the random delay window the recovery pass staggers
+	// its re-dispatches within, so recovering servers do not stampede.
+	RecoverySpread time.Duration
+	// MaxSchedulesPerOwner caps how many active schedules one owner may
+	// hold.
+	MaxSchedulesPerOwner int
+	// MaxRulesPerRevision caps how many rules one schedule revision may
+	// carry.
+	MaxRulesPerRevision int
+	// RecoveryBatch bounds how many occurrences one recovery pass step
+	// handles.
+	RecoveryBatch int
+	// MaxOwnerChangesPerDay caps how many schedule revisions one owner may
+	// create per day.
+	MaxOwnerChangesPerDay int
+	// PreviewCount is how many upcoming run times a preview returns.
+	PreviewCount int
+}
+
+// Provenance holds the provenance boundary configuration, following the
+// small single-field section precedent of Health.
+type Provenance struct {
+	// AccessFile is the owner-governed reveal allow list's location: a
+	// cleaned relative path below the process working directory with no
+	// parent-directory segment, so the configuration cannot point the
+	// boundary at a file outside the deployment tree.
+	AccessFile string
+}
+
 // Config is the validated, immutable application configuration produced by
 // Load. It contains value copies only, so two loads of the same source yield
 // independent values. There is deliberately no setter: settings never change
 // mid-operation, and a configuration change takes effect only through a
 // controlled restart.
 type Config struct {
-	env       Environment
-	logging   Logging
-	telemetry Telemetry
-	health    Health
-	lifecycle Lifecycle
+	env        Environment
+	logging    Logging
+	telemetry  Telemetry
+	health     Health
+	lifecycle  Lifecycle
+	background Background
+	scheduler  Scheduler
+	provenance Provenance
 
 	// levelName is the canonical level token the log level was parsed
 	// from; Summary renders it instead of re-deriving it.
@@ -241,14 +346,39 @@ func (c *Config) Health() Health { return c.health }
 // Lifecycle returns the startup and shutdown budgets.
 func (c *Config) Lifecycle() Lifecycle { return c.lifecycle }
 
+// Background returns the background execution configuration. The queue list
+// is copied, so a caller holding the returned section can never mutate the
+// configuration through it.
+func (c *Config) Background() Background {
+	background := c.background
+	queues := make([]string, len(background.Queues))
+	copy(queues, background.Queues)
+	background.Queues = queues
+	return background
+}
+
+// Scheduler returns the schedule service configuration.
+func (c *Config) Scheduler() Scheduler { return c.scheduler }
+
+// ProvenanceAccessFile returns the owner-governed reveal allow list's path,
+// cleaned to a relative path below the process working directory.
+func (c *Config) ProvenanceAccessFile() string { return c.provenance.AccessFile }
+
 // Summary renders the safe operational summary of the configuration, one
 // line per section: environment, log level, telemetry (an enabled endpoint
-// reduced to scheme://host, never userinfo or path), health address and the
-// three lifecycle budgets as durations. It renders no other values.
+// reduced to scheme://host, never userinfo or path), health address, the
+// three lifecycle budgets as durations, and the background section's
+// enabled flag, worker slot count and queue count. It renders no other
+// values: no queue name, no path, and none of the secret material that does
+// not exist in a configuration in the first place.
 func (c *Config) Summary() string {
 	telemetry := "telemetry=disabled"
 	if c.telemetry.Enabled {
 		telemetry = "telemetry=enabled endpoint=" + c.endpointDisplay
+	}
+	background := "background=disabled"
+	if c.background.Enabled {
+		background = "background=enabled"
 	}
 	lines := []string{
 		"environment=" + string(c.env),
@@ -257,6 +387,7 @@ func (c *Config) Summary() string {
 		"health_address=" + c.health.Address,
 		fmt.Sprintf("lifecycle=startup_timeout=%s drain_timeout=%s stop_timeout=%s",
 			c.lifecycle.StartupTimeout, c.lifecycle.DrainTimeout, c.lifecycle.StopTimeout),
+		fmt.Sprintf("%s slots=%d queues=%d", background, c.background.Slots, len(c.background.Queues)),
 	}
 	return strings.Join(lines, lineSeparator)
 }
