@@ -887,6 +887,12 @@ func TestNextAfterStrictlyAfter(t *testing.T) {
 		utc(2026, time.January, 3, 9, 0, 0), limits)
 	assertNext(t, "just before an occurrence", rs, utc(2026, time.January, 2, 8, 59, 59),
 		utc(2026, time.January, 2, 9, 0, 0), limits)
+	// The same strictness, asserted inline: the boundary itself must never be
+	// returned as the next occurrence.
+	got, ok, err := rs.NextAfter(utc(2026, time.January, 2, 9, 0, 0), limits)
+	if err != nil || !ok || !got.Equal(utc(2026, time.January, 3, 9, 0, 0)) {
+		t.Fatalf("next after an occurrence got (%v, %v, %v), want 2026-01-03 09:00", got, ok, err)
+	}
 }
 
 // TestHorizonBounds pins the horizon: an occurrence past the reference plus
