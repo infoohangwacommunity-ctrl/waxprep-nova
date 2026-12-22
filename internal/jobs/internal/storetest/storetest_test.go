@@ -20,7 +20,7 @@ func TestContractAgainstMemoryStore(t *testing.T) {
 	// The suite and the store share one clock, so the store's own lease
 	// judgements agree with the suite's reference time.
 	now := func() time.Time { return time.Now().UTC() }
-	factory := func(t *testing.T) StorePair {
+	factory := func(t TB) StorePair {
 		t.Helper()
 		store, err := memstore.New(now)
 		if err != nil {

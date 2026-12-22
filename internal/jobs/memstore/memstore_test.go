@@ -23,7 +23,7 @@ func TestContractAgainstMemoryStore(t *testing.T) {
 	// The suite and the store share one clock, so the store's own lease
 	// judgements agree with the suite's reference time.
 	now := func() time.Time { return time.Now().UTC() }
-	storetest.RunContract(t, func(t *testing.T) storetest.StorePair {
+	storetest.RunContract(t, func(t storetest.TB) storetest.StorePair {
 		store, err := memstore.New(now)
 		if err != nil {
 			t.Fatalf("construct memory store: %v", err)

@@ -7,8 +7,11 @@
 // docs/ARCHITECTURE.md, for the internal/jobs tree.
 //
 // It does not own: store behaviour (each store owns its own), the engine
-// (internal/jobs owns it), or any storage medium — the suite is pure test
-// code and carries no production dependency beyond the model types.
+// (internal/jobs owns it), or any storage medium — the suite carries no
+// production dependency beyond the model types, and it reports through
+// its own TB interface, the exact testing surface it needs, so the
+// package holds no testing import while *testing.T satisfies TB
+// structurally.
 //
 // The suite is honest about what a single-process store can prove: a memory
 // pair reports the same instance as its peer, so the cross-instance tests
@@ -27,7 +30,6 @@ import (
 	"context"
 	"errors"
 	"strconv"
-	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +60,59 @@ const (
 	leaseLapsed = -time.Second
 )
 
+// TB is the testing surface the suite needs from its caller: the exact
+// subset of *testing.T the contract exercises, declared here so this
+// package stays a plain production package with no testing import while
+// *testing.T satisfies the interface structurally. Helper keeps every
+// failure attributed to the line that reported it; Fatal and Fatalf fail
+// the running test (the suite's broken expectations and the pair
+// factories' construction faults); Errorf records a failure without
+// stopping (the pool factory reports a failed teardown that way); and
+// Cleanup defers a function to the end of the caller's test, which is how
+// the pair factories hand the stores they build to the test's lifetime.
+type TB interface {
+	Helper()
+	Fatal(args ...any)
+	Fatalf(format string, args ...any)
+	Errorf(format string, args ...any)
+	Cleanup(f func())
+}
+
+// sectionTB is the TB one contract section reports through: every failure
+// carries the section's name, the way the subtests this suite used to run
+// carried their names into test output. Helper and Cleanup pass straight
+// through, so failure attribution and test-owned cleanup stay with the
+// caller's test.
+type sectionTB struct {
+	TB
+	name string
+}
+
+// section scopes tb's failures under the section's name: the sections run
+// sequentially in one test, and the prefix keeps a failure as diagnosable
+// as the subtest it replaces.
+func section(tb TB, name string) TB {
+	return sectionTB{TB: tb, name: name}
+}
+
+// Fatal fails the test with the section's name in front of the message.
+func (s sectionTB) Fatal(args ...any) {
+	s.Helper()
+	s.TB.Fatal(append([]any{s.name + ":"}, args...)...)
+}
+
+// Fatalf fails the test with the section's name in front of the message.
+func (s sectionTB) Fatalf(format string, args ...any) {
+	s.Helper()
+	s.TB.Fatalf(s.name+": "+format, args...)
+}
+
+// Errorf records a failure with the section's name in front of the message.
+func (s sectionTB) Errorf(format string, args ...any) {
+	s.Helper()
+	s.TB.Errorf(s.name+": "+format, args...)
+}
+
 // StorePair is the pair under test: Primary is a fresh isolated store; Peer
 // is a second store over the SAME data for cross-instance semantics. A
 // memory factory returns the primary itself as the peer — it is
@@ -86,659 +141,744 @@ type AttemptReader interface {
 // hold across stores, lease renewal, effect-started marking, every
 // completion outcome with attempt accounting, cancellation requests,
 // deliberate requeue, lapsed-lease recovery classes, depth, oldest-wait and
-// per-state aggregates, pruning and full deletion. The now function supplies
-// the suite's reference clock; the factory decides how the stores judge
-// their own time (the memory store uses the same injected clock, the
-// PostgreSQL store uses the database clock).
-func RunContract(t *testing.T, factory func(t *testing.T) StorePair, now func() time.Time) {
-	t.Helper()
+// per-state aggregates, pruning and full deletion. The now function
+// supplies the suite's reference clock; the factory decides how the
+// stores judge their own time (the memory store uses the same injected
+// clock, the PostgreSQL store uses the database clock). The sections run
+// sequentially in one test, each under its own name: a failure names its
+// section, so diagnosis stays as sharp as the subtests this suite used
+// to run.
+func RunContract(tb TB, factory func(TB) StorePair, now func() time.Time) {
+	tb.Helper()
 	ctx := context.Background()
-	t.Run("enqueue-round-trip", func(t *testing.T) {
-		pair := factory(t)
-		want := newJob(t, now, kindAlpha, queueMain, "round-trip", 1)
-		want.Deadline = now().Add(time.Hour).Truncate(time.Microsecond)
-		want.Payload = []byte{0x01, 0x02, 0x03, 0x04}
-		want.MaxAttempts = 7
-		want.ConcurrencyKey = "round-trip-owner"
-		want.EffectSafety = jobmodel.EffectKeyed
-		want.FaultCode = testFaultCode
-		want.TraceParent = "trace-parent-token"
-		mustEnqueue(t, pair.Primary, want)
-		got, err := pair.Peer.Get(ctx, want.ID)
-		if err != nil {
-			t.Fatalf("get through peer: %v", err)
-		}
-		compareJobs(t, want, got)
-	})
-	t.Run("idempotent-enqueue", func(t *testing.T) {
-		pair := factory(t)
-		first := newJob(t, now, kindAlpha, queueMain, "idem", 1)
-		mustEnqueue(t, pair.Primary, first)
-		duplicate := newJob(t, now, kindAlpha, queueMain, "idem", 1)
-		duplicate.Payload = append([]byte(nil), first.Payload...)
-		if err := pair.Peer.Enqueue(ctx, duplicate); err != nil {
-			t.Fatalf("identical re-enqueue must be a no-op, got %v", err)
-		}
-		depth := mustDepth(t, pair.Primary, jobmodel.DepthRequest{})
-		if depth[queueMain] != 1 {
-			t.Fatalf("identical re-enqueue created a second record: depth %d", depth[queueMain])
-		}
-		conflicting := newJob(t, now, kindAlpha, queueMain, "idem", 1)
-		conflicting.Payload = []byte{0xff}
-		err := pair.Primary.Enqueue(ctx, conflicting)
-		if !errors.Is(err, jobmodel.ErrIdempotencyConflict) {
-			t.Fatalf("expected idempotency conflict, got %v", err)
-		}
-	})
-	t.Run("claim-atomicity-order-filters", func(t *testing.T) {
-		pair := factory(t)
-		solo := newJob(t, now, kindAlpha, queueMain, "claim-atomic", 1)
-		mustEnqueue(t, pair.Primary, solo)
-		winner, loser := claimRace(ctx, t, pair)
-		if winner == nil {
-			t.Fatal("exactly one claimer must win the race")
-		}
-		if loser != nil {
-			t.Fatalf("the second claimer must find nothing, got job %s", winnerID(loser))
-		}
-		if winner.State != jobmodel.StateRunning {
-			t.Fatalf("claimed job must be running, got %q", string(winner.State))
-		}
-		if winner.Fence != 1 || winner.Attempts != 1 {
-			t.Fatalf("claim must set fence 1 and attempts 1, got fence %d attempts %d", winner.Fence, winner.Attempts)
-		}
-		if winner.LeaseOwner != workerOne && winner.LeaseOwner != workerTwo {
-			t.Fatalf("claim must set the claiming worker as lease owner, got %q", string(winner.LeaseOwner))
-		}
-		if !winner.LeaseExpiresAt.After(now()) {
-			t.Fatalf("claim must set a future lease from the store clock, got %v", winner.LeaseExpiresAt)
-		}
+	contractEnqueueRoundTrip(ctx, section(tb, "enqueue-round-trip"), factory, now)
+	contractIdempotentEnqueue(ctx, section(tb, "idempotent-enqueue"), factory, now)
+	contractClaimAtomicityOrderFilters(ctx,
+		section(tb, "claim-atomicity-order-filters"), factory, now)
+	contractConcurrencyKeyHoldsAcrossStores(ctx,
+		section(tb, "concurrency-key-holds-across-stores"), factory, now)
+	contractRenewExtendsLease(ctx, section(tb, "renew-extends-lease"), factory, now)
+	contractEffectStarted(ctx, section(tb, "effect-started"), factory, now)
+	contractCompleteOutcomesAndAttempts(ctx,
+		section(tb, "complete-outcomes-and-attempts"), factory, now)
+	contractRequestCancel(ctx, section(tb, "request-cancel"), factory, now)
+	contractRequeue(ctx, section(tb, "requeue"), factory, now)
+	contractRecoverLapsedClasses(ctx, section(tb, "recover-lapsed-classes"), factory, now)
+	contractAggregates(ctx, section(tb, "aggregates"), factory, now)
+	contractPrune(ctx, section(tb, "prune"), factory, now)
+	contractDeleteAll(ctx, section(tb, "delete-all"), factory, now)
+}
 
-		order := factory(t)
-		lowPriority := newJob(t, now, kindAlpha, queueMain, "claim-low", 1)
-		lowPriority.Priority = 1
-		mustEnqueue(t, order.Primary, lowPriority)
-		highLater := newJob(t, now, kindAlpha, queueMain, "claim-high-later", 1)
-		highLater.Priority = 5
-		highLater.RunAt = now().Add(-time.Minute).Truncate(time.Microsecond)
-		mustEnqueue(t, order.Primary, highLater)
-		highEarlier := newJob(t, now, kindAlpha, queueMain, "claim-high-earlier", 1)
-		highEarlier.Priority = 5
-		highEarlier.RunAt = now().Add(-2 * time.Minute).Truncate(time.Microsecond)
-		mustEnqueue(t, order.Primary, highEarlier)
-		first := mustClaim(t, order.Primary, queueMain, kindAlpha)
-		if first.ID != highEarlier.ID {
-			t.Fatalf("highest priority, earliest run time must claim first, got %s", winnerID(&first))
-		}
-		second := mustClaim(t, order.Primary, queueMain, kindAlpha)
-		if second.ID != highLater.ID {
-			t.Fatalf("next claim must take the remaining high-priority job, got %s", winnerID(&second))
-		}
-		third := mustClaim(t, order.Primary, queueMain, kindAlpha)
-		if third.ID != lowPriority.ID {
-			t.Fatalf("last claim must take the low-priority job, got %s", winnerID(&third))
-		}
+// contractEnqueueRoundTrip proves the enqueue round-trip: a full
+// record written through the primary store reads back identically
+// through the peer.
+func contractEnqueueRoundTrip(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	want := newJob(tb, now, kindAlpha, queueMain, "round-trip", 1)
+	want.Deadline = now().Add(time.Hour).Truncate(time.Microsecond)
+	want.Payload = []byte{0x01, 0x02, 0x03, 0x04}
+	want.MaxAttempts = 7
+	want.ConcurrencyKey = "round-trip-owner"
+	want.EffectSafety = jobmodel.EffectKeyed
+	want.FaultCode = testFaultCode
+	want.TraceParent = "trace-parent-token"
+	mustEnqueue(tb, pair.Primary, want)
+	got, err := pair.Peer.Get(ctx, want.ID)
+	if err != nil {
+		tb.Fatalf("get through peer: %v", err)
+	}
+	compareJobs(tb, want, got)
+}
 
-		filters := factory(t)
-		otherQueue := newJob(t, now, kindAlpha, queueOther, "claim-queue", 1)
-		mustEnqueue(t, filters.Primary, otherQueue)
-		if _, ok, err := filters.Primary.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
-			t.Fatalf("claim for another queue must find nothing, got job %v err %v", ok, err)
-		}
-		fromOther := mustClaim(t, filters.Primary, queueOther, kindAlpha)
-		if fromOther.ID != otherQueue.ID {
-			t.Fatalf("claim must honour the queue filter, got %s", winnerID(&fromOther))
-		}
-		betaKind := newJob(t, now, kindBeta, queueMain, "claim-kind", 1)
-		mustEnqueue(t, filters.Primary, betaKind)
-		if _, ok, err := filters.Primary.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
-			t.Fatalf("claim for an unserved kind must find nothing, got job %v err %v", ok, err)
-		}
-		anyKind := mustClaim(t, filters.Primary, queueMain, "")
-		if anyKind.ID != betaKind.ID {
-			t.Fatalf("an empty kinds list must claim any kind, got %s", winnerID(&anyKind))
-		}
+// contractIdempotentEnqueue proves enqueue idempotency: an identical
+// re-enqueue is a no-op, and a conflicting record under the same
+// idempotency key is a conflict.
+func contractIdempotentEnqueue(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	first := newJob(tb, now, kindAlpha, queueMain, "idem", 1)
+	mustEnqueue(tb, pair.Primary, first)
+	duplicate := newJob(tb, now, kindAlpha, queueMain, "idem", 1)
+	duplicate.Payload = append([]byte(nil), first.Payload...)
+	if err := pair.Peer.Enqueue(ctx, duplicate); err != nil {
+		tb.Fatalf("identical re-enqueue must be a no-op, got %v", err)
+	}
+	depth := mustDepth(tb, pair.Primary, jobmodel.DepthRequest{})
+	if depth[queueMain] != 1 {
+		tb.Fatalf("identical re-enqueue created a second record: depth %d", depth[queueMain])
+	}
+	conflicting := newJob(tb, now, kindAlpha, queueMain, "idem", 1)
+	conflicting.Payload = []byte{0xff}
+	err := pair.Primary.Enqueue(ctx, conflicting)
+	if !errors.Is(err, jobmodel.ErrIdempotencyConflict) {
+		tb.Fatalf("expected idempotency conflict, got %v", err)
+	}
+}
 
-		notDue := factory(t)
-		future := newJob(t, now, kindAlpha, queueMain, "claim-future", 1)
-		future.RunAt = now().Add(time.Hour).Truncate(time.Microsecond)
-		mustEnqueue(t, notDue.Primary, future)
-		if _, ok, err := notDue.Primary.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
-			t.Fatalf("a not-yet-due job must not be claimed, got job %v err %v", ok, err)
+// contractClaimAtomicityOrderFilters proves claim atomicity (exactly
+// one claimer wins the same due job across both stores), claim ordering
+// by priority then run time, and the queue, kind and due-time claim
+// filters.
+func contractClaimAtomicityOrderFilters(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	solo := newJob(tb, now, kindAlpha, queueMain, "claim-atomic", 1)
+	mustEnqueue(tb, pair.Primary, solo)
+	winner, loser := claimRace(ctx, tb, pair)
+	if winner == nil {
+		tb.Fatal("exactly one claimer must win the race")
+	}
+	if loser != nil {
+		tb.Fatalf("the second claimer must find nothing, got job %s", winnerID(loser))
+	}
+	if winner.State != jobmodel.StateRunning {
+		tb.Fatalf("claimed job must be running, got %q", string(winner.State))
+	}
+	if winner.Fence != 1 || winner.Attempts != 1 {
+		tb.Fatalf("claim must set fence 1 and attempts 1, got fence %d attempts %d", winner.Fence, winner.Attempts)
+	}
+	if winner.LeaseOwner != workerOne && winner.LeaseOwner != workerTwo {
+		tb.Fatalf("claim must set the claiming worker as lease owner, got %q", string(winner.LeaseOwner))
+	}
+	if !winner.LeaseExpiresAt.After(now()) {
+		tb.Fatalf("claim must set a future lease from the store clock, got %v", winner.LeaseExpiresAt)
+	}
+
+	order := factory(tb)
+	lowPriority := newJob(tb, now, kindAlpha, queueMain, "claim-low", 1)
+	lowPriority.Priority = 1
+	mustEnqueue(tb, order.Primary, lowPriority)
+	highLater := newJob(tb, now, kindAlpha, queueMain, "claim-high-later", 1)
+	highLater.Priority = 5
+	highLater.RunAt = now().Add(-time.Minute).Truncate(time.Microsecond)
+	mustEnqueue(tb, order.Primary, highLater)
+	highEarlier := newJob(tb, now, kindAlpha, queueMain, "claim-high-earlier", 1)
+	highEarlier.Priority = 5
+	highEarlier.RunAt = now().Add(-2 * time.Minute).Truncate(time.Microsecond)
+	mustEnqueue(tb, order.Primary, highEarlier)
+	first := mustClaim(tb, order.Primary, queueMain, kindAlpha)
+	if first.ID != highEarlier.ID {
+		tb.Fatalf("highest priority, earliest run time must claim first, got %s", winnerID(&first))
+	}
+	second := mustClaim(tb, order.Primary, queueMain, kindAlpha)
+	if second.ID != highLater.ID {
+		tb.Fatalf("next claim must take the remaining high-priority job, got %s", winnerID(&second))
+	}
+	third := mustClaim(tb, order.Primary, queueMain, kindAlpha)
+	if third.ID != lowPriority.ID {
+		tb.Fatalf("last claim must take the low-priority job, got %s", winnerID(&third))
+	}
+
+	filters := factory(tb)
+	otherQueue := newJob(tb, now, kindAlpha, queueOther, "claim-queue", 1)
+	mustEnqueue(tb, filters.Primary, otherQueue)
+	if _, ok, err := filters.Primary.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
+		tb.Fatalf("claim for another queue must find nothing, got job %v err %v", ok, err)
+	}
+	fromOther := mustClaim(tb, filters.Primary, queueOther, kindAlpha)
+	if fromOther.ID != otherQueue.ID {
+		tb.Fatalf("claim must honour the queue filter, got %s", winnerID(&fromOther))
+	}
+	betaKind := newJob(tb, now, kindBeta, queueMain, "claim-kind", 1)
+	mustEnqueue(tb, filters.Primary, betaKind)
+	if _, ok, err := filters.Primary.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
+		tb.Fatalf("claim for an unserved kind must find nothing, got job %v err %v", ok, err)
+	}
+	anyKind := mustClaim(tb, filters.Primary, queueMain, "")
+	if anyKind.ID != betaKind.ID {
+		tb.Fatalf("an empty kinds list must claim any kind, got %s", winnerID(&anyKind))
+	}
+
+	notDue := factory(tb)
+	future := newJob(tb, now, kindAlpha, queueMain, "claim-future", 1)
+	future.RunAt = now().Add(time.Hour).Truncate(time.Microsecond)
+	mustEnqueue(tb, notDue.Primary, future)
+	if _, ok, err := notDue.Primary.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
+		tb.Fatalf("a not-yet-due job must not be claimed, got job %v err %v", ok, err)
+	}
+}
+
+// contractConcurrencyKeyHoldsAcrossStores proves the concurrency-key
+// hold across stores: a key held by a running job blocks claims and
+// reports active through the peer, and releasing the hold makes the
+// blocked job claimable again.
+func contractConcurrencyKeyHoldsAcrossStores(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	held := newJob(tb, now, kindAlpha, queueMain, "conc-held", 1)
+	held.ConcurrencyKey = "shared-owner"
+	mustEnqueue(tb, pair.Primary, held)
+	claimed := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if claimed.ID != held.ID {
+		tb.Fatalf("expected the first job claimed, got %s", winnerID(&claimed))
+	}
+	blocked := newJob(tb, now, kindAlpha, queueMain, "conc-blocked", 1)
+	blocked.ConcurrencyKey = "shared-owner"
+	mustEnqueue(tb, pair.Primary, blocked)
+	if _, ok, err := pair.Peer.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
+		tb.Fatalf("a concurrency key held by a running job must block claims, got job %v err %v", ok, err)
+	}
+	if active, err := pair.Peer.HasActiveConcurrency(ctx, "shared-owner"); err != nil || !active {
+		tb.Fatalf("the key must report active while the job runs, got %v err %v", active, err)
+	}
+	unconstrained := newJob(tb, now, kindAlpha, queueMain, "conc-free", 1)
+	mustEnqueue(tb, pair.Primary, unconstrained)
+	free := mustClaim(tb, pair.Peer, queueMain, kindAlpha)
+	if free.ID != unconstrained.ID {
+		tb.Fatalf("a job without a key must be claimable, got %s", winnerID(&free))
+	}
+	// A key nobody carries any more must report inactive, so the overlap
+	// policy can queue behind it again.
+	isolated := newJob(tb, now, kindAlpha, queueMain, "conc-solo", 1)
+	isolated.ConcurrencyKey = "solo-owner"
+	mustEnqueue(tb, pair.Primary, isolated)
+	isolatedClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if isolatedClaim.ID != isolated.ID {
+		tb.Fatalf("expected the isolated job claimed, got %s", winnerID(&isolatedClaim))
+	}
+	if active, err := pair.Peer.HasActiveConcurrency(ctx, "solo-owner"); err != nil || !active {
+		tb.Fatalf("the solo key must report active while its job runs, got %v err %v", active, err)
+	}
+	mustComplete(tb, pair.Primary, completionOf(isolatedClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+	if active, err := pair.Peer.HasActiveConcurrency(ctx, "solo-owner"); err != nil || active {
+		tb.Fatalf("the solo key must be free after its job completes, got %v err %v", active, err)
+	}
+	// Releasing the running hold makes the blocked job claimable, even
+	// though its own pending record keeps the key reported active.
+	mustComplete(tb, pair.Primary, completionOf(claimed, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+	released := mustClaim(tb, pair.Peer, queueMain, kindAlpha)
+	if released.ID != blocked.ID {
+		tb.Fatalf("the blocked job must be claimable after the hold ends, got %s", winnerID(&released))
+	}
+}
+
+// contractRenewExtendsLease proves lease renewal: the matching fence
+// extends the lease and a stale fence conflicts.
+func contractRenewExtendsLease(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	job := newJob(tb, now, kindAlpha, queueMain, "renew", 1)
+	mustEnqueue(tb, pair.Primary, job)
+	claimed := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	before := claimed.LeaseExpiresAt
+	if err := pair.Peer.Renew(ctx, claimed.ID, claimed.Fence, 2*leaseLong); err != nil {
+		tb.Fatalf("renew with the matching fence must succeed, got %v", err)
+	}
+	after, err := pair.Primary.Get(ctx, claimed.ID)
+	if err != nil {
+		tb.Fatalf("get after renew: %v", err)
+	}
+	if !after.LeaseExpiresAt.After(before) {
+		tb.Fatalf("renew must extend the lease, before %v after %v", before, after.LeaseExpiresAt)
+	}
+	if err := pair.Primary.Renew(ctx, claimed.ID, claimed.Fence-1, leaseLong); !errors.Is(err, jobmodel.ErrFenceConflict) {
+		tb.Fatalf("renew with a stale fence must conflict, got %v", err)
+	}
+}
+
+// contractEffectStarted proves effect-started marking: idempotent
+// under the matching fence, visible through Get, and fenced or
+// not-found on the faults.
+func contractEffectStarted(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	job := newJob(tb, now, kindOnce, queueMain, "effect", 1)
+	job.EffectSafety = jobmodel.EffectOnceOnly
+	mustEnqueue(tb, pair.Primary, job)
+	claimed := mustClaim(tb, pair.Primary, queueMain, kindOnce)
+	if err := pair.Peer.MarkEffectStarted(ctx, claimed.ID, claimed.Fence); err != nil {
+		tb.Fatalf("effect start with the matching fence must succeed, got %v", err)
+	}
+	if err := pair.Peer.MarkEffectStarted(ctx, claimed.ID, claimed.Fence); err != nil {
+		tb.Fatalf("effect start must be idempotent, got %v", err)
+	}
+	marked, err := pair.Primary.Get(ctx, claimed.ID)
+	if err != nil {
+		tb.Fatalf("get after effect start: %v", err)
+	}
+	if !marked.EffectStarted {
+		tb.Fatal("the effect-started flag must be visible through Get")
+	}
+	if err := pair.Primary.MarkEffectStarted(ctx, claimed.ID, claimed.Fence-1); !errors.Is(err, jobmodel.ErrFenceConflict) {
+		tb.Fatalf("effect start with a stale fence must conflict, got %v", err)
+	}
+	absent := jobmodel.JobID{}
+	if err := pair.Primary.MarkEffectStarted(ctx, absent, 0); !errors.Is(err, jobmodel.ErrNotFound) {
+		tb.Fatalf("effect start on an absent job must be not-found, got %v", err)
+	}
+}
+
+// contractCompleteOutcomesAndAttempts proves every completion outcome
+// with its attempt accounting: success, snooze with attempt refund
+// and renumbering, expiry, failure, cancellation, and the stale-fence
+// conflict; the attempt records completions write are verified
+// through the optional AttemptReader.
+func contractCompleteOutcomesAndAttempts(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	succeeded := newJob(tb, now, kindAlpha, queueMain, "done", 1)
+	mustEnqueue(tb, pair.Primary, succeeded)
+	claimed := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	mustComplete(tb, pair.Primary, completionOf(claimed, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+	assertJobState(tb, pair.Peer, claimed.ID, jobmodel.StateSucceeded, func(job jobmodel.Job) string {
+		if job.Snoozes != 0 {
+			return "snoozes must reset on a non-snooze completion"
 		}
+		return ""
 	})
-	t.Run("concurrency-key-holds-across-stores", func(t *testing.T) {
-		pair := factory(t)
-		held := newJob(t, now, kindAlpha, queueMain, "conc-held", 1)
-		held.ConcurrencyKey = "shared-owner"
-		mustEnqueue(t, pair.Primary, held)
-		claimed := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if claimed.ID != held.ID {
-			t.Fatalf("expected the first job claimed, got %s", winnerID(&claimed))
-		}
-		blocked := newJob(t, now, kindAlpha, queueMain, "conc-blocked", 1)
-		blocked.ConcurrencyKey = "shared-owner"
-		mustEnqueue(t, pair.Primary, blocked)
-		if _, ok, err := pair.Peer.Claim(ctx, claimReq(queueMain, kindAlpha)); err != nil || ok {
-			t.Fatalf("a concurrency key held by a running job must block claims, got job %v err %v", ok, err)
-		}
-		if active, err := pair.Peer.HasActiveConcurrency(ctx, "shared-owner"); err != nil || !active {
-			t.Fatalf("the key must report active while the job runs, got %v err %v", active, err)
-		}
-		unconstrained := newJob(t, now, kindAlpha, queueMain, "conc-free", 1)
-		mustEnqueue(t, pair.Primary, unconstrained)
-		free := mustClaim(t, pair.Peer, queueMain, kindAlpha)
-		if free.ID != unconstrained.ID {
-			t.Fatalf("a job without a key must be claimable, got %s", winnerID(&free))
-		}
-		// A key nobody carries any more must report inactive, so the overlap
-		// policy can queue behind it again.
-		isolated := newJob(t, now, kindAlpha, queueMain, "conc-solo", 1)
-		isolated.ConcurrencyKey = "solo-owner"
-		mustEnqueue(t, pair.Primary, isolated)
-		isolatedClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if isolatedClaim.ID != isolated.ID {
-			t.Fatalf("expected the isolated job claimed, got %s", winnerID(&isolatedClaim))
-		}
-		if active, err := pair.Peer.HasActiveConcurrency(ctx, "solo-owner"); err != nil || !active {
-			t.Fatalf("the solo key must report active while its job runs, got %v err %v", active, err)
-		}
-		mustComplete(t, pair.Primary, completionOf(isolatedClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-		if active, err := pair.Peer.HasActiveConcurrency(ctx, "solo-owner"); err != nil || active {
-			t.Fatalf("the solo key must be free after its job completes, got %v err %v", active, err)
-		}
-		// Releasing the running hold makes the blocked job claimable, even
-		// though its own pending record keeps the key reported active.
-		mustComplete(t, pair.Primary, completionOf(claimed, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-		released := mustClaim(t, pair.Peer, queueMain, kindAlpha)
-		if released.ID != blocked.ID {
-			t.Fatalf("the blocked job must be claimable after the hold ends, got %s", winnerID(&released))
-		}
+	assertAttempts(tb, pair.Primary, claimed.ID, 1, jobmodel.AttemptSucceeded)
+
+	snoozed := newJob(tb, now, kindAlpha, queueMain, "snooze", 1)
+	mustEnqueue(tb, pair.Primary, snoozed)
+	snoozeClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	// The next run time stays in the past so the re-claim below is due
+	// for both store clocks; the stores judge run times, not snoozes.
+	nextRun := now().Add(-30 * time.Second).Truncate(time.Microsecond)
+	mustComplete(tb, pair.Primary, jobmodel.Completion{
+		JobID:            snoozeClaim.ID,
+		Fence:            snoozeClaim.Fence,
+		Outcome:          jobmodel.StatePending,
+		NextRunAt:        nextRun,
+		RefundAttempt:    true,
+		Attempt:          attemptNumber(snoozeClaim),
+		AttemptStartedAt: now(),
+		AttemptEndedAt:   now(),
+		AttemptOutcome:   jobmodel.AttemptSnoozed,
+		AttemptWorker:    workerOne,
 	})
-	t.Run("renew-extends-lease", func(t *testing.T) {
-		pair := factory(t)
-		job := newJob(t, now, kindAlpha, queueMain, "renew", 1)
-		mustEnqueue(t, pair.Primary, job)
-		claimed := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		before := claimed.LeaseExpiresAt
-		if err := pair.Peer.Renew(ctx, claimed.ID, claimed.Fence, 2*leaseLong); err != nil {
-			t.Fatalf("renew with the matching fence must succeed, got %v", err)
+	assertJobState(tb, pair.Peer, snoozeClaim.ID, jobmodel.StatePending, func(job jobmodel.Job) string {
+		if !job.RunAt.Equal(nextRun) {
+			return "snooze must move the run time to the requested next run"
 		}
-		after, err := pair.Primary.Get(ctx, claimed.ID)
-		if err != nil {
-			t.Fatalf("get after renew: %v", err)
+		if job.Attempts != 0 || job.Refunds != 1 {
+			return "snooze must refund the attempt"
 		}
-		if !after.LeaseExpiresAt.After(before) {
-			t.Fatalf("renew must extend the lease, before %v after %v", before, after.LeaseExpiresAt)
+		if job.Snoozes != 1 {
+			return "snooze must count the snooze"
 		}
-		if err := pair.Primary.Renew(ctx, claimed.ID, claimed.Fence-1, leaseLong); !errors.Is(err, jobmodel.ErrFenceConflict) {
-			t.Fatalf("renew with a stale fence must conflict, got %v", err)
-		}
+		return ""
 	})
-	t.Run("effect-started", func(t *testing.T) {
-		pair := factory(t)
-		job := newJob(t, now, kindOnce, queueMain, "effect", 1)
-		job.EffectSafety = jobmodel.EffectOnceOnly
-		mustEnqueue(t, pair.Primary, job)
-		claimed := mustClaim(t, pair.Primary, queueMain, kindOnce)
-		if err := pair.Peer.MarkEffectStarted(ctx, claimed.ID, claimed.Fence); err != nil {
-			t.Fatalf("effect start with the matching fence must succeed, got %v", err)
+	assertAttempts(tb, pair.Primary, snoozeClaim.ID, 1, jobmodel.AttemptSnoozed)
+
+	// Re-claim the snoozed job: the next attempt number must differ from
+	// the refunded one, and reusing it must be an integrity error in
+	// every store.
+	reclaimed := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if reclaimed.ID != snoozeClaim.ID {
+		tb.Fatalf("the snoozed job must be the next claim, got %s", winnerID(&reclaimed))
+	}
+	if attemptNumber(reclaimed) != 2 {
+		tb.Fatalf("refunded claims must not reuse an attempt number, got %d", attemptNumber(reclaimed))
+	}
+	reused := completionOf(reclaimed, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded)
+	reused.Attempt = 1
+	if err := pair.Primary.Complete(ctx, reused); err == nil {
+		tb.Fatal("completing with an already-recorded attempt number must fail")
+	}
+
+	expired := newJob(tb, now, kindAlpha, queueMain, "expired", 1)
+	mustEnqueue(tb, pair.Primary, expired)
+	expiredClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	expiredCompletion := completionOf(expiredClaim, jobmodel.StateExpired, jobmodel.AttemptCancelled)
+	expiredCompletion.FaultCode = testFaultCode
+	mustComplete(tb, pair.Primary, expiredCompletion)
+	assertJobState(tb, pair.Peer, expiredClaim.ID, jobmodel.StateExpired, func(job jobmodel.Job) string {
+		if job.FaultCode != testFaultCode {
+			return "the completion must persist the fault code"
 		}
-		if err := pair.Peer.MarkEffectStarted(ctx, claimed.ID, claimed.Fence); err != nil {
-			t.Fatalf("effect start must be idempotent, got %v", err)
-		}
-		marked, err := pair.Primary.Get(ctx, claimed.ID)
-		if err != nil {
-			t.Fatalf("get after effect start: %v", err)
-		}
-		if !marked.EffectStarted {
-			t.Fatal("the effect-started flag must be visible through Get")
-		}
-		if err := pair.Primary.MarkEffectStarted(ctx, claimed.ID, claimed.Fence-1); !errors.Is(err, jobmodel.ErrFenceConflict) {
-			t.Fatalf("effect start with a stale fence must conflict, got %v", err)
-		}
-		absent := jobmodel.JobID{}
-		if err := pair.Primary.MarkEffectStarted(ctx, absent, 0); !errors.Is(err, jobmodel.ErrNotFound) {
-			t.Fatalf("effect start on an absent job must be not-found, got %v", err)
-		}
+		return ""
 	})
-	t.Run("complete-outcomes-and-attempts", func(t *testing.T) {
-		pair := factory(t)
-		succeeded := newJob(t, now, kindAlpha, queueMain, "done", 1)
-		mustEnqueue(t, pair.Primary, succeeded)
-		claimed := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		mustComplete(t, pair.Primary, completionOf(claimed, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-		assertJobState(t, pair.Peer, claimed.ID, jobmodel.StateSucceeded, func(job jobmodel.Job) string {
-			if job.Snoozes != 0 {
-				return "snoozes must reset on a non-snooze completion"
+
+	failed := newJob(tb, now, kindAlpha, queueMain, "failed", 1)
+	mustEnqueue(tb, pair.Primary, failed)
+	failedClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	failedCompletion := completionOf(failedClaim, jobmodel.StateFailed, jobmodel.AttemptFailed)
+	failedCompletion.FaultCode = testFaultCode
+	mustComplete(tb, pair.Primary, failedCompletion)
+	assertJobState(tb, pair.Peer, failedClaim.ID, jobmodel.StateFailed, nil)
+
+	cancelled := newJob(tb, now, kindAlpha, queueMain, "cancelled", 1)
+	mustEnqueue(tb, pair.Primary, cancelled)
+	cancelClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	mustComplete(tb, pair.Primary, completionOf(cancelClaim, jobmodel.StateCancelled, jobmodel.AttemptCancelled))
+	assertJobState(tb, pair.Peer, cancelClaim.ID, jobmodel.StateCancelled, nil)
+
+	stale := newJob(tb, now, kindAlpha, queueMain, "stale", 1)
+	mustEnqueue(tb, pair.Primary, stale)
+	staleClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	staleCompletion := completionOf(staleClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded)
+	staleCompletion.Fence = staleClaim.Fence + 5
+	if err := pair.Primary.Complete(ctx, staleCompletion); !errors.Is(err, jobmodel.ErrFenceConflict) {
+		tb.Fatalf("completing with a stale fence must conflict, got %v", err)
+	}
+}
+
+// contractRequestCancel proves cancellation requests: idempotent,
+// state-agnostic, visible through Get, and not-found for absent jobs.
+func contractRequestCancel(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	claimed := newJob(tb, now, kindAlpha, queueMain, "cancel", 1)
+	mustEnqueue(tb, pair.Primary, claimed)
+	running := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if err := pair.Peer.RequestCancel(ctx, running.ID); err != nil {
+		tb.Fatalf("request cancel on a running job must succeed, got %v", err)
+	}
+	if err := pair.Peer.RequestCancel(ctx, running.ID); err != nil {
+		tb.Fatalf("request cancel must be idempotent, got %v", err)
+	}
+	observed, err := pair.Primary.Get(ctx, running.ID)
+	if err != nil {
+		tb.Fatalf("get after cancel request: %v", err)
+	}
+	if !observed.CancelRequested {
+		tb.Fatal("the cancel-requested flag must be visible through Get")
+	}
+	pending := newJob(tb, now, kindAlpha, queueMain, "cancel-pending", 1)
+	mustEnqueue(tb, pair.Primary, pending)
+	if err := pair.Peer.RequestCancel(ctx, pending.ID); err != nil {
+		tb.Fatalf("request cancel must be state-agnostic on pending jobs, got %v", err)
+	}
+	mustComplete(tb, pair.Primary, completionOf(running, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+	if err := pair.Peer.RequestCancel(ctx, running.ID); err != nil {
+		tb.Fatalf("request cancel must be state-agnostic on final states, got %v", err)
+	}
+	absent := jobmodel.JobID{}
+	if err := pair.Primary.RequestCancel(ctx, absent); !errors.Is(err, jobmodel.ErrNotFound) {
+		tb.Fatalf("request cancel on an absent job must be not-found, got %v", err)
+	}
+}
+
+// contractRequeue proves deliberate requeue: failed and uncertain
+// jobs return to pending with the fence raised exactly once, a
+// succeeded job is already-final, and an absent job is not-found.
+func contractRequeue(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	failed := newJob(tb, now, kindAlpha, queueMain, "requeue-failed", 1)
+	failed.Priority = 3
+	mustEnqueue(tb, pair.Primary, failed)
+	failedClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	failedCompletion := completionOf(failedClaim, jobmodel.StateFailed, jobmodel.AttemptFailed)
+	failedCompletion.FaultCode = testFaultCode
+	mustComplete(tb, pair.Primary, failedCompletion)
+
+	uncertain := newJob(tb, now, kindOnce, queueMain, "requeue-uncertain", 1)
+	uncertain.EffectSafety = jobmodel.EffectOnceOnly
+	mustEnqueue(tb, pair.Primary, uncertain)
+	uncertainClaim := mustClaimWithLease(tb, pair.Primary, queueMain, kindOnce, leaseLapsed)
+	if uncertainClaim.ID != uncertain.ID {
+		tb.Fatalf("expected the once-only job claimed, got %s", winnerID(&uncertainClaim))
+	}
+	if err := pair.Primary.MarkEffectStarted(ctx, uncertainClaim.ID, uncertainClaim.Fence); err != nil {
+		tb.Fatalf("effect start: %v", err)
+	}
+	if _, uncertainCount, err := pair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 10}); err != nil {
+		tb.Fatalf("recover lapsed: %v", err)
+	} else if uncertainCount != 1 {
+		tb.Fatalf("expected one uncertain recovery, got %d", uncertainCount)
+	}
+
+	succeeded := newJob(tb, now, kindAlpha, queueMain, "requeue-done", 1)
+	succeeded.Priority = 1
+	mustEnqueue(tb, pair.Primary, succeeded)
+	succeededClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	mustComplete(tb, pair.Primary, completionOf(succeededClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+
+	before, err := pair.Primary.Get(ctx, failedClaim.ID)
+	if err != nil {
+		tb.Fatalf("get before requeue: %v", err)
+	}
+	if err := pair.Peer.Requeue(ctx, failedClaim.ID, testFaultCode); err != nil {
+		tb.Fatalf("requeue of a failed job must succeed, got %v", err)
+	}
+	assertJobState(tb, pair.Primary, failedClaim.ID, jobmodel.StatePending, func(job jobmodel.Job) string {
+		if job.Fence != before.Fence+1 {
+			return "requeue must raise the fence exactly once"
+		}
+		if job.LeaseOwner != "" {
+			return "requeue must clear the lease owner"
+		}
+		return ""
+	})
+	if err := pair.Peer.Requeue(ctx, uncertainClaim.ID, testFaultCode); err != nil {
+		tb.Fatalf("requeue of an uncertain job must succeed, got %v", err)
+	}
+	assertJobState(tb, pair.Primary, uncertainClaim.ID, jobmodel.StatePending, nil)
+	if err := pair.Peer.Requeue(ctx, succeededClaim.ID, testFaultCode); !errors.Is(err, jobmodel.ErrAlreadyFinal) {
+		tb.Fatalf("requeue of a succeeded job must be already-final, got %v", err)
+	}
+	absent := jobmodel.JobID{}
+	if err := pair.Primary.Requeue(ctx, absent, testFaultCode); !errors.Is(err, jobmodel.ErrNotFound) {
+		tb.Fatalf("requeue of an absent job must be not-found, got %v", err)
+	}
+}
+
+// safetyCase is one lapsed-lease recovery class the suite proves: the
+// kind and effect safety of the record whose lease lapses, whether its
+// effect was already started when it did, the state a recovery pass
+// must move the record to, and the class label failure messages name.
+type safetyCase struct {
+	kind   jobmodel.Kind
+	safety jobmodel.EffectSafety
+	effect bool
+	want   jobmodel.State
+	class  string
+}
+
+// safetyCaseTable is the suite's fixture table of recovery classes: a
+// declared technical type, the sanctioned home for a fixed technical
+// vocabulary.
+type safetyCaseTable []safetyCase
+
+// contractRecoverLapsedClasses proves lapsed-lease recovery per
+// effect-safety class — repeatable and keyed jobs repeat, an
+// unstarted once-only job repeats too, and a started once-only job
+// becomes uncertain — that a valid lease is left alone, that
+// recovery raises the fence exactly once so a stale owner can no
+// longer complete, and that the limit bounds one recovery pass.
+func contractRecoverLapsedClasses(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	valid := newJob(tb, now, kindAlpha, queueMain, "lapse-valid", 1)
+	mustEnqueue(tb, pair.Primary, valid)
+	validClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	repeated, uncertain, err := pair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 10})
+	if err != nil {
+		tb.Fatalf("recover with a valid lease: %v", err)
+	}
+	if repeated != 0 || uncertain != 0 {
+		tb.Fatalf("a valid lease must be left alone, got repeated %d uncertain %d", repeated, uncertain)
+	}
+	assertJobState(tb, pair.Peer, validClaim.ID, jobmodel.StateRunning, func(job jobmodel.Job) string {
+		if job.Fence != validClaim.Fence {
+			return "an untouched job must keep its fence"
+		}
+		return ""
+	})
+
+	safetyCases := safetyCaseTable{
+		{kind: kindAlpha, safety: jobmodel.EffectRepeatable, want: jobmodel.StatePending, class: "repeatable"},
+		{kind: kindAlpha, safety: jobmodel.EffectKeyed, want: jobmodel.StatePending, class: "keyed"},
+		{kind: kindOnce, safety: jobmodel.EffectOnceOnly, want: jobmodel.StatePending, class: "once-only not started"},
+		{kind: kindOnce, safety: jobmodel.EffectOnceOnly, effect: true, want: jobmodel.StateUncertain, class: "once-only started"},
+	}
+	var wantRepeated, wantUncertain int
+	lapsedIDs := make([]jobmodel.JobID, 0, len(safetyCases))
+	for i, caseRow := range safetyCases {
+		job := newJob(tb, now, caseRow.kind, queueMain, "lapse", i+1)
+		job.EffectSafety = caseRow.safety
+		mustEnqueue(tb, pair.Primary, job)
+		claim := mustClaimWithLease(tb, pair.Primary, queueMain, caseRow.kind, leaseLapsed)
+		if claim.ID != job.ID {
+			tb.Fatalf("expected job %d claimed, got %s", i, winnerID(&claim))
+		}
+		if caseRow.effect {
+			if err := pair.Primary.MarkEffectStarted(ctx, claim.ID, claim.Fence); err != nil {
+				tb.Fatalf("effect start for case %q: %v", caseRow.class, err)
 			}
-			return ""
-		})
-		assertAttempts(t, pair.Primary, claimed.ID, 1, jobmodel.AttemptSucceeded)
-
-		snoozed := newJob(t, now, kindAlpha, queueMain, "snooze", 1)
-		mustEnqueue(t, pair.Primary, snoozed)
-		snoozeClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		// The next run time stays in the past so the re-claim below is due
-		// for both store clocks; the stores judge run times, not snoozes.
-		nextRun := now().Add(-30 * time.Second).Truncate(time.Microsecond)
-		mustComplete(t, pair.Primary, jobmodel.Completion{
-			JobID:            snoozeClaim.ID,
-			Fence:            snoozeClaim.Fence,
-			Outcome:          jobmodel.StatePending,
-			NextRunAt:        nextRun,
-			RefundAttempt:    true,
-			Attempt:          attemptNumber(snoozeClaim),
-			AttemptStartedAt: now(),
-			AttemptEndedAt:   now(),
-			AttemptOutcome:   jobmodel.AttemptSnoozed,
-			AttemptWorker:    workerOne,
-		})
-		assertJobState(t, pair.Peer, snoozeClaim.ID, jobmodel.StatePending, func(job jobmodel.Job) string {
-			if !job.RunAt.Equal(nextRun) {
-				return "snooze must move the run time to the requested next run"
-			}
-			if job.Attempts != 0 || job.Refunds != 1 {
-				return "snooze must refund the attempt"
-			}
-			if job.Snoozes != 1 {
-				return "snooze must count the snooze"
-			}
-			return ""
-		})
-		assertAttempts(t, pair.Primary, snoozeClaim.ID, 1, jobmodel.AttemptSnoozed)
-
-		// Re-claim the snoozed job: the next attempt number must differ from
-		// the refunded one, and reusing it must be an integrity error in
-		// every store.
-		reclaimed := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if reclaimed.ID != snoozeClaim.ID {
-			t.Fatalf("the snoozed job must be the next claim, got %s", winnerID(&reclaimed))
 		}
-		if attemptNumber(reclaimed) != 2 {
-			t.Fatalf("refunded claims must not reuse an attempt number, got %d", attemptNumber(reclaimed))
+		lapsedIDs = append(lapsedIDs, job.ID)
+		if caseRow.want == jobmodel.StateUncertain {
+			wantUncertain++
+		} else {
+			wantRepeated++
 		}
-		reused := completionOf(reclaimed, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded)
-		reused.Attempt = 1
-		if err := pair.Primary.Complete(ctx, reused); err == nil {
-			t.Fatal("completing with an already-recorded attempt number must fail")
-		}
-
-		expired := newJob(t, now, kindAlpha, queueMain, "expired", 1)
-		mustEnqueue(t, pair.Primary, expired)
-		expiredClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		expiredCompletion := completionOf(expiredClaim, jobmodel.StateExpired, jobmodel.AttemptCancelled)
-		expiredCompletion.FaultCode = testFaultCode
-		mustComplete(t, pair.Primary, expiredCompletion)
-		assertJobState(t, pair.Peer, expiredClaim.ID, jobmodel.StateExpired, func(job jobmodel.Job) string {
-			if job.FaultCode != testFaultCode {
-				return "the completion must persist the fault code"
-			}
-			return ""
-		})
-
-		failed := newJob(t, now, kindAlpha, queueMain, "failed", 1)
-		mustEnqueue(t, pair.Primary, failed)
-		failedClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		failedCompletion := completionOf(failedClaim, jobmodel.StateFailed, jobmodel.AttemptFailed)
-		failedCompletion.FaultCode = testFaultCode
-		mustComplete(t, pair.Primary, failedCompletion)
-		assertJobState(t, pair.Peer, failedClaim.ID, jobmodel.StateFailed, nil)
-
-		cancelled := newJob(t, now, kindAlpha, queueMain, "cancelled", 1)
-		mustEnqueue(t, pair.Primary, cancelled)
-		cancelClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		mustComplete(t, pair.Primary, completionOf(cancelClaim, jobmodel.StateCancelled, jobmodel.AttemptCancelled))
-		assertJobState(t, pair.Peer, cancelClaim.ID, jobmodel.StateCancelled, nil)
-
-		stale := newJob(t, now, kindAlpha, queueMain, "stale", 1)
-		mustEnqueue(t, pair.Primary, stale)
-		staleClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		staleCompletion := completionOf(staleClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded)
-		staleCompletion.Fence = staleClaim.Fence + 5
-		if err := pair.Primary.Complete(ctx, staleCompletion); !errors.Is(err, jobmodel.ErrFenceConflict) {
-			t.Fatalf("completing with a stale fence must conflict, got %v", err)
-		}
-	})
-	t.Run("request-cancel", func(t *testing.T) {
-		pair := factory(t)
-		claimed := newJob(t, now, kindAlpha, queueMain, "cancel", 1)
-		mustEnqueue(t, pair.Primary, claimed)
-		running := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if err := pair.Peer.RequestCancel(ctx, running.ID); err != nil {
-			t.Fatalf("request cancel on a running job must succeed, got %v", err)
-		}
-		if err := pair.Peer.RequestCancel(ctx, running.ID); err != nil {
-			t.Fatalf("request cancel must be idempotent, got %v", err)
-		}
-		observed, err := pair.Primary.Get(ctx, running.ID)
-		if err != nil {
-			t.Fatalf("get after cancel request: %v", err)
-		}
-		if !observed.CancelRequested {
-			t.Fatal("the cancel-requested flag must be visible through Get")
-		}
-		pending := newJob(t, now, kindAlpha, queueMain, "cancel-pending", 1)
-		mustEnqueue(t, pair.Primary, pending)
-		if err := pair.Peer.RequestCancel(ctx, pending.ID); err != nil {
-			t.Fatalf("request cancel must be state-agnostic on pending jobs, got %v", err)
-		}
-		mustComplete(t, pair.Primary, completionOf(running, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-		if err := pair.Peer.RequestCancel(ctx, running.ID); err != nil {
-			t.Fatalf("request cancel must be state-agnostic on final states, got %v", err)
-		}
-		absent := jobmodel.JobID{}
-		if err := pair.Primary.RequestCancel(ctx, absent); !errors.Is(err, jobmodel.ErrNotFound) {
-			t.Fatalf("request cancel on an absent job must be not-found, got %v", err)
-		}
-	})
-	t.Run("requeue", func(t *testing.T) {
-		pair := factory(t)
-		failed := newJob(t, now, kindAlpha, queueMain, "requeue-failed", 1)
-		failed.Priority = 3
-		mustEnqueue(t, pair.Primary, failed)
-		failedClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		failedCompletion := completionOf(failedClaim, jobmodel.StateFailed, jobmodel.AttemptFailed)
-		failedCompletion.FaultCode = testFaultCode
-		mustComplete(t, pair.Primary, failedCompletion)
-
-		uncertain := newJob(t, now, kindOnce, queueMain, "requeue-uncertain", 1)
-		uncertain.EffectSafety = jobmodel.EffectOnceOnly
-		mustEnqueue(t, pair.Primary, uncertain)
-		uncertainClaim := mustClaimWithLease(t, pair.Primary, queueMain, kindOnce, leaseLapsed)
-		if uncertainClaim.ID != uncertain.ID {
-			t.Fatalf("expected the once-only job claimed, got %s", winnerID(&uncertainClaim))
-		}
-		if err := pair.Primary.MarkEffectStarted(ctx, uncertainClaim.ID, uncertainClaim.Fence); err != nil {
-			t.Fatalf("effect start: %v", err)
-		}
-		if _, uncertainCount, err := pair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 10}); err != nil {
-			t.Fatalf("recover lapsed: %v", err)
-		} else if uncertainCount != 1 {
-			t.Fatalf("expected one uncertain recovery, got %d", uncertainCount)
-		}
-
-		succeeded := newJob(t, now, kindAlpha, queueMain, "requeue-done", 1)
-		succeeded.Priority = 1
-		mustEnqueue(t, pair.Primary, succeeded)
-		succeededClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		mustComplete(t, pair.Primary, completionOf(succeededClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-
-		before, err := pair.Primary.Get(ctx, failedClaim.ID)
-		if err != nil {
-			t.Fatalf("get before requeue: %v", err)
-		}
-		if err := pair.Peer.Requeue(ctx, failedClaim.ID, testFaultCode); err != nil {
-			t.Fatalf("requeue of a failed job must succeed, got %v", err)
-		}
-		assertJobState(t, pair.Primary, failedClaim.ID, jobmodel.StatePending, func(job jobmodel.Job) string {
-			if job.Fence != before.Fence+1 {
-				return "requeue must raise the fence exactly once"
-			}
+	}
+	repeated, uncertain, err = pair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 10})
+	if err != nil {
+		tb.Fatalf("recover lapsed: %v", err)
+	}
+	if repeated != wantRepeated || uncertain != wantUncertain {
+		tb.Fatalf("recovery counts must be repeated %d uncertain %d, got repeated %d uncertain %d",
+			wantRepeated, wantUncertain, repeated, uncertain)
+	}
+	for i, caseRow := range safetyCases {
+		id := lapsedIDs[i]
+		assertJobState(tb, pair.Peer, id, caseRow.want, func(job jobmodel.Job) string {
 			if job.LeaseOwner != "" {
-				return "requeue must clear the lease owner"
+				return "recovery must clear the lease owner"
+			}
+			if job.Fence != 2 {
+				return "recovery must raise the fence exactly once"
 			}
 			return ""
 		})
-		if err := pair.Peer.Requeue(ctx, uncertainClaim.ID, testFaultCode); err != nil {
-			t.Fatalf("requeue of an uncertain job must succeed, got %v", err)
-		}
-		assertJobState(t, pair.Primary, uncertainClaim.ID, jobmodel.StatePending, nil)
-		if err := pair.Peer.Requeue(ctx, succeededClaim.ID, testFaultCode); !errors.Is(err, jobmodel.ErrAlreadyFinal) {
-			t.Fatalf("requeue of a succeeded job must be already-final, got %v", err)
-		}
-		absent := jobmodel.JobID{}
-		if err := pair.Primary.Requeue(ctx, absent, testFaultCode); !errors.Is(err, jobmodel.ErrNotFound) {
-			t.Fatalf("requeue of an absent job must be not-found, got %v", err)
-		}
-	})
-	t.Run("recover-lapsed-classes", func(t *testing.T) {
-		pair := factory(t)
-		valid := newJob(t, now, kindAlpha, queueMain, "lapse-valid", 1)
-		mustEnqueue(t, pair.Primary, valid)
-		validClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		repeated, uncertain, err := pair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 10})
-		if err != nil {
-			t.Fatalf("recover with a valid lease: %v", err)
-		}
-		if repeated != 0 || uncertain != 0 {
-			t.Fatalf("a valid lease must be left alone, got repeated %d uncertain %d", repeated, uncertain)
-		}
-		assertJobState(t, pair.Peer, validClaim.ID, jobmodel.StateRunning, func(job jobmodel.Job) string {
-			if job.Fence != validClaim.Fence {
-				return "an untouched job must keep its fence"
-			}
-			return ""
-		})
+	}
+	// A stale owner must no longer be able to complete its lapsed job.
+	staleOwner := completionOf(jobmodel.Job{ID: lapsedIDs[0], Fence: 1}, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded)
+	if err := pair.Primary.Complete(ctx, staleOwner); !errors.Is(err, jobmodel.ErrFenceConflict) {
+		tb.Fatalf("completing after recovery must conflict, got %v", err)
+	}
 
-		safetyCases := []struct {
-			kind   jobmodel.Kind
-			safety jobmodel.EffectSafety
-			effect bool
-			want   jobmodel.State
-			class  string
-		}{
-			{kind: kindAlpha, safety: jobmodel.EffectRepeatable, want: jobmodel.StatePending, class: "repeatable"},
-			{kind: kindAlpha, safety: jobmodel.EffectKeyed, want: jobmodel.StatePending, class: "keyed"},
-			{kind: kindOnce, safety: jobmodel.EffectOnceOnly, want: jobmodel.StatePending, class: "once-only not started"},
-			{kind: kindOnce, safety: jobmodel.EffectOnceOnly, effect: true, want: jobmodel.StateUncertain, class: "once-only started"},
-		}
-		var wantRepeated, wantUncertain int
-		lapsedIDs := make([]jobmodel.JobID, 0, len(safetyCases))
-		for i, safetyCase := range safetyCases {
-			job := newJob(t, now, safetyCase.kind, queueMain, "lapse", i+1)
-			job.EffectSafety = safetyCase.safety
-			mustEnqueue(t, pair.Primary, job)
-			claim := mustClaimWithLease(t, pair.Primary, queueMain, safetyCase.kind, leaseLapsed)
-			if claim.ID != job.ID {
-				t.Fatalf("expected job %d claimed, got %s", i, winnerID(&claim))
-			}
-			if safetyCase.effect {
-				if err := pair.Primary.MarkEffectStarted(ctx, claim.ID, claim.Fence); err != nil {
-					t.Fatalf("effect start for case %q: %v", safetyCase.class, err)
-				}
-			}
-			lapsedIDs = append(lapsedIDs, job.ID)
-			if safetyCase.want == jobmodel.StateUncertain {
-				wantUncertain++
-			} else {
-				wantRepeated++
-			}
-		}
-		repeated, uncertain, err = pair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 10})
-		if err != nil {
-			t.Fatalf("recover lapsed: %v", err)
-		}
-		if repeated != wantRepeated || uncertain != wantUncertain {
-			t.Fatalf("recovery counts must be repeated %d uncertain %d, got repeated %d uncertain %d",
-				wantRepeated, wantUncertain, repeated, uncertain)
-		}
-		for i, safetyCase := range safetyCases {
-			id := lapsedIDs[i]
-			assertJobState(t, pair.Peer, id, safetyCase.want, func(job jobmodel.Job) string {
-				if job.LeaseOwner != "" {
-					return "recovery must clear the lease owner"
-				}
-				if job.Fence != 2 {
-					return "recovery must raise the fence exactly once"
-				}
-				return ""
-			})
-		}
-		// A stale owner must no longer be able to complete its lapsed job.
-		staleOwner := completionOf(jobmodel.Job{ID: lapsedIDs[0], Fence: 1}, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded)
-		if err := pair.Primary.Complete(ctx, staleOwner); !errors.Is(err, jobmodel.ErrFenceConflict) {
-			t.Fatalf("completing after recovery must conflict, got %v", err)
-		}
+	limitPair := factory(tb)
+	for i := 0; i < 3; i++ {
+		job := newJob(tb, now, kindAlpha, queueMain, "lapse-limit", i+1)
+		mustEnqueue(tb, limitPair.Primary, job)
+		mustClaimWithLease(tb, limitPair.Primary, queueMain, kindAlpha, leaseLapsed)
+	}
+	repeated, _, err = limitPair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 2})
+	if err != nil {
+		tb.Fatalf("recover with a limit: %v", err)
+	}
+	if repeated != 2 {
+		tb.Fatalf("the limit must bound one recovery pass, got %d", repeated)
+	}
+	repeated, _, err = limitPair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 2})
+	if err != nil {
+		tb.Fatalf("second recovery pass: %v", err)
+	}
+	if repeated != 1 {
+		tb.Fatalf("the remaining lapsed job must recover on the next pass, got %d", repeated)
+	}
+}
 
-		limitPair := factory(t)
-		for i := 0; i < 3; i++ {
-			job := newJob(t, now, kindAlpha, queueMain, "lapse-limit", i+1)
-			mustEnqueue(t, limitPair.Primary, job)
-			mustClaimWithLease(t, limitPair.Primary, queueMain, kindAlpha, leaseLapsed)
-		}
-		repeated, _, err = limitPair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 2})
-		if err != nil {
-			t.Fatalf("recover with a limit: %v", err)
-		}
-		if repeated != 2 {
-			t.Fatalf("the limit must bound one recovery pass, got %d", repeated)
-		}
-		repeated, _, err = limitPair.Primary.RecoverLapsed(ctx, jobmodel.RecoverRequest{Now: now(), Limit: 2})
-		if err != nil {
-			t.Fatalf("second recovery pass: %v", err)
-		}
-		if repeated != 1 {
-			t.Fatalf("the remaining lapsed job must recover on the next pass, got %d", repeated)
-		}
-	})
-	t.Run("aggregates", func(t *testing.T) {
-		pair := factory(t)
-		oldestMain := newJob(t, now, kindAlpha, queueMain, "agg-oldest", 1)
-		oldestMain.RunAt = now().Add(-time.Hour).Truncate(time.Microsecond)
-		mustEnqueue(t, pair.Primary, oldestMain)
-		newMain := newJob(t, now, kindAlpha, queueMain, "agg-new", 1)
-		newMain.RunAt = now().Add(-time.Minute).Truncate(time.Microsecond)
-		mustEnqueue(t, pair.Primary, newMain)
-		other := newJob(t, now, kindAlpha, queueOther, "agg-other", 1)
-		other.RunAt = now().Add(-2 * time.Hour).Truncate(time.Microsecond)
-		mustEnqueue(t, pair.Primary, other)
+// contractAggregates proves the depth, oldest-wait and per-state
+// aggregates across queue filters.
+func contractAggregates(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	oldestMain := newJob(tb, now, kindAlpha, queueMain, "agg-oldest", 1)
+	oldestMain.RunAt = now().Add(-time.Hour).Truncate(time.Microsecond)
+	mustEnqueue(tb, pair.Primary, oldestMain)
+	newMain := newJob(tb, now, kindAlpha, queueMain, "agg-new", 1)
+	newMain.RunAt = now().Add(-time.Minute).Truncate(time.Microsecond)
+	mustEnqueue(tb, pair.Primary, newMain)
+	other := newJob(tb, now, kindAlpha, queueOther, "agg-other", 1)
+	other.RunAt = now().Add(-2 * time.Hour).Truncate(time.Microsecond)
+	mustEnqueue(tb, pair.Primary, other)
 
-		depth := mustDepth(t, pair.Peer, jobmodel.DepthRequest{Queues: []jobmodel.Queue{queueMain}})
-		if depth[queueMain] != 2 {
-			t.Fatalf("queue-filtered depth must count 2, got %d", depth[queueMain])
-		}
-		allDepth := mustDepth(t, pair.Peer, jobmodel.DepthRequest{})
-		if len(allDepth) != 2 || allDepth[queueMain] != 2 || allDepth[queueOther] != 1 {
-			t.Fatalf("unfiltered depth must cover every queue, got %v", allDepth)
-		}
-		oldest, ok, err := pair.Peer.OldestWait(ctx, jobmodel.DepthRequest{Queues: []jobmodel.Queue{queueMain}})
-		if err != nil || !ok {
-			t.Fatalf("oldest wait must exist, got %v err %v", ok, err)
-		}
-		if !oldest.Equal(oldestMain.RunAt) {
-			t.Fatalf("oldest wait must be the earliest pending run time, got %v want %v", oldest, oldestMain.RunAt)
-		}
-		oldestAll, ok, err := pair.Peer.OldestWait(ctx, jobmodel.DepthRequest{})
-		if err != nil || !ok {
-			t.Fatalf("unfiltered oldest wait must exist, got %v err %v", ok, err)
-		}
-		if !oldestAll.Equal(other.RunAt) {
-			t.Fatalf("unfiltered oldest wait must span queues, got %v want %v", oldestAll, other.RunAt)
-		}
+	depth := mustDepth(tb, pair.Peer, jobmodel.DepthRequest{Queues: []jobmodel.Queue{queueMain}})
+	if depth[queueMain] != 2 {
+		tb.Fatalf("queue-filtered depth must count 2, got %d", depth[queueMain])
+	}
+	allDepth := mustDepth(tb, pair.Peer, jobmodel.DepthRequest{})
+	if len(allDepth) != 2 || allDepth[queueMain] != 2 || allDepth[queueOther] != 1 {
+		tb.Fatalf("unfiltered depth must cover every queue, got %v", allDepth)
+	}
+	oldest, ok, err := pair.Peer.OldestWait(ctx, jobmodel.DepthRequest{Queues: []jobmodel.Queue{queueMain}})
+	if err != nil || !ok {
+		tb.Fatalf("oldest wait must exist, got %v err %v", ok, err)
+	}
+	if !oldest.Equal(oldestMain.RunAt) {
+		tb.Fatalf("oldest wait must be the earliest pending run time, got %v want %v", oldest, oldestMain.RunAt)
+	}
+	oldestAll, ok, err := pair.Peer.OldestWait(ctx, jobmodel.DepthRequest{})
+	if err != nil || !ok {
+		tb.Fatalf("unfiltered oldest wait must exist, got %v err %v", ok, err)
+	}
+	if !oldestAll.Equal(other.RunAt) {
+		tb.Fatalf("unfiltered oldest wait must span queues, got %v want %v", oldestAll, other.RunAt)
+	}
 
-		claimed := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if claimed.ID != oldestMain.ID {
-			t.Fatalf("the earliest pending claim must be the oldest job, got %s", winnerID(&claimed))
-		}
-		finished := newJob(t, now, kindAlpha, queueMain, "agg-finished", 1)
-		finished.Priority = 5
-		mustEnqueue(t, pair.Primary, finished)
-		finishedClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if finishedClaim.ID != finished.ID {
-			t.Fatalf("the higher-priority job must claim first, got %s", winnerID(&finishedClaim))
-		}
-		mustComplete(t, pair.Primary, completionOf(finishedClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-		counts := mustCountByState(t, pair.Peer)
-		if stateCount(counts, jobmodel.StatePending) != 2 {
-			t.Fatalf("pending count must be 2, got %v", counts)
-		}
-		if stateCount(counts, jobmodel.StateRunning) != 1 {
-			t.Fatalf("running count must be 1, got %v", counts)
-		}
-		if stateCount(counts, jobmodel.StateSucceeded) != 1 {
-			t.Fatalf("succeeded count must be 1, got %v", counts)
-		}
-		empty, ok, err := pair.Peer.OldestWait(ctx, jobmodel.DepthRequest{Queues: []jobmodel.Queue{queueNonServed}})
-		if err != nil || ok {
-			t.Fatalf("oldest wait must report absence, got %v err %v", ok, err)
-		}
-		if !empty.IsZero() {
-			t.Fatalf("absent oldest wait must return the zero time, got %v", empty)
-		}
-	})
-	t.Run("prune", func(t *testing.T) {
-		pair := factory(t)
-		var finishedIDs []jobmodel.JobID
-		for i := 0; i < 2; i++ {
-			job := newJob(t, now, kindAlpha, queueMain, "prune-finished", i+1)
-			mustEnqueue(t, pair.Primary, job)
-			claim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-			if claim.ID != job.ID {
-				t.Fatalf("expected job %d claimed, got %s", i, winnerID(&claim))
-			}
-			mustComplete(t, pair.Primary, completionOf(claim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
-			finishedIDs = append(finishedIDs, job.ID)
-		}
-		keepRunning := newJob(t, now, kindAlpha, queueMain, "prune-running", 1)
-		keepRunning.Priority = 5
-		mustEnqueue(t, pair.Primary, keepRunning)
-		runningClaim := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		if runningClaim.ID != keepRunning.ID {
-			t.Fatalf("expected the running job claimed, got %s", winnerID(&runningClaim))
-		}
-		keepPending := newJob(t, now, kindAlpha, queueMain, "prune-pending", 1)
-		mustEnqueue(t, pair.Primary, keepPending)
+	claimed := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if claimed.ID != oldestMain.ID {
+		tb.Fatalf("the earliest pending claim must be the oldest job, got %s", winnerID(&claimed))
+	}
+	finished := newJob(tb, now, kindAlpha, queueMain, "agg-finished", 1)
+	finished.Priority = 5
+	mustEnqueue(tb, pair.Primary, finished)
+	finishedClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if finishedClaim.ID != finished.ID {
+		tb.Fatalf("the higher-priority job must claim first, got %s", winnerID(&finishedClaim))
+	}
+	mustComplete(tb, pair.Primary, completionOf(finishedClaim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+	counts := mustCountByState(tb, pair.Peer)
+	if stateCount(counts, jobmodel.StatePending) != 2 {
+		tb.Fatalf("pending count must be 2, got %v", counts)
+	}
+	if stateCount(counts, jobmodel.StateRunning) != 1 {
+		tb.Fatalf("running count must be 1, got %v", counts)
+	}
+	if stateCount(counts, jobmodel.StateSucceeded) != 1 {
+		tb.Fatalf("succeeded count must be 1, got %v", counts)
+	}
+	empty, ok, err := pair.Peer.OldestWait(ctx, jobmodel.DepthRequest{Queues: []jobmodel.Queue{queueNonServed}})
+	if err != nil || ok {
+		tb.Fatalf("oldest wait must report absence, got %v err %v", ok, err)
+	}
+	if !empty.IsZero() {
+		tb.Fatalf("absent oldest wait must return the zero time, got %v", empty)
+	}
+}
 
-		strict, err := pair.Primary.Prune(ctx, jobmodel.PruneRequest{FinishedBefore: now().Add(-time.Hour), Limit: 100})
-		if err != nil {
-			t.Fatalf("prune with a past cutoff: %v", err)
+// contractPrune proves pruning: a past cutoff removes nothing, the
+// finished records before the cutoff go, pending and running records
+// survive, and the attempt history goes with the record.
+func contractPrune(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	var finishedIDs []jobmodel.JobID
+	for i := 0; i < 2; i++ {
+		job := newJob(tb, now, kindAlpha, queueMain, "prune-finished", i+1)
+		mustEnqueue(tb, pair.Primary, job)
+		claim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+		if claim.ID != job.ID {
+			tb.Fatalf("expected job %d claimed, got %s", i, winnerID(&claim))
 		}
-		if strict != 0 {
-			t.Fatalf("a cutoff before the records' update times must remove nothing, got %d", strict)
+		mustComplete(tb, pair.Primary, completionOf(claim, jobmodel.StateSucceeded, jobmodel.AttemptSucceeded))
+		finishedIDs = append(finishedIDs, job.ID)
+	}
+	keepRunning := newJob(tb, now, kindAlpha, queueMain, "prune-running", 1)
+	keepRunning.Priority = 5
+	mustEnqueue(tb, pair.Primary, keepRunning)
+	runningClaim := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	if runningClaim.ID != keepRunning.ID {
+		tb.Fatalf("expected the running job claimed, got %s", winnerID(&runningClaim))
+	}
+	keepPending := newJob(tb, now, kindAlpha, queueMain, "prune-pending", 1)
+	mustEnqueue(tb, pair.Primary, keepPending)
+
+	strict, err := pair.Primary.Prune(ctx, jobmodel.PruneRequest{FinishedBefore: now().Add(-time.Hour), Limit: 100})
+	if err != nil {
+		tb.Fatalf("prune with a past cutoff: %v", err)
+	}
+	if strict != 0 {
+		tb.Fatalf("a cutoff before the records' update times must remove nothing, got %d", strict)
+	}
+	if _, err := pair.Peer.Get(ctx, finishedIDs[0]); err != nil {
+		tb.Fatalf("records newer than the cutoff must survive: %v", err)
+	}
+	removed, err := pair.Primary.Prune(ctx, jobmodel.PruneRequest{FinishedBefore: now().Add(time.Hour), Limit: 100})
+	if err != nil {
+		tb.Fatalf("prune: %v", err)
+	}
+	if removed != 2 {
+		tb.Fatalf("prune must remove exactly the finished records, got %d", removed)
+	}
+	for _, id := range finishedIDs {
+		if _, err := pair.Peer.Get(ctx, id); !errors.Is(err, jobmodel.ErrNotFound) {
+			tb.Fatalf("pruned records must be gone, got %v", err)
 		}
-		if _, err := pair.Peer.Get(ctx, finishedIDs[0]); err != nil {
-			t.Fatalf("records newer than the cutoff must survive: %v", err)
-		}
-		removed, err := pair.Primary.Prune(ctx, jobmodel.PruneRequest{FinishedBefore: now().Add(time.Hour), Limit: 100})
-		if err != nil {
-			t.Fatalf("prune: %v", err)
-		}
-		if removed != 2 {
-			t.Fatalf("prune must remove exactly the finished records, got %d", removed)
-		}
-		for _, id := range finishedIDs {
-			if _, err := pair.Peer.Get(ctx, id); !errors.Is(err, jobmodel.ErrNotFound) {
-				t.Fatalf("pruned records must be gone, got %v", err)
-			}
-		}
-		if _, err := pair.Peer.Get(ctx, keepPending.ID); err != nil {
-			t.Fatalf("pending records must survive pruning: %v", err)
-		}
-		if _, err := pair.Peer.Get(ctx, keepRunning.ID); err != nil {
-			t.Fatalf("running records must survive pruning: %v", err)
-		}
-		assertAttemptsRemoved(t, pair.Primary, finishedIDs[0])
-	})
-	t.Run("delete-all", func(t *testing.T) {
-		pair := factory(t)
-		const total = 3
-		for i := 0; i < total; i++ {
-			mustEnqueue(t, pair.Primary, newJob(t, now, kindAlpha, queueMain, "delete-all", i+1))
-		}
-		claimed := mustClaim(t, pair.Primary, queueMain, kindAlpha)
-		mustComplete(t, pair.Primary, completionOf(claimed, jobmodel.StateFailed, jobmodel.AttemptFailed))
-		removed, err := pair.Primary.DeleteAll(ctx)
-		if err != nil {
-			t.Fatalf("delete all: %v", err)
-		}
-		if removed != total {
-			t.Fatalf("delete all must remove every job, got %d of %d", removed, total)
-		}
-		if _, err := pair.Peer.Get(ctx, claimed.ID); !errors.Is(err, jobmodel.ErrNotFound) {
-			t.Fatalf("deleted records must be gone, got %v", err)
-		}
-		counts := mustCountByState(t, pair.Peer)
-		if len(counts) != 0 {
-			t.Fatalf("delete all must empty every state, got %v", counts)
-		}
-	})
+	}
+	if _, err := pair.Peer.Get(ctx, keepPending.ID); err != nil {
+		tb.Fatalf("pending records must survive pruning: %v", err)
+	}
+	if _, err := pair.Peer.Get(ctx, keepRunning.ID); err != nil {
+		tb.Fatalf("running records must survive pruning: %v", err)
+	}
+	assertAttemptsRemoved(tb, pair.Primary, finishedIDs[0])
+}
+
+// contractDeleteAll proves full deletion: every job goes, deleted
+// records are not-found, and every state count is empty.
+func contractDeleteAll(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	pair := factory(tb)
+	const total = 3
+	for i := 0; i < total; i++ {
+		mustEnqueue(tb, pair.Primary, newJob(tb, now, kindAlpha, queueMain, "delete-all", i+1))
+	}
+	claimed := mustClaim(tb, pair.Primary, queueMain, kindAlpha)
+	mustComplete(tb, pair.Primary, completionOf(claimed, jobmodel.StateFailed, jobmodel.AttemptFailed))
+	removed, err := pair.Primary.DeleteAll(ctx)
+	if err != nil {
+		tb.Fatalf("delete all: %v", err)
+	}
+	if removed != total {
+		tb.Fatalf("delete all must remove every job, got %d of %d", removed, total)
+	}
+	if _, err := pair.Peer.Get(ctx, claimed.ID); !errors.Is(err, jobmodel.ErrNotFound) {
+		tb.Fatalf("deleted records must be gone, got %v", err)
+	}
+	counts := mustCountByState(tb, pair.Peer)
+	if len(counts) != 0 {
+		tb.Fatalf("delete all must empty every state, got %v", counts)
+	}
 }
 
 // claimRace claims one due job from both stores at once and returns the
 // winner and the loser's finding: exactly one claim may succeed.
-func claimRace(ctx context.Context, t *testing.T, pair StorePair) (winner, loser *jobmodel.Job) {
-	t.Helper()
+func claimRace(ctx context.Context, tb TB, pair StorePair) (winner, loser *jobmodel.Job) {
+	tb.Helper()
 	type result struct {
 		job  *jobmodel.Job
 		err  error
@@ -764,13 +904,13 @@ func claimRace(ctx context.Context, t *testing.T, pair StorePair) (winner, loser
 	first := <-results
 	second := <-results
 	if first.err != nil {
-		t.Fatalf("first claim errored: %v", first.err)
+		tb.Fatalf("first claim errored: %v", first.err)
 	}
 	if second.err != nil {
-		t.Fatalf("second claim errored: %v", second.err)
+		tb.Fatalf("second claim errored: %v", second.err)
 	}
 	if first.job != nil && second.job != nil {
-		t.Fatal("two claimers must never win the same job")
+		tb.Fatal("two claimers must never win the same job")
 	}
 	if first.job != nil {
 		return first.job, second.job
@@ -782,11 +922,11 @@ func claimRace(ctx context.Context, t *testing.T, pair StorePair) (winner, loser
 // idempotency keys unique per call site, and the run time is one minute in
 // the past so the record is due for every store clock, including the
 // database's.
-func newJob(t *testing.T, now func() time.Time, kind jobmodel.Kind, queue jobmodel.Queue, key string, seq int) jobmodel.Job {
-	t.Helper()
+func newJob(tb TB, now func() time.Time, kind jobmodel.Kind, queue jobmodel.Queue, key string, seq int) jobmodel.Job {
+	tb.Helper()
 	id, err := uuid.NewV7()
 	if err != nil {
-		t.Fatalf("build identifier: %v", err)
+		tb.Fatalf("build identifier: %v", err)
 	}
 	return jobmodel.Job{
 		ID:             jobmodel.JobID(id),
@@ -819,60 +959,60 @@ func claimReq(queue jobmodel.Queue, kind jobmodel.Kind) jobmodel.ClaimRequest {
 }
 
 // mustEnqueue stores the job or fails the test.
-func mustEnqueue(t *testing.T, store jobmodel.Store, job jobmodel.Job) {
-	t.Helper()
+func mustEnqueue(tb TB, store jobmodel.Store, job jobmodel.Job) {
+	tb.Helper()
 	if err := store.Enqueue(context.Background(), job); err != nil {
-		t.Fatalf("enqueue %s: %v", job.IdempotencyKey, err)
+		tb.Fatalf("enqueue %s: %v", job.IdempotencyKey, err)
 	}
 }
 
 // mustClaim claims exactly one job with a long lease or fails the test.
-func mustClaim(t *testing.T, store jobmodel.Store, queue jobmodel.Queue, kind jobmodel.Kind) jobmodel.Job {
-	t.Helper()
-	return mustClaimWithLease(t, store, queue, kind, leaseLong)
+func mustClaim(tb TB, store jobmodel.Store, queue jobmodel.Queue, kind jobmodel.Kind) jobmodel.Job {
+	tb.Helper()
+	return mustClaimWithLease(tb, store, queue, kind, leaseLong)
 }
 
 // mustClaimWithLease claims exactly one job with the given lease duration or
 // fails the test. A negative lease makes the claim already lapsed, which is
 // how the suite observes recovery for both store clocks.
-func mustClaimWithLease(t *testing.T, store jobmodel.Store, queue jobmodel.Queue, kind jobmodel.Kind, lease time.Duration) jobmodel.Job {
-	t.Helper()
+func mustClaimWithLease(tb TB, store jobmodel.Store, queue jobmodel.Queue, kind jobmodel.Kind, lease time.Duration) jobmodel.Job {
+	tb.Helper()
 	req := claimReq(queue, kind)
 	req.LeaseDuration = lease
 	job, ok, err := store.Claim(context.Background(), req)
 	if err != nil {
-		t.Fatalf("claim: %v", err)
+		tb.Fatalf("claim: %v", err)
 	}
 	if !ok {
-		t.Fatal("expected one claimable job, found none")
+		tb.Fatal("expected one claimable job, found none")
 	}
 	return job
 }
 
 // mustComplete writes the completion or fails the test.
-func mustComplete(t *testing.T, store jobmodel.Store, completion jobmodel.Completion) {
-	t.Helper()
+func mustComplete(tb TB, store jobmodel.Store, completion jobmodel.Completion) {
+	tb.Helper()
 	if err := store.Complete(context.Background(), completion); err != nil {
-		t.Fatalf("complete: %v", err)
+		tb.Fatalf("complete: %v", err)
 	}
 }
 
 // mustDepth reads the depth map or fails the test.
-func mustDepth(t *testing.T, store jobmodel.Store, req jobmodel.DepthRequest) map[jobmodel.Queue]int {
-	t.Helper()
+func mustDepth(tb TB, store jobmodel.Store, req jobmodel.DepthRequest) map[jobmodel.Queue]int {
+	tb.Helper()
 	depth, err := store.Depth(context.Background(), req)
 	if err != nil {
-		t.Fatalf("depth: %v", err)
+		tb.Fatalf("depth: %v", err)
 	}
 	return depth
 }
 
 // mustCountByState reads the per-state counts or fails the test.
-func mustCountByState(t *testing.T, store jobmodel.Store) map[jobmodel.State]int {
-	t.Helper()
+func mustCountByState(tb TB, store jobmodel.Store) map[jobmodel.State]int {
+	tb.Helper()
 	counts, err := store.CountByState(context.Background())
 	if err != nil {
-		t.Fatalf("count by state: %v", err)
+		tb.Fatalf("count by state: %v", err)
 	}
 	return counts
 }
@@ -903,18 +1043,18 @@ func attemptNumber(claimed jobmodel.Job) int {
 
 // assertJobState fetches the record through the peer store, requires the
 // expected state, and reports any extra defect found by the probe.
-func assertJobState(t *testing.T, store jobmodel.Store, id jobmodel.JobID, want jobmodel.State, probe func(jobmodel.Job) string) {
-	t.Helper()
+func assertJobState(tb TB, store jobmodel.Store, id jobmodel.JobID, want jobmodel.State, probe func(jobmodel.Job) string) {
+	tb.Helper()
 	job, err := store.Get(context.Background(), id)
 	if err != nil {
-		t.Fatalf("get %s: %v", jobIDString(id), err)
+		tb.Fatalf("get %s: %v", jobIDString(id), err)
 	}
 	if job.State != want {
-		t.Fatalf("job %s must be %q, got %q", jobIDString(id), string(want), string(job.State))
+		tb.Fatalf("job %s must be %q, got %q", jobIDString(id), string(want), string(job.State))
 	}
 	if probe != nil {
 		if defect := probe(job); defect != "" {
-			t.Fatalf("job %s: %s", jobIDString(id), defect)
+			tb.Fatalf("job %s: %s", jobIDString(id), defect)
 		}
 	}
 }
@@ -922,35 +1062,35 @@ func assertJobState(t *testing.T, store jobmodel.Store, id jobmodel.JobID, want 
 // assertAttempts verifies the job's attempt history through the optional
 // AttemptReader; stores that cannot enumerate attempts are skipped here and
 // verified against their own storage by their own tests.
-func assertAttempts(t *testing.T, store jobmodel.Store, id jobmodel.JobID, wantCount int, wantOutcome jobmodel.AttemptOutcome) {
-	t.Helper()
+func assertAttempts(tb TB, store jobmodel.Store, id jobmodel.JobID, wantCount int, wantOutcome jobmodel.AttemptOutcome) {
+	tb.Helper()
 	reader, ok := store.(AttemptReader)
 	if !ok {
 		return
 	}
 	attempts, err := reader.Attempts(context.Background(), id)
 	if err != nil {
-		t.Fatalf("attempts %s: %v", jobIDString(id), err)
+		tb.Fatalf("attempts %s: %v", jobIDString(id), err)
 	}
 	if len(attempts) != wantCount {
-		t.Fatalf("job %s must have %d attempt records, got %d", jobIDString(id), wantCount, len(attempts))
+		tb.Fatalf("job %s must have %d attempt records, got %d", jobIDString(id), wantCount, len(attempts))
 	}
 	if wantCount > 0 && attempts[0].Outcome != wantOutcome {
-		t.Fatalf("attempt outcome must be %q, got %q", string(wantOutcome), string(attempts[0].Outcome))
+		tb.Fatalf("attempt outcome must be %q, got %q", string(wantOutcome), string(attempts[0].Outcome))
 	}
 }
 
 // assertAttemptsRemoved verifies through the optional AttemptReader that a
 // pruned job's attempt history went with it; stores that cannot enumerate
 // attempts are verified against their own storage by their own tests.
-func assertAttemptsRemoved(t *testing.T, store jobmodel.Store, id jobmodel.JobID) {
-	t.Helper()
+func assertAttemptsRemoved(tb TB, store jobmodel.Store, id jobmodel.JobID) {
+	tb.Helper()
 	reader, ok := store.(AttemptReader)
 	if !ok {
 		return
 	}
 	if _, err := reader.Attempts(context.Background(), id); !errors.Is(err, jobmodel.ErrNotFound) {
-		t.Fatalf("pruning must remove the attempt history with the job, got %v", err)
+		tb.Fatalf("pruning must remove the attempt history with the job, got %v", err)
 	}
 }
 
@@ -962,82 +1102,82 @@ func stateCount(counts map[jobmodel.State]int, state jobmodel.State) int {
 
 // compareJobs asserts every field round-trips: bytes by content, times by
 // instant (stores keep microsecond precision), everything else by value.
-func compareJobs(t *testing.T, want, got jobmodel.Job) {
-	t.Helper()
+func compareJobs(tb TB, want, got jobmodel.Job) {
+	tb.Helper()
 	if want.ID != got.ID {
-		t.Fatalf("id: want %s got %s", jobIDString(want.ID), jobIDString(got.ID))
+		tb.Fatalf("id: want %s got %s", jobIDString(want.ID), jobIDString(got.ID))
 	}
 	if want.Kind != got.Kind {
-		t.Fatalf("kind: want %q got %q", string(want.Kind), string(got.Kind))
+		tb.Fatalf("kind: want %q got %q", string(want.Kind), string(got.Kind))
 	}
 	if want.PayloadVersion != got.PayloadVersion {
-		t.Fatalf("payload version: want %d got %d", want.PayloadVersion, got.PayloadVersion)
+		tb.Fatalf("payload version: want %d got %d", want.PayloadVersion, got.PayloadVersion)
 	}
 	if !bytes.Equal(want.Payload, got.Payload) {
-		t.Fatal("payload bytes must round-trip")
+		tb.Fatal("payload bytes must round-trip")
 	}
 	if want.Queue != got.Queue {
-		t.Fatalf("queue: want %q got %q", string(want.Queue), string(got.Queue))
+		tb.Fatalf("queue: want %q got %q", string(want.Queue), string(got.Queue))
 	}
 	if want.Priority != got.Priority {
-		t.Fatalf("priority: want %d got %d", want.Priority, got.Priority)
+		tb.Fatalf("priority: want %d got %d", want.Priority, got.Priority)
 	}
 	if want.State != got.State {
-		t.Fatalf("state: want %q got %q", string(want.State), string(got.State))
+		tb.Fatalf("state: want %q got %q", string(want.State), string(got.State))
 	}
 	if !want.RunAt.Equal(got.RunAt) {
-		t.Fatalf("run at: want %v got %v", want.RunAt, got.RunAt)
+		tb.Fatalf("run at: want %v got %v", want.RunAt, got.RunAt)
 	}
 	if !want.Deadline.Equal(got.Deadline) {
-		t.Fatalf("deadline: want %v got %v", want.Deadline, got.Deadline)
+		tb.Fatalf("deadline: want %v got %v", want.Deadline, got.Deadline)
 	}
 	if want.MaxAttempts != got.MaxAttempts {
-		t.Fatalf("max attempts: want %d got %d", want.MaxAttempts, got.MaxAttempts)
+		tb.Fatalf("max attempts: want %d got %d", want.MaxAttempts, got.MaxAttempts)
 	}
 	if want.Attempts != got.Attempts {
-		t.Fatalf("attempts: want %d got %d", want.Attempts, got.Attempts)
+		tb.Fatalf("attempts: want %d got %d", want.Attempts, got.Attempts)
 	}
 	if want.Snoozes != got.Snoozes {
-		t.Fatalf("snoozes: want %d got %d", want.Snoozes, got.Snoozes)
+		tb.Fatalf("snoozes: want %d got %d", want.Snoozes, got.Snoozes)
 	}
 	if want.Refunds != got.Refunds {
-		t.Fatalf("refunds: want %d got %d", want.Refunds, got.Refunds)
+		tb.Fatalf("refunds: want %d got %d", want.Refunds, got.Refunds)
 	}
 	if want.Fence != got.Fence {
-		t.Fatalf("fence: want %d got %d", want.Fence, got.Fence)
+		tb.Fatalf("fence: want %d got %d", want.Fence, got.Fence)
 	}
 	if want.LeaseOwner != got.LeaseOwner {
-		t.Fatalf("lease owner: want %q got %q", string(want.LeaseOwner), string(got.LeaseOwner))
+		tb.Fatalf("lease owner: want %q got %q", string(want.LeaseOwner), string(got.LeaseOwner))
 	}
 	if !want.LeaseExpiresAt.Equal(got.LeaseExpiresAt) {
-		t.Fatalf("lease expiry: want %v got %v", want.LeaseExpiresAt, got.LeaseExpiresAt)
+		tb.Fatalf("lease expiry: want %v got %v", want.LeaseExpiresAt, got.LeaseExpiresAt)
 	}
 	if want.IdempotencyKey != got.IdempotencyKey {
-		t.Fatalf("idempotency key: want %q got %q", want.IdempotencyKey, got.IdempotencyKey)
+		tb.Fatalf("idempotency key: want %q got %q", want.IdempotencyKey, got.IdempotencyKey)
 	}
 	if want.ConcurrencyKey != got.ConcurrencyKey {
-		t.Fatalf("concurrency key: want %q got %q", want.ConcurrencyKey, got.ConcurrencyKey)
+		tb.Fatalf("concurrency key: want %q got %q", want.ConcurrencyKey, got.ConcurrencyKey)
 	}
 	if want.EffectSafety != got.EffectSafety {
-		t.Fatalf("effect safety: want %q got %q", string(want.EffectSafety), string(got.EffectSafety))
+		tb.Fatalf("effect safety: want %q got %q", string(want.EffectSafety), string(got.EffectSafety))
 	}
 	if want.EffectStarted != got.EffectStarted {
-		t.Fatalf("effect started: want %v got %v", want.EffectStarted, got.EffectStarted)
+		tb.Fatalf("effect started: want %v got %v", want.EffectStarted, got.EffectStarted)
 	}
 	if want.CancelRequested != got.CancelRequested {
-		t.Fatalf("cancel requested: want %v got %v", want.CancelRequested, got.CancelRequested)
+		tb.Fatalf("cancel requested: want %v got %v", want.CancelRequested, got.CancelRequested)
 	}
 	if want.FaultCode != got.FaultCode {
-		t.Fatalf("fault code: want %q got %q", want.FaultCode, got.FaultCode)
+		tb.Fatalf("fault code: want %q got %q", want.FaultCode, got.FaultCode)
 	}
 	if want.TraceParent != got.TraceParent {
-		t.Fatalf("trace parent: want %q got %q", want.TraceParent, got.TraceParent)
+		tb.Fatalf("trace parent: want %q got %q", want.TraceParent, got.TraceParent)
 	}
 	if !want.CreatedAt.Equal(got.CreatedAt) {
-		t.Fatalf("created at: want %v got %v", want.CreatedAt, got.CreatedAt)
+		tb.Fatalf("created at: want %v got %v", want.CreatedAt, got.CreatedAt)
 	}
 	if !want.UpdatedAt.Equal(got.UpdatedAt) {
-		t.Fatalf("updated at: want %v got %v", want.UpdatedAt, got.UpdatedAt)
+		tb.Fatalf("updated at: want %v got %v", want.UpdatedAt, got.UpdatedAt)
 	}
 }
 

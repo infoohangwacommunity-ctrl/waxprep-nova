@@ -63,7 +63,7 @@ func testSettings() persistence.Settings {
 
 // testLogger builds the shared logger writing to the test's discard stream,
 // so the pool logs through the same constructed channel as production.
-func testLogger(tb testing.TB) *logging.Logger {
+func testLogger(tb storetest.TB) *logging.Logger {
 	tb.Helper()
 	logger, err := logging.New(slog.LevelInfo, io.Discard)
 	if err != nil {
@@ -73,7 +73,7 @@ func testLogger(tb testing.TB) *logging.Logger {
 }
 
 // databaseDSN reads the test database service connection URL.
-func databaseDSN(tb testing.TB) string {
+func databaseDSN(tb storetest.TB) string {
 	tb.Helper()
 	dsn := os.Getenv(testDSNEnvName)
 	if dsn == "" {
@@ -84,7 +84,7 @@ func databaseDSN(tb testing.TB) string {
 
 // createTestDatabase provisions one empty database for the test and returns
 // its connection URL. The database is dropped when the test ends.
-func createTestDatabase(tb testing.TB) string {
+func createTestDatabase(tb storetest.TB) string {
 	tb.Helper()
 	base := databaseDSN(tb)
 	cfg, err := pgx.ParseConfig(base)
@@ -134,7 +134,7 @@ func withDatabaseURL(base string, database string) string {
 // testScope resolves a secrets scope carrying exactly the supplied
 // connection URL, so the pool consumes its credential the way production
 // does.
-func testScope(tb testing.TB, dsn string) *secrets.Scope {
+func testScope(tb storetest.TB, dsn string) *secrets.Scope {
 	tb.Helper()
 	source := secrets.NewEnvSource(func() []string {
 		return []string{"WAXPREP_SECRET_DATABASE_URL=" + dsn}
@@ -154,7 +154,7 @@ func testScope(tb testing.TB, dsn string) *secrets.Scope {
 
 // newTestPool constructs a started pool over a fresh database with the
 // store's migrations applied.
-func newTestPool(tb testing.TB) *persistence.Pool {
+func newTestPool(tb storetest.TB) *persistence.Pool {
 	tb.Helper()
 	pool, err := persistence.New(testSettings(), testScope(tb, createTestDatabase(tb)), testLogger(tb), Migrations())
 	if err != nil {
@@ -174,7 +174,7 @@ func newTestPool(tb testing.TB) *persistence.Pool {
 }
 
 // newTestStore constructs the store over a started pool.
-func newTestStore(tb testing.TB) *Store {
+func newTestStore(tb storetest.TB) *Store {
 	tb.Helper()
 	store, err := New(newTestPool(tb))
 	if err != nil {
@@ -186,7 +186,7 @@ func newTestStore(tb testing.TB) *Store {
 // contractPair builds the pair the contract suite runs against: the primary
 // store and a second store over the same pool, which is what makes the
 // suite's cross-instance tests prove the cross-server guarantees.
-func contractPair(tb testing.TB) storetest.StorePair {
+func contractPair(tb storetest.TB) storetest.StorePair {
 	tb.Helper()
 	pool := newTestPool(tb)
 	primary, err := New(pool)
@@ -248,7 +248,7 @@ func TestNewRejectsNilPool(t *testing.T) {
 // TestContractSuite runs the shared contract suite against two stores over
 // one pool and one database.
 func TestContractSuite(t *testing.T) {
-	storetest.RunContract(t, func(t *testing.T) storetest.StorePair {
+	storetest.RunContract(t, func(t storetest.TB) storetest.StorePair {
 		pair := contractPair(t)
 		if pair.Primary == nil || pair.Peer == nil {
 			t.Fatal("the contract pair must carry both stores")
