@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -107,7 +108,7 @@ const (
 	testBackgroundOn          = "true"
 	testEnvironmentProduction = "production"
 	testEnvProvenanceAccess   = "WAXPREP_PROVENANCE_ACCESS_FILE"
-	testAccessFile            = "composition-test-access.json"
+	testAccessFile            = "internal/composition/testdata/composition-test-access.json"
 	testAccessContent         = `{"allow": []}`
 	testSecretDatabaseURL     = "WAXPREP_SECRET_DATABASE_URL"
 	testDatabaseURLUnused     = "postgres://composition-test-unused@127.0.0.1:1/unused?sslmode=disable"
@@ -1286,10 +1287,15 @@ func TestComposeReleasesResourcesReturnedAlongsideErrors(t *testing.T) {
 // configuration's relative-path contract, the test binary's working
 // directory is the package directory, and the repository's own list lives
 // above it where no parent traversal may point — so the enabled-path tests
-// provision their own empty list. The file exists only while the test
-// binary runs; the assets gate scans the repository, not a running test.
+// provision their own empty list. The file lives under testdata, the one
+// directory below the working tree the asset scan excludes, so a file a
+// running test leaves behind never reads as an unregistered asset to the
+// assurance self-test running in the same go test invocation.
 func backgroundConfig(t *testing.T) *config.Config {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(testAccessFile), 0o755); err != nil {
+		t.Fatalf("preparing the throwaway reveal allow list directory failed: %v", err)
+	}
 	if err := os.WriteFile(testAccessFile, []byte(testAccessContent), 0o600); err != nil {
 		t.Fatalf("writing the throwaway reveal allow list failed: %v", err)
 	}
@@ -1525,6 +1531,13 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 	// The throwaway reveal allow list admits exactly the schedule
 	// store; without its identity no schedule could be created at all.
 	accessContent := `{"allow": ["github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler/internal/pgstore"]}`
+	// The throwaway allow list lives under testdata, the one directory below
+	// the working tree the asset scan excludes, so the file a running test
+	// leaves behind never reads as an unregistered asset to the assurance
+	// self-test running in the same go test invocation.
+	if err := os.MkdirAll(filepath.Dir(testAccessFile), 0o755); err != nil {
+		t.Fatalf("preparing the throwaway reveal allow list directory failed: %v", err)
+	}
 	if err := os.WriteFile(testAccessFile, []byte(accessContent), 0o600); err != nil {
 		t.Fatalf("writing the throwaway reveal allow list failed: %v", err)
 	}
@@ -1827,7 +1840,10 @@ func TestComposeProductionPolicyResolvesThroughTheConfiguredFileSource(t *testin
 		testEnvBackgroundEnabled: testBackgroundOn,
 		testEnvProvenanceAccess:  testAccessFile,
 	})
-	accessErr := os.WriteFile(testAccessFile, []byte(testAccessContent), 0o600)
+	accessErr := os.MkdirAll(filepath.Dir(testAccessFile), 0o755)
+	if accessErr == nil {
+		accessErr = os.WriteFile(testAccessFile, []byte(testAccessContent), 0o600)
+	}
 	if accessErr != nil {
 		t.Fatalf("writing the throwaway reveal allow list failed: %v", accessErr)
 	}
