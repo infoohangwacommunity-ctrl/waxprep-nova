@@ -1,3 +1,5 @@
 {
-  "allow": []
+  "allow": [
+    "github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler/internal/pgstore"
+  ]
 }

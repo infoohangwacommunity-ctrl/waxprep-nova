@@ -58,6 +58,16 @@ var contentShapedNames = contentShapeRegistry{
 // package: the only place that may define and govern content access.
 const provenancePkgDir = "internal/assurance/provenance"
 
+// compositionPkgDir is the module-relative directory of the composition
+// root: the one package whose job is turning validated configuration into
+// the application graph, and therefore the one package besides provenance
+// itself that may load the reveal access instance. The governed loader
+// reads the owner-governed file the configuration names — it is the
+// deployment hand-off of an already governed list, not a construction
+// primitive — while the raw constructors stay provenance-only so no
+// component can build its own allow list from values.
+const compositionPkgDir = "internal/composition"
+
 // provenanceImportPath is the import path of the provenance package.
 const provenanceImportPath = hardcoding.ProvenanceImportPath
 
@@ -68,6 +78,7 @@ const (
 	symProviderRequest = "ProviderRequest"
 	symNewAccess       = "NewAccess"
 	symLoadAccessFile  = "LoadAccessFile"
+	symGovernedAccess  = "GovernedAccess"
 	pkgCgoImport       = "C"
 )
 
@@ -354,7 +365,12 @@ func checkAccessRefs(dir string, file *ast.File, unit *hardcoding.PackageUnit, a
 					}
 				}
 			}
-			if x.Name == symNewAccess || x.Name == symLoadAccessFile {
+			// The raw constructors build an access list from values; the
+			// governed loader hands the configuration's owner-governed list to
+			// the composition root. Both stay closed to every other package.
+			accessGated := x.Name == symNewAccess || x.Name == symLoadAccessFile ||
+				(x.Name == symGovernedAccess && dir != compositionPkgDir)
+			if accessGated {
 				if fn, ok := unit.Types.Uses[x].(*types.Func); ok &&
 					fn.Pkg() != nil && fn.Pkg().Path() == provenanceImportPath &&
 					dir != provenancePkgDir &&

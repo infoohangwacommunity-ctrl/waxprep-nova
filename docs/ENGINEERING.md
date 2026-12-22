@@ -18,6 +18,8 @@ Approved third-party dependencies:
 
 - Stage 03 (2026-12-21), Apache-2.0: `go.opentelemetry.io/otel` and the trace/metric API packages, the SDK and its metric half, and the two OTLP-over-HTTP exporters — the one approved third-party group, solving vendor-neutral tracing and metrics for every later stage.
 - The transitive requirements of those modules (all permissive licences, all listed with their SPDX identifiers in `.wax/assurance.json`): go-logr, stdr, cenkalti/backoff, cespare/xxhash, google/uuid, grpc-ecosystem/grpc-gateway, protobuf, grpc, the genproto API/RPC packages, golang.org/x/net, x/sys and x/text, the OTLP proto modules and go.opentelemetry.io/auto/sdk — recorded in one governed map that the supply-chain check verifies in both directions.
+- Stage 05 (2026-12-22), MIT: `github.com/jackc/pgx/v5` — the one approved database driver, solving PostgreSQL wire access for the job and schedule stores; writing our own protocol and security code would be a poor risk. Its transitive requirements are recorded in the same governed map with verified licences: `github.com/jackc/puddle/v2`, `github.com/jackc/pgpassfile` and `github.com/jackc/pgservicefile` (all MIT), and `golang.org/x/crypto` and `golang.org/x/sync` (BSD-3-Clause, the Go authors' licence already carried by x/net, x/sys and x/text).
+- Stage 05 (2026-12-22): `github.com/google/uuid` moves from an approved indirect module to a direct dependency for time-ordered identifiers (UUIDv7); the licence (BSD-3-Clause) and the governed map entry are unchanged.
 
 ## Layout
 

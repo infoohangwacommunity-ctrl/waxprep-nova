@@ -6,7 +6,9 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
@@ -44,6 +46,42 @@ const (
 	envNameStartupTimeout = "WAXPREP_STARTUP_TIMEOUT"
 	envNameDrainTimeout   = "WAXPREP_DRAIN_TIMEOUT"
 	envNameStopTimeout    = "WAXPREP_STOP_TIMEOUT"
+
+	envNameBgEnabled      = "WAXPREP_BACKGROUND_ENABLED"
+	envNameBgSlots        = "WAXPREP_BACKGROUND_SLOTS"
+	envNameBgQueues       = "WAXPREP_BACKGROUND_QUEUES"
+	envNameBgLease        = "WAXPREP_BACKGROUND_LEASE"
+	envNameBgHeartbeat    = "WAXPREP_BACKGROUND_HEARTBEAT"
+	envNameBgPoll         = "WAXPREP_BACKGROUND_POLL"
+	envNameBgBatch        = "WAXPREP_BACKGROUND_BATCH"
+	envNameBgDrainReserve = "WAXPREP_BACKGROUND_DRAIN_RESERVE"
+	envNameBgRetention    = "WAXPREP_BACKGROUND_RETENTION"
+	envNameBgMaintenance  = "WAXPREP_BACKGROUND_MAINTENANCE_INTERVAL"
+	envNameBgBackoffBase  = "WAXPREP_BACKGROUND_BACKOFF_BASE"
+	envNameBgBackoffCap   = "WAXPREP_BACKGROUND_BACKOFF_CAP"
+	envNameBgSnoozeLimit  = "WAXPREP_BACKGROUND_SNOOZE_LIMIT"
+
+	envNameSchedMinGap       = "WAXPREP_SCHEDULER_MIN_GAP"
+	envNameSchedMaxSchedules = "WAXPREP_SCHEDULER_MAX_SCHEDULES_PER_OWNER"
+	envNameSchedMaxRules     = "WAXPREP_SCHEDULER_MAX_RULES_PER_REVISION"
+	envNameSchedHorizon      = "WAXPREP_SCHEDULER_HORIZON"
+	envNameSchedUsefulness   = "WAXPREP_SCHEDULER_USEFULNESS_WINDOW"
+	envNameSchedGrace        = "WAXPREP_SCHEDULER_RECOVERY_GRACE"
+	envNameSchedBatch        = "WAXPREP_SCHEDULER_RECOVERY_BATCH"
+	envNameSchedSpread       = "WAXPREP_SCHEDULER_RECOVERY_SPREAD"
+	envNameSchedOwnerChanges = "WAXPREP_SCHEDULER_MAX_OWNER_CHANGES_PER_DAY"
+	envNameSchedPreview      = "WAXPREP_SCHEDULER_PREVIEW_COUNT"
+
+	envNameProvenanceAccess = "WAXPREP_PROVENANCE_ACCESS_FILE"
+
+	// envNameSecretFileRoot sits deliberately outside the reserved
+	// WAXPREP_SECRET_ credential namespace: Load skips every key carrying
+	// that prefix before parsing (the prefix belongs to internal/secrets
+	// material), and the environment source maps a credential named
+	// file-root onto exactly the prefixed spelling, so a settings key inside
+	// the reserved prefix could never be parsed and would collide with a
+	// credential. The plural keeps the two vocabularies disjoint.
+	envNameSecretFileRoot = "WAXPREP_SECRETS_FILE_ROOT"
 )
 
 // Log-level token constants: the declared level vocabulary of
@@ -66,16 +104,17 @@ const (
 // configuration faults; a failed context uses the timeout and cancelled
 // categories with its own codes.
 const (
-	codeUnknownSetting   = "CFG-UNKNOWN-SETTING"
-	codeDuplicateSetting = "CFG-DUPLICATE-SETTING"
-	codeInvalidValue     = "CFG-INVALID-VALUE"
-	codeUnknownEnv       = "CFG-UNKNOWN-ENV"
-	codeMissingRequired  = "CFG-MISSING-REQUIRED"
-	codeProdRestriction  = "CFG-PROD-RESTRICTION"
-	codeMissingSource    = "CFG-MISSING-SOURCE"
-	codeMalformedEntry   = "CFG-MALFORMED-ENTRY"
-	codeContextCancelled = "CFG-CONTEXT-CANCELLED"
-	codeContextExpired   = "CFG-CONTEXT-EXPIRED"
+	codeUnknownSetting     = "CFG-UNKNOWN-SETTING"
+	codeDuplicateSetting   = "CFG-DUPLICATE-SETTING"
+	codeInvalidValue       = "CFG-INVALID-VALUE"
+	codeInvalidCombination = "CFG-INVALID-COMBINATION"
+	codeUnknownEnv         = "CFG-UNKNOWN-ENV"
+	codeMissingRequired    = "CFG-MISSING-REQUIRED"
+	codeProdRestriction    = "CFG-PROD-RESTRICTION"
+	codeMissingSource      = "CFG-MISSING-SOURCE"
+	codeMalformedEntry     = "CFG-MALFORMED-ENTRY"
+	codeContextCancelled   = "CFG-CONTEXT-CANCELLED"
+	codeContextExpired     = "CFG-CONTEXT-EXPIRED"
 )
 
 // Safe built-in defaults, applied before any override is read. They are
@@ -96,6 +135,43 @@ const (
 	defaultDrainTimeout   = 15 * time.Second
 	defaultStopTimeout    = 20 * time.Second
 )
+
+// Background and scheduler defaults. Background execution is deliberately
+// opt-in: Enabled keeps its zero value, and every other knob is the
+// conservative budget a small deployment can run on unchanged. The default
+// heartbeat and drain reserve sit well below the default lease, so the
+// cross-field lease discipline holds out of the box.
+const (
+	defaultBackgroundSlots        = 4
+	defaultBackgroundLease        = 30 * time.Second
+	defaultBackgroundHeartbeat    = 10 * time.Second
+	defaultBackgroundPoll         = time.Second
+	defaultBackgroundBatch        = 50
+	defaultBackgroundDrainReserve = 3 * time.Second
+	defaultBackgroundRetention    = 168 * time.Hour
+	defaultBackgroundMaintenance  = time.Hour
+	defaultBackgroundBackoffBase  = 5 * time.Second
+	defaultBackgroundBackoffCap   = 10 * time.Minute
+	defaultBackgroundSnoozeLimit  = 10
+	defaultSchedulerMinGap        = 15 * time.Minute
+	defaultSchedulerMaxSchedules  = 20
+	defaultSchedulerMaxRules      = 8
+	defaultSchedulerHorizon       = 8760 * time.Hour
+	defaultSchedulerUsefulness    = time.Hour
+	defaultSchedulerGrace         = 30 * time.Second
+	defaultSchedulerBatch         = 100
+	defaultSchedulerSpread        = 5 * time.Second
+	defaultSchedulerOwnerChanges  = 50
+	defaultSchedulerPreviewCount  = 3
+	defaultProvenanceAccessFile   = ".wax/provenance-access.json"
+	defaultSecretsFileRoot        = "secrets"
+)
+
+// defaultQueueName is the name of the shared lane every job kind lands in
+// unless it declares another queue: the background queue list defaults to
+// this one queue, so an unconfigured worker still drains the work the
+// composition root enqueues into it.
+const defaultQueueName = "default"
 
 // Constraint bounds. The constraint phrases in fault details describe these
 // same bounds, so the detail and the check cannot drift apart.
@@ -124,11 +200,60 @@ const (
 	slashPath = "/"
 )
 
+// Background bounds. The lease-family ceilings are wide enough for a slow,
+// deliberate deployment and narrow enough that a mistake cannot configure
+// an unusable worker; the cross-field rules in validate tighten the
+// heartbeat and the drain reserve against the lease itself.
+const (
+	minBackgroundSlots        = 1
+	maxBackgroundSlots        = 256
+	minBackgroundBatch        = 1
+	maxBackgroundBatch        = 1000
+	minBackgroundSnoozeLimit  = 1
+	maxBackgroundSnoozeLimit  = 1000
+	maxBackgroundLease        = time.Hour
+	maxBackgroundHeartbeat    = 15 * time.Minute
+	maxBackgroundPoll         = 5 * time.Minute
+	maxBackgroundDrainReserve = 15 * time.Minute
+	maxBackgroundRetention    = 90 * 24 * time.Hour
+	maxBackgroundMaintenance  = 7 * 24 * time.Hour
+	maxBackgroundBackoffBase  = time.Hour
+	maxBackgroundBackoffCap   = 24 * time.Hour
+)
+
+// Scheduler bounds. The horizon ceiling matches the ten-year planning
+// window the recurrence grammar's own limits assume, so the configuration
+// cannot widen the search past what the time engine will scan.
+const (
+	minSchedulerMaxSchedules  = 1
+	maxSchedulerMaxSchedules  = 1000
+	minSchedulerMaxRules      = 1
+	maxSchedulerMaxRules      = 64
+	minSchedulerRecoveryBatch = 1
+	maxSchedulerRecoveryBatch = 1000
+	minSchedulerOwnerChanges  = 1
+	maxSchedulerOwnerChanges  = 10000
+	minSchedulerPreviewCount  = 1
+	maxSchedulerPreviewCount  = 20
+	maxSchedulerMinGap        = 24 * time.Hour
+	maxSchedulerHorizon       = 10 * 365 * 24 * time.Hour
+	maxSchedulerUsefulness    = 24 * time.Hour
+	maxSchedulerGrace         = time.Hour
+	maxSchedulerSpread        = 5 * time.Minute
+)
+
 // Small technical separators, named so no inline literal carries meaning.
 const (
-	pairSeparator = "="
-	lineSeparator = "\n"
+	pairSeparator      = "="
+	lineSeparator      = "\n"
+	queueListSeparator = ","
+	pathSeparator      = "/"
 )
+
+// parentDirSegment is the one path segment a configured relative path may
+// never contain: it names the parent of the current position and would let
+// the configuration step outside the deployment tree.
+const parentDirSegment = ".."
 
 // builder accumulates defaults, parsed overrides and the derived display
 // forms while one Load call runs, then hands back an immutable Config. It
@@ -162,6 +287,40 @@ func newBuilder() *builder {
 				StartupTimeout: defaultStartupTimeout,
 				DrainTimeout:   defaultDrainTimeout,
 				StopTimeout:    defaultStopTimeout,
+			},
+			background: Background{
+				// Enabled keeps its zero value: background execution is
+				// opt-in, and the safe default is not to run it.
+				Slots:               defaultBackgroundSlots,
+				Queues:              []string{defaultQueueName},
+				Lease:               defaultBackgroundLease,
+				Heartbeat:           defaultBackgroundHeartbeat,
+				Poll:                defaultBackgroundPoll,
+				Batch:               defaultBackgroundBatch,
+				DrainReserve:        defaultBackgroundDrainReserve,
+				Retention:           defaultBackgroundRetention,
+				MaintenanceInterval: defaultBackgroundMaintenance,
+				BackoffBase:         defaultBackgroundBackoffBase,
+				BackoffCap:          defaultBackgroundBackoffCap,
+				SnoozeLimit:         defaultBackgroundSnoozeLimit,
+			},
+			scheduler: Scheduler{
+				MinGap:                defaultSchedulerMinGap,
+				Horizon:               defaultSchedulerHorizon,
+				UsefulnessWindow:      defaultSchedulerUsefulness,
+				RecoveryGrace:         defaultSchedulerGrace,
+				RecoverySpread:        defaultSchedulerSpread,
+				MaxSchedulesPerOwner:  defaultSchedulerMaxSchedules,
+				MaxRulesPerRevision:   defaultSchedulerMaxRules,
+				RecoveryBatch:         defaultSchedulerBatch,
+				MaxOwnerChangesPerDay: defaultSchedulerOwnerChanges,
+				PreviewCount:          defaultSchedulerPreviewCount,
+			},
+			provenance: Provenance{
+				AccessFile: defaultProvenanceAccessFile,
+			},
+			secrets: Secrets{
+				FileRoot: defaultSecretsFileRoot,
 			},
 			levelName: levelTokenInfo,
 		},
@@ -201,6 +360,56 @@ func (b *builder) apply(key, value string) error {
 		return b.applyDurationSetting(envNameDrainTimeout, value, maxDrainTimeout, &b.cfg.lifecycle.DrainTimeout)
 	case envNameStopTimeout:
 		return b.applyDurationSetting(envNameStopTimeout, value, maxStopTimeout, &b.cfg.lifecycle.StopTimeout)
+	case envNameBgEnabled:
+		return b.applyBoolSetting(envNameBgEnabled, value, &b.cfg.background.Enabled)
+	case envNameBgSlots:
+		return b.applyIntSetting(envNameBgSlots, value, minBackgroundSlots, maxBackgroundSlots, &b.cfg.background.Slots)
+	case envNameBgQueues:
+		return b.applyQueues(value)
+	case envNameBgLease:
+		return b.applyDurationSetting(envNameBgLease, value, maxBackgroundLease, &b.cfg.background.Lease)
+	case envNameBgHeartbeat:
+		return b.applyDurationSetting(envNameBgHeartbeat, value, maxBackgroundHeartbeat, &b.cfg.background.Heartbeat)
+	case envNameBgPoll:
+		return b.applyDurationSetting(envNameBgPoll, value, maxBackgroundPoll, &b.cfg.background.Poll)
+	case envNameBgBatch:
+		return b.applyIntSetting(envNameBgBatch, value, minBackgroundBatch, maxBackgroundBatch, &b.cfg.background.Batch)
+	case envNameBgDrainReserve:
+		return b.applyDurationSetting(envNameBgDrainReserve, value, maxBackgroundDrainReserve, &b.cfg.background.DrainReserve)
+	case envNameBgRetention:
+		return b.applyDurationSetting(envNameBgRetention, value, maxBackgroundRetention, &b.cfg.background.Retention)
+	case envNameBgMaintenance:
+		return b.applyDurationSetting(envNameBgMaintenance, value, maxBackgroundMaintenance, &b.cfg.background.MaintenanceInterval)
+	case envNameBgBackoffBase:
+		return b.applyDurationSetting(envNameBgBackoffBase, value, maxBackgroundBackoffBase, &b.cfg.background.BackoffBase)
+	case envNameBgBackoffCap:
+		return b.applyDurationSetting(envNameBgBackoffCap, value, maxBackgroundBackoffCap, &b.cfg.background.BackoffCap)
+	case envNameBgSnoozeLimit:
+		return b.applyIntSetting(envNameBgSnoozeLimit, value, minBackgroundSnoozeLimit, maxBackgroundSnoozeLimit, &b.cfg.background.SnoozeLimit)
+	case envNameSchedMinGap:
+		return b.applyDurationSetting(envNameSchedMinGap, value, maxSchedulerMinGap, &b.cfg.scheduler.MinGap)
+	case envNameSchedMaxSchedules:
+		return b.applyIntSetting(envNameSchedMaxSchedules, value, minSchedulerMaxSchedules, maxSchedulerMaxSchedules, &b.cfg.scheduler.MaxSchedulesPerOwner)
+	case envNameSchedMaxRules:
+		return b.applyIntSetting(envNameSchedMaxRules, value, minSchedulerMaxRules, maxSchedulerMaxRules, &b.cfg.scheduler.MaxRulesPerRevision)
+	case envNameSchedHorizon:
+		return b.applyDurationSetting(envNameSchedHorizon, value, maxSchedulerHorizon, &b.cfg.scheduler.Horizon)
+	case envNameSchedUsefulness:
+		return b.applyDurationSetting(envNameSchedUsefulness, value, maxSchedulerUsefulness, &b.cfg.scheduler.UsefulnessWindow)
+	case envNameSchedGrace:
+		return b.applyDurationSetting(envNameSchedGrace, value, maxSchedulerGrace, &b.cfg.scheduler.RecoveryGrace)
+	case envNameSchedBatch:
+		return b.applyIntSetting(envNameSchedBatch, value, minSchedulerRecoveryBatch, maxSchedulerRecoveryBatch, &b.cfg.scheduler.RecoveryBatch)
+	case envNameSchedSpread:
+		return b.applyDurationSetting(envNameSchedSpread, value, maxSchedulerSpread, &b.cfg.scheduler.RecoverySpread)
+	case envNameSchedOwnerChanges:
+		return b.applyIntSetting(envNameSchedOwnerChanges, value, minSchedulerOwnerChanges, maxSchedulerOwnerChanges, &b.cfg.scheduler.MaxOwnerChangesPerDay)
+	case envNameSchedPreview:
+		return b.applyIntSetting(envNameSchedPreview, value, minSchedulerPreviewCount, maxSchedulerPreviewCount, &b.cfg.scheduler.PreviewCount)
+	case envNameProvenanceAccess:
+		return b.applyProvenanceAccessFile(value)
+	case envNameSecretFileRoot:
+		return b.applySecretFileRoot(value)
 	default:
 		return faults.New(faults.CategoryConfiguration, codeUnknownSetting, settingDetail(key, "is not a recognised setting in the "+Prefix+" namespace"))
 	}
@@ -349,11 +558,97 @@ func (b *builder) applyEndpoint(value string) error {
 	return nil
 }
 
+// applyQueues parses WAXPREP_BACKGROUND_QUEUES as the comma-separated list
+// of queues the background workers drain: at least one name, every name
+// trimmed and non-empty, and no name twice. The parser is bespoke, like the
+// other shape-specific parsers, because a list is a different contract
+// from a single-token setting, and a worker configured with an empty or
+// duplicated lane would silently miss or double-claim work.
+func (b *builder) applyQueues(value string) error {
+	if value == "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameBgQueues, "must be a comma-separated list naming at least one queue"))
+	}
+	parts := strings.Split(value, queueListSeparator)
+	queues := make([]string, 0, len(parts))
+	seen := make(map[string]bool, len(parts))
+	for _, name := range parts {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameBgQueues, "must be a comma-separated list without an empty queue name"))
+		}
+		if seen[name] {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameBgQueues, "must be a comma-separated list naming each queue at most once"))
+		}
+		seen[name] = true
+		queues = append(queues, name)
+	}
+	b.cfg.background.Queues = queues
+	return nil
+}
+
+// applyProvenanceAccessFile parses WAXPREP_PROVENANCE_ACCESS_FILE as the
+// location of the owner-governed reveal allow list: a non-empty relative
+// path below the process working directory, with no parent-directory
+// segment anywhere in the supplied value, so the configuration cannot
+// point the provenance boundary at a file outside the deployment tree. The
+// cleaned path is what the configuration stores, so two spellings of one
+// location cannot become two different access lists.
+func (b *builder) applyProvenanceAccessFile(value string) error {
+	if value == "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameProvenanceAccess, "must be a non-empty relative file path"))
+	}
+	for _, segment := range strings.Split(value, pathSeparator) {
+		if segment == parentDirSegment {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameProvenanceAccess, "must be a relative path without a parent-directory segment"))
+		}
+	}
+	cleaned := path.Clean(value)
+	if path.IsAbs(cleaned) {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameProvenanceAccess, "must be a relative path, not an absolute path"))
+	}
+	b.cfg.provenance.AccessFile = cleaned
+	return nil
+}
+
+// applySecretFileRoot parses WAXPREP_SECRETS_FILE_ROOT as the credential
+// file source's root directory: a non-empty relative path below the process
+// working directory, with no parent-directory segment anywhere in the
+// supplied value, so the configuration cannot point the credential loader
+// outside the deployment tree. The cleaned path is what the configuration
+// stores, mirroring the provenance access file's parser exactly, because the
+// two paths obey the same confinement rule and two spellings of one root
+// must not become two different roots.
+func (b *builder) applySecretFileRoot(value string) error {
+	if value == "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameSecretFileRoot, "must be a non-empty relative directory path"))
+	}
+	for _, segment := range strings.Split(value, pathSeparator) {
+		if segment == parentDirSegment {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameSecretFileRoot, "must be a relative path without a parent-directory segment"))
+		}
+	}
+	cleaned := path.Clean(value)
+	if path.IsAbs(cleaned) {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameSecretFileRoot, "must be a relative path, not an absolute path"))
+	}
+	b.cfg.secrets.FileRoot = cleaned
+	return nil
+}
+
 // validate enforces the cross-field rules once every override is parsed:
 // the environment identity was selected explicitly, the batch limit fits
 // the queue limit, a required endpoint exists when telemetry is enabled, an
-// http endpoint needs the explicit insecure permission, and production
-// keeps its stricter policy.
+// http endpoint needs the explicit insecure permission, the background
+// lease discipline holds, and production keeps its stricter policy.
 func (b *builder) validate() error {
 	if !b.envSet {
 		return faults.New(faults.CategoryConfiguration, codeMissingRequired,
@@ -369,6 +664,20 @@ func (b *builder) validate() error {
 	if telemetry.Endpoint != "" && b.cfg.endpointScheme == schemeHTTP && !telemetry.Insecure {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
 			settingDetail(envNameTelEndpoint, "must use https unless "+envNameTelInsecure+" is true"))
+	}
+	// The background lease discipline holds without any special-casing on
+	// the enabled flag: a worker whose heartbeat or drain reserve reaches the
+	// lease cannot honour its own recovery promises, the defaults satisfy
+	// the rules, and a disabled section carrying an impossible combination
+	// still fails closed instead of waiting to be switched on.
+	background := b.cfg.background
+	if background.Heartbeat >= background.Lease {
+		return faults.New(faults.CategoryConfiguration, codeInvalidCombination,
+			settingDetail(envNameBgHeartbeat, "must be shorter than "+envNameBgLease))
+	}
+	if background.DrainReserve >= background.Lease {
+		return faults.New(faults.CategoryConfiguration, codeInvalidCombination,
+			settingDetail(envNameBgDrainReserve, "must be shorter than "+envNameBgLease))
 	}
 	if b.cfg.env != EnvironmentProduction {
 		return nil

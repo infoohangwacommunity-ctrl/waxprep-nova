@@ -10,20 +10,40 @@
 // the lifecycle owner, the executable keeps signals and exit codes — and it
 // is not a service locator: the architecture check permits only executable
 // packages to import it, and nothing may fetch components from it by name.
+//
+// Stage 05 extends the graph with the background subsystem, and only when
+// the validated configuration enables it: the credential vault, the shared
+// connection pool, the job and schedule stores, the job engine and the
+// scheduler, plus the two job-kind registrations and the dispatcher adapter
+// that connect them. When background execution is disabled the process keeps
+// the exact Stage 04 graph — the construction plan below still names every
+// builder either way, so a plan defect fails closed even on the skipped
+// path.
 package composition
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"time"
 
+	"github.com/google/uuid"
+	otelmetric "go.opentelemetry.io/otel/metric"
+
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/provenance"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/runtime"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/scheduler"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/secrets"
 )
 
 // Composition fault codes, fixed technical identifiers.
@@ -36,10 +56,32 @@ const (
 	codeNilSystem        = "COMPOSITION-NIL-SYSTEM"
 	codeNilRuntime       = "COMPOSITION-NIL-RUNTIME"
 	codeNilHealth        = "COMPOSITION-NIL-HEALTH"
+	codeNilVault         = "COMPOSITION-NIL-VAULT"
+	codeNilPersistence   = "COMPOSITION-NIL-PERSISTENCE"
+	codeNilJobsStore     = "COMPOSITION-NIL-JOBS-STORE"
+	codeNilScheduler     = "COMPOSITION-NIL-SCHEDULER-STORE"
+	codeNilJobs          = "COMPOSITION-NIL-JOBS"
+	codeNilService       = "COMPOSITION-NIL-SCHEDULER"
 	codeMissingLogger    = "COMPOSITION-MISSING-LOGGER"
 	codeMissingSystem    = "COMPOSITION-MISSING-SYSTEM"
 	codeMissingRuntime   = "COMPOSITION-MISSING-RUNTIME"
 	codeMissingHealth    = "COMPOSITION-MISSING-HEALTH"
+	codeMissingVault     = "COMPOSITION-MISSING-VAULT"
+	codeMissingPool      = "COMPOSITION-MISSING-PERSISTENCE"
+	codeMissingSchedStr  = "COMPOSITION-MISSING-SCHEDULER-STORE"
+	codeMissingJobsStr   = "COMPOSITION-MISSING-JOBS-STORE"
+	codeMissingJobs      = "COMPOSITION-MISSING-JOBS"
+	codeMissingService   = "COMPOSITION-MISSING-SCHEDULER"
+	codeProvenanceAccess = "COMPOSITION-PROVENANCE-ACCESS"
+	codeMaintenanceBody  = "COMPOSITION-MAINTENANCE-PAYLOAD"
+	codeMaintenanceWired = "COMPOSITION-MAINTENANCE-UNWIRED"
+	codeTurnPayloadBody  = "COMPOSITION-TURN-PAYLOAD"
+	// codeTurnPayloadVersion mirrors the scheduler's own payload-version
+	// code on purpose: the handoff payload's serialized contract belongs to
+	// the scheduler taxonomy, and the adapter only bridges jobs.Decoder
+	// semantics onto it — inventing a second code for the same defect would
+	// split one vocabulary in two.
+	codeTurnPayloadVersion = "SCHED-PAYLOAD-VERSION"
 )
 
 // Fault details, fixed technical strings that never carry values.
@@ -53,11 +95,84 @@ const (
 	detailMissingSystem    = "the telemetry construction step names no constructor; an incomplete plan is never executed"
 	detailMissingRuntime   = "the runtime construction step names no constructor; an incomplete plan is never executed"
 	detailMissingHealth    = "the health construction step names no constructor; an incomplete plan is never executed"
+	detailMissingVault     = "the vault construction step names no constructor; an incomplete plan is never executed"
+	detailMissingPool      = "the pool construction step names no constructor; an incomplete plan is never executed"
+	detailMissingSchedStr  = "the schedule store construction step names no constructor; an incomplete plan is never executed"
+	detailMissingJobsStr   = "the job store construction step names no constructor; an incomplete plan is never executed"
+	detailMissingJobs      = "the job engine construction step names no constructor; an incomplete plan is never executed"
+	detailMissingService   = "the scheduler construction step names no constructor; an incomplete plan is never executed"
+	detailProvenanceAccess = "the owner-governed reveal allow list could not be loaded; the schedule store is not constructed without it"
+	detailMaintenanceWired = "the housekeeping handler ran before the construction root assigned its targets; a partially constructed handler never runs"
+	detailTurnPayloadBody  = "the scheduled-turn handler received a payload that is not a decoded turn"
+
+	// detailMaintenanceVersion and detailMaintenanceShape name the two
+	// defects the housekeeping decoder rejects, under its one stable code.
+	detailMaintenanceVersion = "the housekeeping payload's version is not supported"
+	detailMaintenanceShape   = "the housekeeping payload must be exactly the empty JSON object"
+
+	// detailTurnPayloadVersion carries the scheduler's own fixed detail for
+	// the version defect, so code and detail stay one vocabulary.
+	detailTurnPayloadVersion = "the handoff payload's version is not supported"
 )
 
-// scopeRuntime is the runtime's fixed meter scope, kept identical to the
-// Stage 03 executable wiring so instrument continuity survives the move.
-const scopeRuntime = "waxprep/runtime"
+// Telemetry scopes, fixed technical identifiers: the runtime's meter scope
+// stays identical to the Stage 03 executable wiring so instrument continuity
+// survives the move, and the two background components each own their own
+// scope the same way.
+const (
+	scopeRuntime   = "waxprep/runtime"
+	scopeJobs      = "waxprep/jobs"
+	scopeScheduler = "waxprep/scheduler"
+)
+
+// The background subsystem's fixed wiring vocabulary: the shared queue both
+// Stage 05 job kinds run in, the claim priorities that keep housekeeping
+// below scheduled turns, and the run budgets of the two kinds. The run
+// budgets are policy, not deployment tuning: a housekeeping pass is bounded
+// and never retried beyond its single attempt, while a scheduled turn may
+// retry within a wider ceiling because its effect converges through the
+// occurrence's idempotency key.
+const (
+	queueBackgroundDefault = jobs.Queue("default")
+	priorityMaintenance    = jobs.Priority(-100)
+	priorityTurn           = jobs.Priority(0)
+
+	maintenanceRunTimeout  = 30 * time.Second
+	maintenanceAttempts    = 1
+	maintenanceBackoff     = 30 * time.Second
+	maintenanceBackoffCeil = time.Minute
+
+	turnRunTimeout  = 30 * time.Second
+	turnAttempts    = 5
+	turnBackoff     = 30 * time.Second
+	turnBackoffCeil = 10 * time.Minute
+)
+
+// The serialized payload contracts' version gates and shapes, named once so
+// the encoder, the decoder and the enqueue agree with the job engine's own
+// maintenance envelope.
+const (
+	maintenancePayloadVersion = 1
+	maintenancePayloadEmpty   = "{}"
+	turnPayloadVersion        = 1
+	turnIDKeyPrefix           = "turn-"
+	eventTurnHandedOff        = "scheduled turn handed off"
+	attrJobID                 = "job_id"
+	attrOccurrenceID          = "occurrence_id"
+)
+
+// The pool's fixed budgets. The configuration owns the worker slot count
+// and derives the connection ceiling from it; the connect timeout and the
+// connection lifetimes are infrastructure policy the deployment has no knobs
+// for, so they are named constants instead of hidden literals.
+const (
+	poolMinConns         = 1
+	poolConnsPerSlot     = 2
+	poolConnsHeadroom    = 1
+	poolConnectTimeout   = 5 * time.Second
+	poolConnLifetime     = 30 * time.Minute
+	poolConnIdleLifetime = 5 * time.Minute
+)
 
 // Settings is the composition input: the validated configuration every
 // component derives from, and the log destination the executable's
@@ -78,6 +193,11 @@ type App struct {
 	logger  *logging.Logger
 	system  *observability.System
 	runtime *runtime.Runtime
+	// vault is the resolved credential snapshot the background block
+	// constructed; it is nil when background execution is disabled. It
+	// outlives the runtime's stop sequence — the pool consumes its
+	// credential at Start, not at construction — so Shutdown wipes it.
+	vault *secrets.Vault
 }
 
 // Run starts the application and blocks until the context ends, exactly as
@@ -99,12 +219,23 @@ func (a *App) Components() []string {
 	return a.runtime.Components()
 }
 
-// Shutdown releases the resources that outlive the runtime's stop
-// sequence: telemetry is flushed once within the caller's budget, and the
-// result of that one attempt is returned to every later caller. Call it
-// after Run returns, with a fresh budget — never derived from the cancelled
-// parent context.
+// Shutdown releases the resources that outlive the runtime's stop sequence:
+// the credential vault is wiped once the runtime has stopped the pool that
+// consumed its credential, and telemetry is flushed once within the
+// caller's budget, the result of that one attempt returned to every later
+// caller. Call it after Run returns, with a fresh budget — never derived
+// from the cancelled parent context.
 func (a *App) Shutdown(ctx context.Context) error {
+	if a.vault != nil {
+		// The pool that read the connection URL through this vault has
+		// already stopped inside Run, so wiping the material now cannot
+		// pull a credential out from under a live consumer. Close is
+		// idempotent and always answers nil, so a repeated Shutdown
+		// observes the first wipe's result.
+		if err := a.vault.Close(); err != nil {
+			return err
+		}
+	}
 	return a.system.Shutdown(ctx)
 }
 
@@ -113,20 +244,32 @@ func (a *App) Shutdown(ctx context.Context) error {
 // path alone. Production always uses the real constructors; nothing outside
 // this package can influence the selection.
 type builders struct {
-	newLogger  func(slog.Level, io.Writer) (*logging.Logger, error)
-	newSystem  func(context.Context, observability.Settings) (*observability.System, error)
-	newRuntime func(runtime.Options, ...runtime.Component) (*runtime.Runtime, error)
-	newHealth  func(string) (*runtime.HealthService, error)
+	newLogger         func(slog.Level, io.Writer) (*logging.Logger, error)
+	newSystem         func(context.Context, observability.Settings) (*observability.System, error)
+	newRuntime        func(runtime.Options, ...runtime.Component) (*runtime.Runtime, error)
+	newHealth         func(string) (*runtime.HealthService, error)
+	newVault          func(context.Context, secrets.Source, secrets.Policy, ...secrets.Requirement) (*secrets.Vault, error)
+	newPersistence    func(persistence.Settings, *secrets.Scope, *logging.Logger, []persistence.Migration) (*persistence.Pool, error)
+	newSchedulerStore func(*persistence.Pool, *provenance.Access) (scheduler.Store, error)
+	newJobsStore      func(*persistence.Pool) (jobs.Store, error)
+	newJobs           func(jobs.Settings, jobs.Store, *jobs.Registry, *logging.Logger, otelmetric.Meter, ...jobs.Option) (*jobs.Engine, error)
+	newScheduler      func(scheduler.Settings, scheduler.Store, scheduler.Dispatcher, *logging.Logger, otelmetric.Meter, ...scheduler.Option) (*scheduler.Service, error)
 }
 
 // defaultBuilders is the approved construction plan: the concrete
 // constructors of the packages that own each responsibility.
 func defaultBuilders() builders {
 	return builders{
-		newLogger:  logging.New,
-		newSystem:  observability.New,
-		newRuntime: runtime.New,
-		newHealth:  runtime.NewHealthService,
+		newLogger:         logging.New,
+		newSystem:         observability.New,
+		newRuntime:        runtime.New,
+		newHealth:         runtime.NewHealthService,
+		newVault:          secrets.Resolve,
+		newPersistence:    persistence.New,
+		newSchedulerStore: scheduler.NewPostgresStore,
+		newJobsStore:      jobs.NewPostgresStore,
+		newJobs:           jobs.New,
+		newScheduler:      scheduler.NewService,
 	}
 }
 
@@ -135,9 +278,11 @@ func defaultBuilders() builders {
 // configuration, never of the environment — and calling a nil function
 // would turn that defect into a panic mid-construction, so the plan fails
 // closed with the stable fault of the first missing step in construction
-// order. Production cannot reach this fault because defaultBuilders always
-// names every constructor; the check is the fail-closed guarantee the
-// architecture promises for any future plan that selects implementations.
+// order. Every step is named even when the background block is skipped, so
+// a plan defect fails closed on the disabled path too. Production cannot
+// reach this fault because defaultBuilders always names every constructor;
+// the check is the fail-closed guarantee the architecture promises for any
+// future plan that selects implementations.
 func (b builders) validate() error {
 	switch {
 	case b.newLogger == nil:
@@ -148,6 +293,18 @@ func (b builders) validate() error {
 		return faults.New(faults.CategoryInternal, codeMissingRuntime, detailMissingRuntime)
 	case b.newHealth == nil:
 		return faults.New(faults.CategoryInternal, codeMissingHealth, detailMissingHealth)
+	case b.newVault == nil:
+		return faults.New(faults.CategoryInternal, codeMissingVault, detailMissingVault)
+	case b.newPersistence == nil:
+		return faults.New(faults.CategoryInternal, codeMissingPool, detailMissingPool)
+	case b.newSchedulerStore == nil:
+		return faults.New(faults.CategoryInternal, codeMissingSchedStr, detailMissingSchedStr)
+	case b.newJobsStore == nil:
+		return faults.New(faults.CategoryInternal, codeMissingJobsStr, detailMissingJobsStr)
+	case b.newJobs == nil:
+		return faults.New(faults.CategoryInternal, codeMissingJobs, detailMissingJobs)
+	case b.newScheduler == nil:
+		return faults.New(faults.CategoryInternal, codeMissingService, detailMissingService)
 	}
 	return nil
 }
@@ -155,9 +312,13 @@ func (b builders) validate() error {
 // Compose constructs the application graph from the validated
 // configuration: the configured logger, the telemetry system, the runtime
 // with its lifecycle budgets and meter, and the health service bound to the
-// runtime as its prober and attached as its component. Construction
-// acquires resources in order and releases them in reverse order on any
-// failure, so a partially constructed application is never handed out.
+// runtime as its prober and attached as its component. When the
+// configuration enables background execution, the graph additionally
+// carries the credential vault, the shared pool, the job and schedule
+// stores, the job engine and the scheduler, in that construction order.
+// Construction acquires resources in order and releases them in reverse
+// order on any failure, so a partially constructed application is never
+// handed out.
 func Compose(ctx context.Context, s Settings) (*App, error) {
 	return compose(ctx, s, defaultBuilders())
 }
@@ -178,6 +339,12 @@ func Compose(ctx context.Context, s Settings) (*App, error) {
 // release — the log destination belongs to the executable, and the runtime
 // acquires nothing until Run — so they register nothing; the rule still
 // governs them: their handed-over values are never used after an error.
+// The job and schedule stores hold no goroutines and own no resources of
+// their own — they borrow the pool's connections — so they too register
+// nothing; releasing the pool releases them. A component attached to the
+// runtime leaves the stack: the runtime owns its lifecycle, and a
+// component that never started owns nothing for a later failure path to
+// release.
 func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// The plan is validated before anything else, so no constructor can
 	// run — and no input can mask the defect — on an incomplete plan.
@@ -262,8 +429,7 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	}
 
 	// 4. Health service: bound to the runtime as its prober and attached
-	// as its component. Stage 03 wires no secret requirements: no
-	// credential consumer exists yet, so the runtime resolves none.
+	// as its component.
 	health, err := b.newHealth(cfg.Health().Address)
 	// Ownership rule, again: a non-nil service is registered for
 	// release before the error is inspected. Stop of a service that
@@ -286,7 +452,196 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// now, so the root's failure path must not stop it.
 	releases.pop()
 
-	return &App{logger: logger, system: system, runtime: rt}, nil
+	// The constructed graph. The vault field is assigned by the
+	// background block below — the only step that resolves one — and
+	// Shutdown wipes it after the runtime stopped the pool that consumed
+	// its credential.
+	app := &App{logger: logger, system: system, runtime: rt}
+
+	// 5. Background execution: the vault, the shared pool, the schedule
+	// and job stores, the registry with its two kinds, the engine, the
+	// dispatcher adapter and the scheduler. The whole block is skipped
+	// when the configuration disabled background execution: no vault is
+	// resolved, no pool exists, no store or engine is constructed and
+	// the provenance allow list is never even loaded — the process keeps
+	// the exact Stage 04 graph. The construction plan still names every
+	// builder either way (validate checks them all before anything
+	// runs), so the skipped path fails closed on a plan defect too.
+	if !cfg.Background().Enabled {
+		return app, nil
+	}
+
+	// 5a. Vault: the resolved credential snapshot the pool consumes at
+	// Start. The acquisition policy comes from the validated environment;
+	// the source matches the policy — the process environment where the
+	// policy allows it, the configured file root where it does not — and
+	// the pool's requirement is completed with its file location so one
+	// requirement value serves both policies. A non-nil vault is
+	// registered before the error is inspected; Close is idempotent and
+	// always answers nil, so the registration is safe exactly when the
+	// constructor also reported an error.
+	acquisitionPolicy := secrets.PolicyFor(cfg.Env())
+	vault, err := b.newVault(ctx, secretsSource(cfg.SecretFileRoot(), acquisitionPolicy),
+		acquisitionPolicy, databaseRequirement())
+	if vault != nil {
+		releases.push("vault", func(context.Context) error { return vault.Close() })
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if vault == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilVault, detailNilPart))
+	}
+	app.vault = vault
+
+	// The pool's consumer scope: the vault hands out exactly the
+	// requirements the consumer owns, so the scope claim can only fail
+	// when the vault was resolved without the pool's requirement — a
+	// wiring defect the vault's own fault names.
+	scope, err := vault.For(persistence.Consumer)
+	if err != nil {
+		return fail(err)
+	}
+
+	// 5b. Pool: the shared connection pool, with the approved migration
+	// list — the job store's schema first, the schedule store's second,
+	// in the ascending version order the migration runner enforces. A
+	// non-nil pool is registered before the error is inspected; Stop of
+	// an unstarted pool is defined to succeed.
+	pool, err := b.newPersistence(persistenceSettings(cfg.Background()), scope, logger,
+		append(jobs.Migrations(), scheduler.Migrations()...))
+	if pool != nil {
+		releases.push("persistence", pool.Stop)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if pool == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilPersistence, detailNilPart))
+	}
+	if err := rt.Attach(pool); err != nil {
+		return fail(err)
+	}
+	// Attachment succeeded: the runtime owns the pool's lifecycle now, so
+	// the root's failure path must not stop it. A pool that never
+	// started owns no connections, so a later failure leaves nothing
+	// behind.
+	releases.pop()
+
+	// 5c. Provenance access: the schedule store persists a revision's
+	// instruction only behind the owner-governed reveal, so the allow
+	// list loads before the store is built and a failed load fails the
+	// whole construction — an unguarded schedule store is never handed
+	// out.
+	access, err := provenance.GovernedAccess(ctx, cfg.ProvenanceAccessFile())
+	if err != nil {
+		return fail(faults.Wrap(err, faults.CategoryConfiguration, codeProvenanceAccess, detailProvenanceAccess))
+	}
+
+	// 5d. Schedule store: the scheduler's persistence over the shared
+	// pool. Stores hold no goroutines and own no resources of their own
+	// — they borrow the pool's connections — so there is nothing to
+	// register with the release stack; the ownership rule still
+	// governs the handed-over value: it is never used after an error,
+	// and releasing the pool releases the store.
+	scheduleStore, err := b.newSchedulerStore(pool, access)
+	if err != nil {
+		return fail(err)
+	}
+	if scheduleStore == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilScheduler, detailNilPart))
+	}
+
+	// 5e. Job store: the engine's persistence over the same pool, with
+	// the same nothing-to-release reasoning as the schedule store.
+	jobStore, err := b.newJobsStore(pool)
+	if err != nil {
+		return fail(err)
+	}
+	if jobStore == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilJobsStore, detailNilPart))
+	}
+
+	// 5f. Registry: both Stage 05 kinds register before the engine is
+	// constructed, because the engine's constructor freezes the
+	// registry. The housekeeping handler reads its engine and scheduler
+	// references through the local holder below: neither exists at
+	// registration time, both are assigned before construction returns,
+	// and the handler can only run after Start — which the runtime
+	// calls strictly after composition succeeded — so the indirection
+	// is safe by lifecycle order, not by hope.
+	var housekeeping maintenanceTargets
+	registry := jobs.NewRegistry()
+	if err := registerStage05Kinds(registry, logger, &housekeeping); err != nil {
+		return fail(err)
+	}
+
+	// 5g. Job engine: the claimer, workers, reaper and maintenance loop
+	// over the job store, with its own fixed meter scope. The engine is
+	// constructed owning nothing — its goroutines begin at Start — so
+	// Stop of a never-started engine is defined to succeed, which is
+	// what makes the registration below safe exactly when the
+	// constructor also reported an error.
+	engine, err := b.newJobs(backgroundJobsSettings(cfg.Background()), jobStore, registry, logger,
+		system.Meter(scopeJobs))
+	if engine != nil {
+		releases.push("jobs", engine.Stop)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if engine == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilJobs, detailNilPart))
+	}
+
+	// 5h. Dispatcher adapter: the engine-backed implementation of the
+	// scheduler's dispatch contract. It is assembled here — after the
+	// engine exists, because it dispatches through it, and before the
+	// scheduler is constructed, because the scheduler consumes it —
+	// because it is the one boundary the architecture keeps between the
+	// two packages: the scheduler never imports the job engine.
+	dispatcher := turnDispatcher{engine: engine}
+
+	// 5i. Scheduler: the firing loop over the schedule store, with its
+	// own fixed meter scope. A non-nil service is registered before the
+	// error is inspected, exactly like every lifecycle-owning component
+	// above.
+	service, err := b.newScheduler(schedulerSettings(cfg), scheduleStore, dispatcher, logger,
+		system.Meter(scopeScheduler))
+	if service != nil {
+		releases.push("scheduler", service.Stop)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if service == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilService, detailNilPart))
+	}
+
+	// Both targets the housekeeping handler reads exist now; nothing has
+	// run yet, so this assignment is the last write the holder ever
+	// sees, and every goroutine that could read it is created strictly
+	// later, at Start.
+	housekeeping.engine = engine
+	housekeeping.service = service
+	housekeeping.retention = cfg.Background().Retention
+
+	// 5j. Attach order matches the runtime's Start order — health,
+	// persistence, jobs, scheduler; the pool was attached at 5b — and
+	// the runtime stops in reverse. Each attachment moves lifecycle
+	// ownership to the runtime, so the root's failure path pops the
+	// release in turn; a component that never started owns nothing for
+	// a later failure to release.
+	if err := rt.Attach(engine); err != nil {
+		return fail(err)
+	}
+	releases.pop()
+	if err := rt.Attach(service); err != nil {
+		return fail(err)
+	}
+	releases.pop()
+
+	return app, nil
 }
 
 // contextFault classifies a dead composition context with the shared fault
@@ -350,4 +705,286 @@ func telemetrySettings(tel config.Telemetry) observability.Settings {
 		QueueLimit:     tel.QueueLimit,
 		BatchLimit:     tel.BatchLimit,
 	}
+}
+
+// secretsSource builds the acquisition source the validated environment's
+// policy demands. Development and test may read credentials from the
+// process environment — the environment source's documented production
+// wiring is the process environment itself, handed over here as the
+// source's medium, not read as a setting — while production runs closed on
+// the file source rooted at the configured directory, so every credential
+// is provisioned as an owner-readable file. The source and the policy are
+// derived from one validated environment, so they can never disagree.
+func secretsSource(root string, policy secrets.Policy) secrets.Source {
+	if policy.AllowEnvironmentSource {
+		return secrets.NewEnvSource(os.Environ)
+	}
+	return secrets.FileSourceFor(root, policy)
+}
+
+// databaseRequirement completes the pool's credential requirement with its
+// file location. The requirement the pool declares is environment-shaped —
+// no file — which the permissive development policy serves; the production
+// policy forbids the environment source and Resolve fails closed on a
+// file-less requirement, so the root names the file the credential is
+// provisioned under: the credential's own name below the configured root.
+// The environment source ignores the file location, so one requirement
+// value serves both policies, and an operator provisioning
+// <secrets root>/database-url is following the credential's own name, not
+// a second convention to remember.
+func databaseRequirement() secrets.Requirement {
+	requirement := persistence.Requirement()
+	requirement.File = persistence.DatabaseRequirementName
+	return requirement
+}
+
+// persistenceSettings maps the background configuration onto the pool's
+// settings. MinConns stays the fixed warm-connection floor; MaxConns grows
+// with the worker slot count — every slot can hold one claim connection
+// while the loops keep a little headroom (slots*2+1) — and the connect
+// timeout and connection lifetimes are the fixed conservative budgets
+// declared above: infrastructure policy, not deployment tuning.
+func persistenceSettings(bg config.Background) persistence.Settings {
+	return persistence.Settings{
+		MinConns:        poolMinConns,
+		MaxConns:        int32(bg.Slots)*poolConnsPerSlot + poolConnsHeadroom,
+		ConnectTimeout:  poolConnectTimeout,
+		MaxConnLifetime: poolConnLifetime,
+		MaxConnIdleTime: poolConnIdleLifetime,
+	}
+}
+
+// backgroundJobsSettings maps the background configuration onto the
+// engine's settings, converting the configured queue names into the
+// engine's named queue type. The backoff knobs have no counterpart here:
+// retry backoff is per-kind policy, declared where each kind registers.
+func backgroundJobsSettings(bg config.Background) jobs.Settings {
+	queues := make([]jobs.Queue, len(bg.Queues))
+	for i, name := range bg.Queues {
+		queues[i] = jobs.Queue(name)
+	}
+	return jobs.Settings{
+		Slots:               bg.Slots,
+		Queues:              queues,
+		Lease:               bg.Lease,
+		Heartbeat:           bg.Heartbeat,
+		Poll:                bg.Poll,
+		BatchSize:           bg.Batch,
+		DrainReserve:        bg.DrainReserve,
+		SnoozeLimit:         bg.SnoozeLimit,
+		MaintenanceInterval: bg.MaintenanceInterval,
+		Retention:           bg.Retention,
+	}
+}
+
+// schedulerSettings maps the validated configuration onto the scheduler's
+// settings. The firing loop shares the background section's poll cadence —
+// the configuration owns one polling knob for the whole background
+// subsystem by design — and the usefulness window becomes the default the
+// service applies when a revision declares none of its own.
+func schedulerSettings(cfg *config.Config) scheduler.Settings {
+	return scheduler.Settings{
+		Poll:                    cfg.Background().Poll,
+		RecoveryGrace:           cfg.Scheduler().RecoveryGrace,
+		RecoverySpread:          cfg.Scheduler().RecoverySpread,
+		RecoveryBatch:           cfg.Scheduler().RecoveryBatch,
+		MaxSchedulesPerOwner:    cfg.Scheduler().MaxSchedulesPerOwner,
+		MaxRulesPerRevision:     cfg.Scheduler().MaxRulesPerRevision,
+		MaxOwnerChangesPerDay:   cfg.Scheduler().MaxOwnerChangesPerDay,
+		MinGap:                  cfg.Scheduler().MinGap,
+		Horizon:                 cfg.Scheduler().Horizon,
+		UsefulnessWindowDefault: cfg.Scheduler().UsefulnessWindow,
+		PreviewCount:            cfg.Scheduler().PreviewCount,
+	}
+}
+
+// maintenancePayload is the typed, deliberately empty payload of the
+// housekeeping job: the engine self-enqueues the record on a schedule and
+// the handler derives everything it does from its own wiring, so the
+// payload is a fixed empty JSON object and nothing else — a distinct type
+// so the payload contract is declared, not implied by struct{}.
+type maintenancePayload struct{}
+
+// maintenanceTargets is the local holder the housekeeping handler reads its
+// references through. The registry must freeze before the engine exists
+// and the scheduler is constructed after the engine, so the handler
+// closes over the holder and reads its fields only when a run actually
+// executes — which the runtime guarantees happens after Start, and Start
+// happens strictly after composition assigned both targets. The holder is
+// written exactly once, before any goroutine that could read it exists.
+type maintenanceTargets struct {
+	engine    *jobs.Engine
+	service   *scheduler.Service
+	retention time.Duration
+}
+
+// registerStage05Kinds registers the two Stage 05 job kinds on a fresh
+// registry: the engine's own housekeeping kind, whose handler prunes the
+// finished job records, prunes the occurrence records older than the
+// retention window and recalculates every active schedule's due time (the
+// timezone-data-change recovery), and the scheduled-turn kind the
+// scheduler's dispatches are enqueued as. The registry freezes when the
+// engine is constructed, so both registrations happen before it; the
+// caller owns the housekeeping holder and assigns its targets once both
+// components exist.
+func registerStage05Kinds(registry *jobs.Registry, logger *logging.Logger, housekeeping *maintenanceTargets) error {
+	if err := registry.Register(jobs.Registration{
+		Kind: jobs.KindMaintenance,
+		Policy: jobs.Policy{
+			Queue:       queueBackgroundDefault,
+			Priority:    priorityMaintenance,
+			Timeout:     maintenanceRunTimeout,
+			MaxAttempts: maintenanceAttempts,
+			BackoffBase: maintenanceBackoff,
+			BackoffCap:  maintenanceBackoffCeil,
+			Effect:      jobs.EffectRepeatable,
+		},
+		PayloadType: func() any { return maintenancePayload{} },
+		Decode:      decodeMaintenancePayload,
+		Handle: func(ctx context.Context, run jobs.Run) jobs.Result {
+			return runMaintenance(ctx, *housekeeping)
+		},
+	}); err != nil {
+		return err
+	}
+	return registry.Register(jobs.Registration{
+		Kind: jobs.Kind(scheduler.TurnKind),
+		Policy: jobs.Policy{
+			Queue:       queueBackgroundDefault,
+			Priority:    priorityTurn,
+			Timeout:     turnRunTimeout,
+			MaxAttempts: turnAttempts,
+			BackoffBase: turnBackoff,
+			BackoffCap:  turnBackoffCeil,
+			Effect:      jobs.EffectKeyed,
+		},
+		PayloadType: func() any { return scheduler.TurnPayload{} },
+		Decode:      decodeTurnPayload,
+		Handle:      handleScheduledTurn(logger),
+	})
+}
+
+// decodeMaintenancePayload is the housekeeping job's decoder: version 1
+// only, and the payload must be exactly the empty JSON object the engine
+// self-enqueues — anything else is a contract defect between the engine's
+// maintenance envelope and this registration, and a permanent fault
+// because no later attempt could decode it either.
+func decodeMaintenancePayload(version int, payload []byte) (any, error) {
+	if version != maintenancePayloadVersion {
+		return nil, faults.New(faults.CategoryValidation, codeMaintenanceBody, detailMaintenanceVersion)
+	}
+	if !bytes.Equal(payload, []byte(maintenancePayloadEmpty)) {
+		return nil, faults.New(faults.CategoryValidation, codeMaintenanceBody, detailMaintenanceShape)
+	}
+	return maintenancePayload{}, nil
+}
+
+// runMaintenance is the housekeeping handler: prune the finished job
+// records through the engine (which applies the same retention window with
+// its own injected clock), prune the schedule occurrence records older than
+// the retention window — the cutoff is the wall clock at run time,
+// because the handler is a thin assembly pass over the two components, and
+// both components keep their own injected clocks for their internal
+// decisions — and recalculate every active schedule's due time, the
+// timezone-data-change recovery. The first fault wins; the engine
+// classifies it and follows its retry advice, which for a single-attempt
+// housekeeping kind means the fault is recorded and the next interval
+// starts clean.
+func runMaintenance(ctx context.Context, targets maintenanceTargets) jobs.Result {
+	if targets.engine == nil || targets.service == nil {
+		return jobs.Result{Fault: faults.New(faults.CategoryInternal, codeMaintenanceWired, detailMaintenanceWired)}
+	}
+	if _, err := targets.engine.Prune(ctx); err != nil {
+		return jobs.Result{Fault: err}
+	}
+	if _, err := targets.service.PruneOccurrences(ctx, time.Now().UTC().Add(-targets.retention)); err != nil {
+		return jobs.Result{Fault: err}
+	}
+	if _, err := targets.service.RecalculateDueTimes(ctx); err != nil {
+		return jobs.Result{Fault: err}
+	}
+	return jobs.Result{Outcome: jobs.OutcomeDone}
+}
+
+// decodeTurnPayload bridges the scheduler's version 1 handoff payload onto
+// the job engine's decoder contract: the version gate runs first with the
+// payload contract's own fault, then the scheduler's decoder decides the
+// body's validity. The handler receives the decoded turn.
+func decodeTurnPayload(version int, payload []byte) (any, error) {
+	if version != turnPayloadVersion {
+		return nil, faults.New(faults.CategoryValidation, codeTurnPayloadVersion, detailTurnPayloadVersion)
+	}
+	turn, err := scheduler.DecodeTurnPayloadV1(payload)
+	if err != nil {
+		return nil, err
+	}
+	return turn, nil
+}
+
+// handleScheduledTurn returns the Stage 05 scheduled-turn handler: the
+// no-op proof that the whole scheduled path — recurrence grammar, firing
+// loop, dispatch adapter, enqueue, claim, decode — runs end to end. It
+// logs the handoff with the job and occurrence identifiers only, never
+// owner content: the turn's identifiers are technical, and the instruction
+// the turn's revision carries never entered the job payload at all. The
+// real tutoring turn arrives with Stage 14's messaging orchestration,
+// which replaces this handler's body, not its registration shape.
+func handleScheduledTurn(logger *logging.Logger) jobs.Handler {
+	return func(ctx context.Context, run jobs.Run) jobs.Result {
+		turn, ok := run.Payload.(scheduler.Turn)
+		if !ok {
+			return jobs.Result{Fault: faults.New(faults.CategoryInternal, codeTurnPayloadBody, detailTurnPayloadBody)}
+		}
+		logger.Info(ctx, eventTurnHandedOff,
+			slog.String(attrJobID, uuid.UUID(run.Job.ID).String()),
+			slog.String(attrOccurrenceID, uuid.UUID(turn.OccurrenceID).String()))
+		return jobs.Result{Outcome: jobs.OutcomeDone}
+	}
+}
+
+// turnDispatcher adapts the job engine to the scheduler's dispatch
+// contract: one scheduled occurrence becomes one idempotent job enqueue,
+// and the engine's concurrency accounting answers the overlap policy's
+// active-turn question. The composition root is the only constructor site,
+// because this adapter is the one boundary the architecture keeps between
+// the two packages — the scheduler never imports the job engine.
+type turnDispatcher struct {
+	engine *jobs.Engine
+}
+
+// DispatchTurn hands one scheduled turn to background execution as a job.
+// The enqueue is idempotent on the occurrence — the occurrence's
+// identifier is the idempotency key — so the firing loop and the recovery
+// pass may repeat the same dispatch freely. The job carries no deadline:
+// the usefulness window is the scheduler's own policy, decided before
+// dispatch, and duplicating it as a jobs deadline would give the same
+// decision two owners. The concurrency key travels verbatim from the turn:
+// the overlap policy already decided it. An idempotency conflict maps to
+// success: the occurrence was dispatched, which is the only outcome the
+// contract asks for.
+func (d turnDispatcher) DispatchTurn(ctx context.Context, turn scheduler.Turn) error {
+	payload, err := scheduler.EncodeTurnPayloadV1(turn)
+	if err != nil {
+		return err
+	}
+	_, err = d.engine.Enqueue(ctx, jobs.EnqueueRequest{
+		Kind:           jobs.Kind(scheduler.TurnKind),
+		PayloadVersion: turnPayloadVersion,
+		Payload:        payload,
+		RunAt:          turn.Due,
+		IdempotencyKey: turnIDKeyPrefix + uuid.UUID(turn.OccurrenceID).String(),
+		ConcurrencyKey: string(turn.ConcurrencyKey),
+	})
+	if errors.Is(err, jobs.ErrIdempotencyConflict) {
+		return nil
+	}
+	return err
+}
+
+// ActiveTurn reports whether a job carrying the concurrency key is still
+// pending or running, which is the scheduler's overlap question. The
+// engine's store answers it; an unavailable answer is returned, never
+// turned into a silent no.
+func (d turnDispatcher) ActiveTurn(ctx context.Context, key scheduler.ConcurrencyKey) (bool, error) {
+	return d.engine.Store().HasActiveConcurrency(ctx, string(key))
 }

@@ -6,6 +6,12 @@
 *.out
 /coverage.*
 
+# Runtime test fixtures: the composition tests provision a throwaway reveal
+# allow list under their package's testdata directory at run time. The
+# directory stays ignored so the transient file never dirties the working
+# tree a reproducible build stamps its VCS state from.
+/internal/composition/testdata/
+
 # Editors
 .idea/
 .vscode/

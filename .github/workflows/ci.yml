@@ -160,6 +160,22 @@ jobs:
   test-evidence:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: waxprep
+          POSTGRES_PASSWORD: waxprep
+          POSTGRES_DB: waxprep
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U waxprep"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      WAXPREP_TEST_DATABASE_URL: postgres://waxprep:waxprep@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,6 +192,22 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: waxprep
+          POSTGRES_PASSWORD: waxprep
+          POSTGRES_DB: waxprep
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U waxprep"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      WAXPREP_TEST_DATABASE_URL: postgres://waxprep:waxprep@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
