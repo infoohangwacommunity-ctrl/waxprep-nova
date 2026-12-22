@@ -68,6 +68,7 @@ const (
 	symProviderRequest = "ProviderRequest"
 	symNewAccess       = "NewAccess"
 	symLoadAccessFile  = "LoadAccessFile"
+	symGovernedAccess  = "GovernedAccess"
 	pkgCgoImport       = "C"
 )
 
@@ -354,7 +355,7 @@ func checkAccessRefs(dir string, file *ast.File, unit *hardcoding.PackageUnit, a
 					}
 				}
 			}
-			if x.Name == symNewAccess || x.Name == symLoadAccessFile {
+			if x.Name == symNewAccess || x.Name == symLoadAccessFile || x.Name == symGovernedAccess {
 				if fn, ok := unit.Types.Uses[x].(*types.Func); ok &&
 					fn.Pkg() != nil && fn.Pkg().Path() == provenanceImportPath &&
 					dir != provenancePkgDir &&

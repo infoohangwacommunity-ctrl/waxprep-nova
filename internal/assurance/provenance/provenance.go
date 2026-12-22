@@ -69,6 +69,19 @@ func LoadAccessFile(ctx context.Context, path string) (*Access, error) {
 	return NewAccess(doc.Allow...), nil
 }
 
+// GovernedAccess is the one sanctioned way the application obtains the
+// reveal access instance to hand to an allow-listed consumer: it loads the
+// owner-governed allow list from the configured path, with the same strict
+// decoding as LoadAccessFile. It exists because the access constructors are
+// architecture-gated to this package — including this name, so no component
+// can build its own allow list — while a deployed binary runs outside the
+// repository and must be told where the owner-governed file lives. The
+// stack-verified reveal still decides per caller, so a wider file never
+// grants anything to a package the owner has not listed.
+func GovernedAccess(ctx context.Context, path string) (*Access, error) {
+	return LoadAccessFile(ctx, path)
+}
+
 // Allows reports whether caller may reveal raw content.
 func (a *Access) Allows(caller PackagePath) bool {
 	if a == nil {

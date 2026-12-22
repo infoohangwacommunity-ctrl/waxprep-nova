@@ -180,6 +180,10 @@ type Job struct {
 	Attempts int
 	// Snoozes counts consecutive snoozes that did not spend an attempt.
 	Snoozes int
+	// Refunds counts attempts returned to the budget by engine-driven
+	// releases (snooze and drain), so the effective spent attempts are
+	// Attempts minus Refunds.
+	Refunds int
 	// Fence increases on every claim and every recovery, and never goes back.
 	Fence uint64
 	// LeaseOwner names the worker holding the current lease.
@@ -193,6 +197,10 @@ type Job struct {
 	// ConcurrencyKey groups jobs that may not run at the same time; it is
 	// usually derived from the owner. Empty means unconstrained.
 	ConcurrencyKey string
+	// EffectSafety declares, from the kind's policy, what a repeated run
+	// would mean; the reaper reads it to decide between pending and
+	// uncertain.
+	EffectSafety EffectSafety
 	// EffectStarted records that an irreversible effect may have begun; the
 	// engine sets it before the handler acts for once-only kinds.
 	EffectStarted bool
@@ -330,6 +338,10 @@ type Store interface {
 	Claim(ctx context.Context, req ClaimRequest) (Job, bool, error)
 	// Renew extends the lease of the job matching the id and fence.
 	Renew(ctx context.Context, id JobID, fence uint64, leaseDuration time.Duration) error
+	// MarkEffectStarted records that an irreversible effect began for the
+	// running job matching the id and fence, before the handler acts; it is
+	// idempotent and a stale fence is a conflict.
+	MarkEffectStarted(ctx context.Context, id JobID, fence uint64) error
 	// Complete writes the engine's verdict and the attempt record in one
 	// transaction; a stale fence returns ErrFenceConflict.
 	Complete(ctx context.Context, completion Completion) error

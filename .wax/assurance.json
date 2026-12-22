@@ -139,7 +139,7 @@
     "internal/assurance/hardcoding": ["internal/assurance/gate"],
     "internal/assurance/provenance": [],
     "internal/assurance/testevidence": ["internal/assurance/gate"],
-    "internal/composition": ["internal/config", "internal/faults", "internal/logging", "internal/observability", "internal/runtime", "internal/secrets", "internal/persistence", "internal/jobs", "internal/scheduler"],
+    "internal/composition": ["internal/assurance/provenance", "internal/config", "internal/faults", "internal/logging", "internal/observability", "internal/runtime", "internal/secrets", "internal/persistence", "internal/jobs", "internal/scheduler"],
     "internal/config": ["internal/faults"],
     "internal/faults": [],
     "internal/jobs": ["internal/faults", "internal/jobs/internal/jobmodel", "internal/jobs/internal/pgstore", "internal/logging", "internal/persistence", "internal/runtime"],
