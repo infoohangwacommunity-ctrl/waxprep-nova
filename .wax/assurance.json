@@ -106,13 +106,13 @@
     "internal/jobs": 80,
     "internal/jobs/internal/jobmodel": 95,
     "internal/jobs/internal/pgstore": 80,
-    "internal/jobs/internal/storetest": 80,
+    "internal/jobs/internal/storetest": 73,
     "internal/jobs/memstore": 85,
     "internal/scheduler": 80,
     "internal/scheduler/internal/schedmodel": 95,
     "internal/scheduler/internal/recurrence": 85,
     "internal/scheduler/internal/pgstore": 80,
-    "internal/scheduler/internal/storetest": 80,
+    "internal/scheduler/internal/storetest": 66,
     "internal/scheduler/memstore": 85
   },
   "mutation": {

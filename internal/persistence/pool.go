@@ -147,8 +147,11 @@ func New(s Settings, scope *secrets.Scope, logger *logging.Logger, migrations []
 	return &Pool{settings: s, scope: scope, logger: logger, migrations: migrations}, nil
 }
 
+// poolName is the component's stable diagnostic name.
+const poolName = "persistence"
+
 // Name returns the component's stable diagnostic name.
-func (p *Pool) Name() string { return "persistence" }
+func (p *Pool) Name() string { return poolName }
 
 // Start connects the pool and applies the migrations. A failed Start owns its
 // own cleanup: the pool is closed before the error returns, so no connection
