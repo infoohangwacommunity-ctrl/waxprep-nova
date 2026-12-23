@@ -1,0 +1,397 @@
+I'll start by pulling the latest repository, since your Stage 05 code has landed since I last looked. Then I'll read it properly and research before writing the Stage 06 design.
+
+A local PostgreSQL server is installed here. I'll run only the cleanup SQL, copied from your repository, against an empty scratch database. Your code and tests won't be run.
+
+# Stage 06: Database, Persistence and Transactions
+
+Boss, before the design: **I found a real bug in the database code that's already merged. Fix it first.**
+
+This is design and research. I changed nothing in your repository and didn't run your code or tests. To prove the bug, I ran its cleanup SQL, copied into a scratch database on PostgreSQL 16.
+
+---
+
+# Part 0: The bug
+
+## In plain words
+
+Your system runs background jobs. A worker that takes a job gets a **lease**, meaning "this job is mine for 30 seconds". If the worker dies, a cleaner (the **reaper**) notices the expired lease and puts the job back in the queue.
+
+The problem: the reaper first writes a list of expired jobs, then updates them. If a worker **finishes** a job between those two moments, the reaper still resets it to "waiting". The finished job runs again.
+
+It's like a waiter clearing tables from a list he wrote five minutes ago, without looking to see whether someone has sat down since.
+
+## What I reproduced
+
+| What the worker did at the same moment | Current query | Corrected query |
+| --- | --- | --- |
+| Finished the job | **Reset to waiting** ❌ | Stays finished ✅ |
+| Renewed its lease | **Lease taken away** ❌ | Keeps its lease ✅ |
+
+## When it can happen
+
+Only when a lease has already expired **and** the worker writes at that same instant, for example during a slow or stalled database. It's rare, but busy systems hit rare things. Your tutoring jobs are declared duplicate-safe by a key, but whatever receives the message must actually honour that key.
+
+## Where and how to fix
+
+In `internal/jobs/internal/pgstore/pgstore.go`, both `sqlRecoverSafe` and `sqlRecoverUnsafe` need two changes:
+
+1. Lock the rows while listing them: add `FOR UPDATE SKIP LOCKED` inside the `lapsed` list.
+2. Check again while updating: add `AND state = 'running' AND lease_expires_at < now()` to the outer `WHERE`.
+
+Add a test with two database connections acting at once. Ship this as its own small fix, separate from Stage 06.
+
+---
+
+# Part 1: What a database stage is, simply
+
+The database is the school's record room. Stage 06 decides how that room is run.
+
+| Word | Meaning |
+| --- | --- |
+| **Table** | One register, such as the list of schedules |
+| **Schema** | The design of the registers: columns and rules |
+| **Migration** | A numbered, written change to that design |
+| **Repository** (or store) | The only clerk allowed to touch a particular register |
+| **Transaction** | Several changes that all happen, or none do |
+| **Index** | Like a book's index, to find things fast |
+| **Connection pool** | A limited set of phone lines to the database, shared |
+| **Lock** | "I'm using this row, wait" |
+| **Backup** | A copy you can restore after a disaster |
+
+---
+
+# Part 2: What you already have
+
+Stage 05 built more of this than the roadmap expected.
+
+| Already there | Where |
+| --- | --- |
+| PostgreSQL through `pgx` | `go.mod` |
+| Connection pool and transaction helper | `internal/persistence/pool.go` |
+| Migration runner with a lock so two servers don't collide | `migrate.go` |
+| Job and schedule stores | each owner's `pgstore` |
+| Five tables | jobs, attempts, schedules, revisions, occurrences |
+| Real PostgreSQL in CI | `ci.yml` |
+
+So **Stage 06 is not a restart**. It hardens what exists and sets the rules every later stage follows.
+
+## Gaps I found by reading the code
+
+These come from reading, not from running them.
+
+| # | Gap | What could go wrong |
+| --- | --- | --- |
+| 1 | The migration history records only number and name | Someone edits an old migration and nothing notices |
+| 2 | An older app version refuses to start against a newer database | Rolling back a bad release fails |
+| 3 | Migrations run when the app starts | The running app needs permission to redesign tables |
+| 4 | The code sets no limit on how long a query or lock wait may take | One stuck query holds a connection indefinitely |
+| 5 | Nothing forces an encrypted connection in production | A weak connection URL sends data unprotected |
+| 6 | Closing the pool ignores the shutdown time limit | A stuck connection can hang shutdown |
+| 7 | Database errors aren't sorted into "retry" and "don't retry" in one place | Temporary problems get treated as permanent |
+| 8 | Each store opens its own transactions | Two owners can't save something together safely |
+| 9 | Tables have almost no built-in rules on values | A code mistake can store nonsense |
+| 10 | Migration numbers 1 and 2 are chosen by hand in separate packages | Two agents can both pick 3 |
+| 11 | Old-record cleanup can delete occurrences not yet handed off | A long-stuck run disappears silently |
+
+Gap 1 matters most for your way of working, since different agents write code.
+
+---
+
+# Part 3: Decisions
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Database | **PostgreSQL** | Already in use; transactions, locking and strong integrity |
+| Version | **18, latest patch** | 19 is very new; CI currently uses 17 |
+| Driver | Keep `pgx`, move 5.9.2 to **5.13.0** | 5.13.0 includes a security fix |
+| Object-mapping library (ORM) | **None** | Plain SQL stays visible and reviewable |
+| Migration tool | **Keep and improve yours** | No new dependency needed |
+| Vector search | **Not decided** | Belongs to Stage 11 |
+| New student tables | **None** | They belong to the stages that understand them |
+| New dependencies | **None** | Only the version bump |
+
+On student tables: inventing a "memory" table now would mean guessing what Stage 10 needs. That is the fixed list you told me to avoid. Stage 06 builds the **record room and its rules**; each later stage brings its own registers.
+
+---
+
+# Part 4: Architecture
+
+```
+Scheduler   Jobs   (later: identity, history, memory…)
+    │        │
+ its own   its own        ← each owner writes its own SQL
+  store     store
+    └───┬────┘
+   internal/persistence   ← connections, transactions,
+        │                   migrations, errors, health
+   PostgreSQL
+```
+
+Three rules:
+
+1. **One owner per table.** Only that owner's store reads or writes it.
+2. **Persistence knows nothing about meaning.** It never learns what a schedule or a student is.
+3. **Others ask the owner.** CI will ask history and memory through their interfaces, never through their tables.
+
+Add a gate to `waxcheck`: each table is listed with its owner in the assurance contract, and SQL naming another owner's table fails the build. For this to stay checkable, SQL remains in named constants or registered migration files.
+
+---
+
+# Part 5: Schema rules for every table, now and later
+
+| Rule | Plain meaning |
+| --- | --- |
+| Time-ordered unique ID | Every record has its own number |
+| Times stored in UTC with `timestamptz` | No timezone confusion |
+| `NOT NULL` unless absence means something | No mysterious blanks |
+| `CHECK` rules for technical values | The database refuses impossible data |
+| Foreign keys | A child record can't point to nothing |
+| Unique constraints | Duplicates are refused by the database, not only by code |
+| Every student-related row has an owner ID | So it can be protected and deleted |
+| A declared deletion rule | Nothing lives forever by accident |
+| A version number where edits can collide | No silent overwrites |
+| Student words stored unchanged | Never trimmed or rewritten |
+| No columns that sort students into types | No "weak student" or "visual learner" boxes |
+
+`jsonb` (flexible structured data) is for shapes that vary, such as time rules. It must carry a version number. Anything you search or join on gets a real column.
+
+## Hardening the existing tables
+
+Use **new** migrations, never edits to old ones:
+
+- Job state and effect safety must be one of the defined technical values.
+- Attempts, fence, counts and version numbers can't be negative.
+- A running job must have a lease owner.
+- An occurrence must point to a revision that exists.
+- Cleanup removes only finished occurrences.
+
+---
+
+# Part 6: Migrations
+
+## Rules
+
+1. Numbers only go up.
+2. **An applied migration is never edited.**
+3. Every migration has a fingerprint (checksum), stored in the database.
+4. A checked-in list records number, owner, name and fingerprint. CI fails on any change to an old entry, or a repeated number.
+5. Mistakes are fixed by a new migration going forward.
+6. Each has its own time limit and lock limit.
+
+Existing history gets fingerprints filled in on the first run.
+
+## Changing tables safely
+
+Never rename or delete something the running app still uses. Do it in three releases:
+
+1. **Expand:** add the new column. Old code ignores it.
+2. **Move:** write both, copy old data in small batches, switch reading.
+3. **Contract:** remove the old column once nothing uses it.
+
+Each migration is marked **compatible** or **breaking**. An older app may start against a newer database only if everything it doesn't know about is compatible. That fixes gap 2.
+
+## Large indexes
+
+`CREATE INDEX CONCURRENTLY` keeps the table usable but can't run inside a transaction. The runner needs a special mode for it that detects a half-built index and rebuilds it.
+
+## Who runs them
+
+| Database user | Can do |
+| --- | --- |
+| **Migrator** | Change table design |
+| **Application** | Read and write rows only |
+
+In production, run migrations as a separate release step (`waxprep migrate`). The app only checks that the database is compatible. Development can still apply them automatically.
+
+---
+
+# Part 7: Data access layer
+
+Each owner follows the same shape:
+
+```
+owner package
+ ├── what it needs (a small interface)
+ ├── internal model
+ ├── PostgreSQL store
+ ├── memory store (for tests)
+ └── one shared test suite both must pass
+```
+
+You already do this well. Keep it, and add:
+
+- A small shared interface for "something that can run SQL", satisfied by both the pool and a transaction.
+- No `SELECT *`.
+- Parameters for all values; never build SQL by joining student text into it.
+- Lists are paged with a limit, continuing from the last item seen.
+- "Not found" and "conflict" are named errors, never guessed from message text.
+
+---
+
+# Part 8: Transactions
+
+## The idea
+
+Creating a schedule writes a schedule **and** its first revision. Half of that would be broken data. A transaction makes it all or nothing.
+
+## Rules
+
+1. The business operation decides where the transaction starts and ends.
+2. The transaction is passed **visibly** to each store taking part.
+3. **Never call an AI model, WhatsApp or any network service inside one.**
+4. Keep them short.
+5. Don't open a second one from inside the first; with a small pool this can freeze everything.
+
+To cross owners, one calls the other's public method and hands it the transaction. Neither touches the other's tables.
+
+## When the answer is lost
+
+If the connection drops while saving, you may not know whether it saved. So never blindly repeat. Use a unique key so a second attempt finds the first result.
+
+## Two people editing at once
+
+| Situation | Method |
+| --- | --- |
+| Normal edits | Version number: "save only if still version 4" |
+| Claiming work | Row lock with `SKIP LOCKED` |
+| "Only one of these at a time" | Unique index |
+| Complex rules across many rows | Strictest isolation level, with a limited retry |
+
+The default stays PostgreSQL's "read committed". The Part 0 bug shows why every update must recheck what it assumed.
+
+---
+
+# Part 9: Errors
+
+Persistence translates database errors into your existing fault model, once.
+
+| Database says | Meaning | Retry? |
+| --- | --- | --- |
+| Duplicate value | Conflict | No |
+| Broken rule or missing parent | Bad data or a code defect | No |
+| Deadlock or serialization conflict | Collision | Yes, whole transaction |
+| Lock wait too long | Busy | Later |
+| Query took too long | Timeout | Depends on the operation |
+| Connection failed before sending | Unavailable | Yes |
+| Connection lost while saving | **Unknown** | Only with a safe key |
+| Too many connections or disk full | Capacity | Later, and alert |
+
+Logs never include query values or student content, including database error details that may quote them.
+
+---
+
+# Part 10: Connections
+
+- **Limits:** start with 5s per query, 2s per lock wait and 10s for an idle transaction. Make them settings, and tune from measurements.
+- **Encryption:** production requires a connection that verifies the server's identity (`verify-full`). Anything weaker stops startup.
+- **Shutdown:** closing the pool must respect the time limit and report what was stuck.
+- **Capacity:** your pool opens up to `slots × 2 + 1`, which is 9 by default. Servers × 9, doubled during a release, plus admin and migration, must fit the database's limit.
+- **Connection poolers:** some hosted "pooled" addresses break session locks. Migrations must use the direct address.
+
+---
+
+# Part 11: Speed
+
+- Every frequent query has a matching index.
+- Test with 100,000 and then 1,000,000 rows, not ten.
+- Read query plans (`EXPLAIN`) for job claiming, due schedules and cleanup.
+- Watch slow queries, pool waiting time, table growth and dead rows.
+- The jobs table changes constantly, so tune its automatic cleanup from evidence.
+- No caching layer until measurements show a need.
+
+---
+
+# Part 12: Recovery
+
+## Targets for launch
+
+| Question | Target |
+| --- | --- |
+| How much recent data may be lost? | 5 minutes at most |
+| How long to get back? | 1 hour at most |
+
+These require **point-in-time recovery**: restoring the database to a chosen moment.
+
+## Hosting when money is tight
+
+| Free option | Limit that matters |
+| --- | --- |
+| Neon | 1 GB; restore only up to 6 hours back; 100 compute-hours a month |
+| Supabase | 500 MB; no backups; pauses after a week idle |
+
+Watch out: your workers check the database about every second, so Neon would rarely sleep and could use up the monthly compute. **Use free plans for development only.** Before real students depend on you, pay for backups or run your own tested ones.
+
+## The restore danger
+
+Restoring yesterday's database brings back yesterday's waiting jobs. They could **send messages a second time**.
+
+1. Start with background execution off (`WAXPREP_BACKGROUND` setting).
+2. Restore into a **new** database.
+3. Check migration fingerprints and record counts.
+4. Review waiting and overdue work before enabling it.
+5. Reapply any student deletions made after the backup (Stage 08 must keep that record separately).
+
+A backup you've never restored is only a hope. Practise monthly.
+
+---
+
+# Part 13: Testing
+
+| Test | Proves |
+| --- | --- |
+| Shared store suite | Memory and PostgreSQL behave alike |
+| Two-connection races | Part 0 and similar can't return |
+| Migrate from empty | A new installation works |
+| Migrate from the previous version with data | Upgrades keep data |
+| Edited old migration | It's caught |
+| Old app, new database | Compatibility rules hold |
+| Connection killed during save | No duplicates |
+| Database down and back | Readiness drops, then recovers |
+| Pool exhausted | It fails cleanly |
+| Shutdown with a stuck query | It finishes within budget |
+| Restore drill | Recovery really works |
+| Privacy probes | No student text in logs or errors |
+
+Use real PostgreSQL 18 with its CI image pinned exactly, and no skipped tests.
+
+---
+
+# Part 14: Build order
+
+1. Fix the Part 0 bug.
+2. Record Stage 06 as active in `STATUS.md`, with decisions.
+3. Database error translation.
+4. Limits, encryption and shutdown.
+5. Migration fingerprints and compatibility.
+6. Separate database users and the migrate command.
+7. Shared transaction interface.
+8. New integrity migrations.
+9. Table ownership gate.
+10. Performance tests, restore guide, independent review.
+
+---
+
+# Part 15: One thing outside the code
+
+Your students may include children, and a hosted database may sit outside Nigeria. Nigeria's data protection rules cover consent for children's data and transfers abroad. Get qualified advice before launch; I'm not a lawyer. Stage 06 helps by giving every student-related row an owner and a deletion path.
+
+---
+
+# Part 16: Give this to your coding agent
+
+> First, fix the lease recovery race in `internal/jobs/internal/pgstore`: both recovery statements must lock candidates with `FOR UPDATE SKIP LOCKED` and recheck state and lease expiry in the outer update. Write the two-connection test first and confirm it fails. Ship it as a separate pull request.
+>
+> Then implement Stage 06 from this design, following `AGENTS.md`. The owner has directed Stage 06; record that. Extend existing code and don't replace it. Create no tables for later stages. Never edit an applied migration. Add no new dependency beyond upgrading `pgx`. Don't weaken any gate. Check each gap against the code before fixing it, and say if one is wrong. Report what was and wasn't verified. Don't merge your own pull request.
+
+---
+
+**Done means:** the bug is fixed and tested, an edited migration is caught, the app runs without table-design permission, weak connections are refused, shutdown stays on time, and a restore has been performed for real.
+
+Sources:
+
+- [waxprep-nova repository](https://github.com/infoohangwacommunity-ctrl/waxprep-nova)
+- [PostgreSQL November 2026 update announcement](https://www.postgresql.org/message-id/attachment/208544/20261112updaterelease.md)
+- [PostgreSQL 19 release notes](https://www.postgresql.org/docs/19/release-19.html)
+- [pgx changelog](https://raw.githubusercontent.com/jackc/pgx/v5.13.0/CHANGELOG.md)
+- [Neon and Supabase free plan comparison, by Neon](https://neon.com/guides/neon-vs-supabase-free-plan)
+- [Nigeria Data Protection GAID 2025](https://ndpc.gov.ng/wp-content/uploads/2025/07/NDP-ACT-GAID-2025-MARCH-20TH.pdf)
