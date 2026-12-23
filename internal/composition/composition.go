@@ -748,9 +748,14 @@ func databaseRequirement() secrets.Requirement {
 // from the database section, and the transport rule follows the
 // environment: production requires a connection that verifies the server's
 // identity, development does not.
+// migrateModeToken mirrors the configuration's verified migration token
+// onto the pool's mode type; the token is already validated by the
+// configuration, so this mapping is total by construction.
+const migrateModeToken = "verify"
+
 func persistenceSettings(bg config.Background, db config.Database, env config.Environment) persistence.Settings {
 	mode := persistence.MigrationModeAuto
-	if db.Migrations == "verify" {
+	if db.Migrations == migrateModeToken {
 		mode = persistence.MigrationModeVerify
 	}
 	return persistence.Settings{
@@ -788,11 +793,6 @@ func migratorRequirement() secrets.Requirement {
 func Migrations() []persistence.Migration {
 	return append(jobs.Migrations(), scheduler.Migrations()...)
 }
-
-// migrateModeToken mirrors the configuration's verified migration token
-// onto the pool's mode type; the token is already validated by the
-// configuration, so this mapping is total by construction.
-const migrateModeToken = "verify"
 
 // migrateBuilders names the concrete constructors the migration release
 // step calls, following the root's builders precedent: production always
