@@ -40,9 +40,21 @@ const (
 	instructionSentinel = "SENTINEL-c31d9f62-model-interpretation"
 	testInstructionBody = "TEST-a4b8c2d0-model-interpretation"
 
-	// waitBudget bounds every poll loop; stopBudget bounds every Stop the
-	// cleanup issues.
-	waitBudget = 2 * time.Second
+	// waitBudget bounds every poll loop that waits for the service's real-time
+	// loop to settle; stopBudget bounds every Stop the cleanup issues.
+	//
+	// waitBudget is patience rather than an assertion: every wait still demands
+	// an exact outcome, and the settle it waits for measures under ten
+	// milliseconds even covered and under a saturated four-core load. Two
+	// seconds was nevertheless not enough on a hosted runner, where twenty-eight
+	// covered package binaries compete for four cores and one wait stalled past
+	// the budget while the rest of the package ran normally. Ten seconds is a
+	// margin the measured settle time cannot approach.
+	//
+	// stopBudget stays at two seconds: the stop tests assert on it as a latency
+	// bound for the drain, so raising it would weaken that assertion rather than
+	// merely add patience.
+	waitBudget = 10 * time.Second
 	stopBudget = 2 * time.Second
 )
 
