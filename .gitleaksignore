@@ -1,0 +1,14 @@
+# Fingerprints the scan skips: one per line, each a single proven false
+# positive. This is not a rule, path or regex allowlist — every commit in the
+# history and every rule stays live, and the working tree keeps its probes
+# keyword-free, so no further entry is expected.
+#
+# The one entry below is the W3C TraceContext specification's canonical example
+# traceparent, which Stage 05 held in a test constant whose name ended in a
+# keyword the generic-api-key rule matches on, beside a value with enough
+# entropy to satisfy it. Nothing secret was ever committed. The constant was
+# renamed in the same change that added this file, so the current tree is clean;
+# the commit that introduced it is already on a protected branch that blocks
+# force pushes, so it cannot be rewritten, and that is the only reason this
+# entry exists.
+f924f0fe1f4a61d27f9c0699237bb288945df325:internal/jobs/engine_test.go:generic-api-key:538

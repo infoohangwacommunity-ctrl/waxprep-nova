@@ -173,9 +173,13 @@ jobs:
           # must be caught before real integrations arrive. Installed with
           # go install at a pinned version, verified against the checksum
           # database, leaving go.mod untouched — the same pattern as
-          # govulncheck. History and working tree are both scanned: the
-          # test canaries are deliberate, keyword-free probes, so no
-          # allowlist is needed and the scan stays maximally strict.
+          # govulncheck. History and working tree are both scanned, and the
+          # test canaries are deliberate, keyword-free probes, so the scan
+          # stays maximally strict: .gitleaksignore carries exactly one
+          # fingerprint, for one probe Stage 05 named with a keyword the
+          # generic-api-key rule matches on. That commit is already on a
+          # protected branch and cannot be rewritten, and the probe itself was
+          # renamed, so the current tree needs no entry and none is expected.
           go install github.com/zricethezav/gitleaks/v8@v8.30.1
           gitleaks git --redact --exit-code 1 .
           gitleaks dir --redact --exit-code 1 .
