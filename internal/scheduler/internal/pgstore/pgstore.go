@@ -269,9 +269,11 @@ func New(pool *persistence.Pool, access *provenance.Access) (*Store, error) {
 	return &Store{pool: pool, access: access}, nil
 }
 
-// Migrations returns this store's one schema step, version 2, applied by the
-// pool's migration runner as part of the composition root's approved list.
-// The owner is this stage's package tree and the compatibility is declared,
+// Migrations returns this store's two schema steps — versions 2 and 4 —
+// applied by the pool's migration runner as part of the composition root's
+// approved list. Version 2 creates the tables and their indexes; version 4
+// adds the integrity constraints. The owner is this stage's package tree
+// and the compatibility is declared,
 // so the history and the registry both carry them.
 func Migrations() []persistence.Migration {
 	return []persistence.Migration{
