@@ -188,10 +188,11 @@ func testScope(tb testTB, dsn string) *secrets.Scope {
 // job store's step first in production. Each test owns a fresh database, so
 // its history begins here.
 func testMigrations() []persistence.Migration {
-	return []persistence.Migration{
-		{Version: 1, Name: "pgstore-test-base", Owner: "internal/scheduler-tests", Compatibility: persistence.CompatibilityCompatible, SQL: "SELECT 1"},
-		Migrations()[0],
-	}
+	list := append([]persistence.Migration{{
+		Version: 1, Name: "pgstore-test-base", Owner: "internal/scheduler-tests",
+		Compatibility: persistence.CompatibilityCompatible, SQL: "SELECT 1",
+	}}, Migrations()...)
+	return list
 }
 
 // newTestPool constructs a started pool over a fresh database with this
@@ -264,11 +265,14 @@ func TestNewRejectsMissingPool(t *testing.T) {
 // the declared version and name.
 func TestMigrationsAreIdempotent(t *testing.T) {
 	migrations := Migrations()
-	if len(migrations) != 1 {
-		t.Fatalf("the store declares exactly one migration, got %d", len(migrations))
+	if len(migrations) != 2 {
+		t.Fatalf("the store declares exactly two migrations, got %d", len(migrations))
 	}
 	if migrations[0].Version != 2 || migrations[0].Name != "scheduler-v1" {
-		t.Fatalf("the migration must be version 2 scheduler-v1, got %d %v", migrations[0].Version, migrations[0].Name)
+		t.Fatalf("the first migration must be version 2 scheduler-v1, got %d %v", migrations[0].Version, migrations[0].Name)
+	}
+	if migrations[1].Version != 4 || migrations[1].Name != "scheduler-v2-integrity" {
+		t.Fatalf("the second migration must be version 4 scheduler-v2-integrity, got %d %v", migrations[1].Version, migrations[1].Name)
 	}
 	dsn := createTestDatabase(t)
 	ctx := context.Background()

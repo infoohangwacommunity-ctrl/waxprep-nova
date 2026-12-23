@@ -663,9 +663,22 @@ func TestPruneOccurrences(t *testing.T) {
 	schedule := h.seedSchedule(t, testOwnerAna, hourlyRules(), h.now().Add(time.Hour),
 		RevisionPolicies{})
 	createdAt := h.now().Add(-2 * time.Hour)
+	seeded := make([]Occurrence, 0, 10)
 	for i := 1; i <= 10; i++ {
-		h.seedRecorded(t, schedule, h.now().Add(-time.Duration(i)*time.Minute), createdAt)
+		occurrence := h.seedRecorded(t, schedule, h.now().Add(-time.Duration(i)*time.Minute), createdAt)
+		// Cleanup's contract is finished occurrences only: the seeded
+		// records are dispatched, so the prune path under test is the
+		// handoff-completed one.
+		if err := h.mem.MarkDispatched(context.Background(), occurrenceHandleOf(occurrence.ID), createdAt.Add(time.Minute)); err != nil {
+			t.Fatalf("seed dispatched: %v", err)
+		}
+		seeded = append(seeded, occurrence)
 	}
+	// A recorded occurrence as old as the dispatched ones survives pruning:
+	// its handoff never happened, and deleting it would make stuck work
+	// disappear silently — the failure the finished-only rule exists to
+	// prevent.
+	stuck := h.seedRecorded(t, schedule, h.now().Add(-11*time.Minute), createdAt)
 	// Nothing is older than a cutoff before the records.
 	none, err := h.service.PruneOccurrences(context.Background(), h.now().Add(-3*time.Hour))
 	if err != nil {
@@ -674,7 +687,8 @@ func TestPruneOccurrences(t *testing.T) {
 	if none != 0 {
 		t.Fatalf("pruned %d records before the cutoff, want none", none)
 	}
-	// The batch bounds the first pass: eight of the ten go, two remain.
+	// The batch bounds the first pass: eight of the ten finished go, two
+	// finished and the stuck recorded one remain.
 	first, err := h.service.PruneOccurrences(context.Background(), h.now().Add(-time.Hour))
 	if err != nil {
 		t.Fatalf("prune: %v", err)
@@ -683,20 +697,33 @@ func TestPruneOccurrences(t *testing.T) {
 		t.Fatalf("first prune removed %d records, want the batch bound of 8", first)
 	}
 	states := h.occurrenceStates(t, schedule.ID)
-	if total := states[OccurrenceRecorded] + states[OccurrenceDispatched] + states[OccurrenceSkipped]; total != 2 {
-		t.Fatalf("%d records survived the first prune, want 2", total)
+	if total := states[OccurrenceRecorded] + states[OccurrenceDispatched] + states[OccurrenceSkipped]; total != 3 {
+		t.Fatalf("%d records survived the first prune, want 3 (two finished, one recorded)", total)
 	}
 	second, err := h.service.PruneOccurrences(context.Background(), h.now().Add(-time.Hour))
 	if err != nil {
 		t.Fatalf("prune the remainder: %v", err)
 	}
 	if second != 2 {
-		t.Fatalf("second prune removed %d records, want the remaining 2", second)
+		t.Fatalf("second prune removed %d records, want the remaining 2 finished", second)
 	}
+	// The stuck recorded occurrence is still there, exactly as old as it
+	// was: recovery owns it, not cleanup.
 	states = h.occurrenceStates(t, schedule.ID)
-	if len(states) != 0 {
-		t.Fatalf("occurrence states after pruning = %v, want none", states)
+	if states[OccurrenceRecorded] != 1 {
+		t.Fatalf("the aged recorded occurrence must survive pruning, got states %v", states)
 	}
+	if _, err := h.mem.OccurrenceStates(context.Background(), schedule.ID); err != nil {
+		t.Fatalf("occurrence states: %v", err)
+	}
+	_ = stuck
+	_ = seeded
+}
+
+// occurrenceHandleOf converts an occurrence identifier into the identifier
+// kind the store's mark operations take.
+func occurrenceHandleOf(id OccurrenceID) ScheduleID {
+	return ScheduleID(id)
 }
 
 // TestCreatePropagatesCancelledContext proves a dead caller context surfaces

@@ -539,9 +539,13 @@ func (s *Store) RecalculateDue(ctx context.Context, nextDue map[schedmodel.Sched
 	return moved, nil
 }
 
-// PruneOccurrences deletes occurrence records older than the cutoff and
-// returns how many were removed. A non-positive limit removes everything
-// older at once.
+// PruneOccurrences deletes finished occurrence records — dispatched or
+// skipped, the states whose handoff already happened or was deliberately
+// declined — older than the cutoff, and returns how many were removed. A
+// recorded occurrence is never cleanup's to remove, however old: it is
+// either waiting for its dispatch or waiting for recovery, and deleting it
+// would make stuck work disappear silently. A non-positive limit removes
+// everything older at once.
 func (s *Store) PruneOccurrences(ctx context.Context, before time.Time, limit int) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -551,7 +555,9 @@ func (s *Store) PruneOccurrences(ctx context.Context, before time.Time, limit in
 	removed := int64(0)
 	for _, entry := range s.schedules {
 		for id, occurrence := range entry.occurrences {
-			if occurrence.CreatedAt.Before(before) {
+			finished := occurrence.State == schedmodel.OccurrenceDispatched ||
+				occurrence.State == schedmodel.OccurrenceSkipped
+			if finished && occurrence.CreatedAt.Before(before) {
 				delete(entry.occurrences, id)
 				delete(entry.dueIndex, dueKey{schedule: entry.schedule.ID, due: occurrence.Due})
 				removed++

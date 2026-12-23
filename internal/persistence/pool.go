@@ -529,6 +529,93 @@ func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.T
 	return nil
 }
 
+// Runner is the shared interface for something that can run SQL: the pool
+// itself satisfies it, and so does the transaction adapter WithRunnerTx
+// hands out. It is the one agreed way a business operation passes its
+// transaction visibly to every store taking part in it — the Stage 06 rule
+// that makes a save spanning two owners possible without either owner
+// touching the other's tables: the operation owns the transaction, hands
+// each owner the Runner, and each owner runs only its own statements
+// through it.
+type Runner interface {
+	// Exec runs one statement and returns the affected-row count.
+	Exec(ctx context.Context, sql string, args ...any) (int64, error)
+	// QueryRow runs one row-returning statement; the row's error surfaces
+	// at Scan.
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	// Query runs a multi-row statement; the caller closes the rows.
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// The pool is the Runner outside any explicit transaction.
+var _ Runner = (*Pool)(nil)
+
+// WithRunnerTx runs fn inside one transaction whose statement surface is
+// the shared Runner: the transaction is begun, rolled back on any error or
+// panic, and committed when fn succeeds, exactly like WithTx, while fn
+// receives the transaction as the same interface the pool itself
+// implements — so a store written against Runner works unchanged over
+// either. The callback's own error is returned unwrapped; only the begin
+// and commit mechanics are classified here.
+func (p *Pool) WithRunnerTx(ctx context.Context, fn func(ctx context.Context, r Runner) error) error {
+	pool, err := p.current()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if err := fn(ctx, txRunner{tx: tx}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
+	}
+	committed = true
+	return nil
+}
+
+// txRunner adapts one transaction to the shared Runner interface: the
+// affected-row count the interface promises is the command tag's own
+// count, and the row and rows surfaces are the transaction's own.
+type txRunner struct {
+	tx pgx.Tx
+}
+
+// The transaction adapter is the Runner inside one transaction.
+var _ Runner = txRunner{}
+
+// Exec runs one statement inside the transaction.
+func (r txRunner) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	tag, err := r.tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return 0, Translate(err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// QueryRow runs one row-returning statement inside the transaction.
+func (r txRunner) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return r.tx.QueryRow(ctx, sql, args...)
+}
+
+// Query runs a multi-row statement inside the transaction; the caller
+// closes the rows.
+func (r txRunner) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := r.tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, Translate(err)
+	}
+	return rows, nil
+}
+
 // Ping proves the pool can reach the database within the caller's budget.
 func (p *Pool) Ping(ctx context.Context) error {
 	pool, err := p.current()

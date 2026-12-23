@@ -23,12 +23,14 @@ package composition
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -785,13 +787,19 @@ func migratorRequirement() secrets.Requirement {
 	return requirement
 }
 
-// Migrations returns the approved migration list, in the ascending version
-// order the migration runner enforces: the job store's schema first, the
-// schedule store's second. The application pool and the migration release
-// step consume this one list, so the two can never disagree about what the
-// database should look like.
+// Migrations returns the approved migration list: every owner's declared
+// steps merged into one version-ascending history, which the migration
+// runner then validates — strictly ascending, no duplicates — so two owners
+// that pick the same version fail construction loudly instead of
+// interleaving their history. The application pool and the migration
+// release step consume this one list, so the two can never disagree about
+// what the database should look like.
 func Migrations() []persistence.Migration {
-	return append(jobs.Migrations(), scheduler.Migrations()...)
+	merged := append(jobs.Migrations(), scheduler.Migrations()...)
+	slices.SortFunc(merged, func(a, b persistence.Migration) int {
+		return cmp.Compare(a.Version, b.Version)
+	})
+	return merged
 }
 
 // migrateBuilders names the concrete constructors the migration release

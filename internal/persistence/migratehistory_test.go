@@ -406,3 +406,25 @@ func TestInvalidMigrationModeIsRejected(t *testing.T) {
 		t.Fatalf("an unknown migration mode must be a settings fault, got %v", err)
 	}
 }
+
+// TestMigrationListRejectsDuplicatesAndReorderings proves the merged-list
+// rule the version gap allowance tightened: duplicates and non-ascending
+// orders are conflicts — two owners that pick the same version fail loudly
+// — while a gap between different owners' steps is the expected shape.
+func TestMigrationListRejectsDuplicatesAndReorderings(t *testing.T) {
+	step := func(version int) Migration {
+		return Migration{Version: version, Name: "step", Owner: "internal/owner", Compatibility: CompatibilityCompatible, SQL: "SELECT 1"}
+	}
+	if err := validateMigrationList([]Migration{step(1), step(1)}); !hasCode(t, err, codeMigrationConflict) {
+		t.Fatalf("a repeated version must conflict, got %v", err)
+	}
+	if err := validateMigrationList([]Migration{step(1), step(3), step(2)}); !hasCode(t, err, codeMigrationConflict) {
+		t.Fatalf("a non-ascending list must conflict, got %v", err)
+	}
+	if err := validateMigrationList([]Migration{step(2)}); !hasCode(t, err, codeMigrationConflict) {
+		t.Fatalf("a list not starting at version 1 must conflict, got %v", err)
+	}
+	if err := validateMigrationList([]Migration{step(1), step(4), step(9)}); err != nil {
+		t.Fatalf("gaps between owners' steps are the expected shape, got %v", err)
+	}
+}

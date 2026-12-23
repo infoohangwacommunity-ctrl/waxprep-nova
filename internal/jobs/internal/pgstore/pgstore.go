@@ -261,8 +261,31 @@ func Migrations() []persistence.Migration {
 			SQL:           migrationJobsV1,
 			Compatibility: persistence.CompatibilityCompatible,
 		},
+		{
+			Version:       3,
+			Name:          "jobs-v2-integrity",
+			Owner:         ownerJobs,
+			SQL:           migrationJobsV2,
+			Compatibility: persistence.CompatibilityCompatible,
+		},
 	}
 }
+
+// migrationJobsV2 is the Stage 06 integrity step: the job tables' technical
+// vocabularies and invariants become database rules, so a code mistake
+// cannot store an impossible state, a negative count, a running job with
+// no lease owner, or an attempt row outside the declared outcomes. The
+// high-churn job table also gets evidence-based automatic-cleanup tuning:
+// the default scale factors would let twenty percent dead tuples
+// accumulate on a queue-shaped table before vacuum runs. Compatible: the
+// columns and statements older code uses are unchanged.
+const migrationJobsV2 = `ALTER TABLE job_records ADD CONSTRAINT job_records_state CHECK (state IN ('pending','running','succeeded','failed','cancelled','expired','uncertain'));
+ALTER TABLE job_records ADD CONSTRAINT job_records_effect_safety CHECK (effect_safety IN ('repeatable','keyed','once-only'));
+ALTER TABLE job_records ADD CONSTRAINT job_records_counts CHECK (attempts >= 0 AND snoozes >= 0 AND refunds >= 0 AND fence >= 0 AND max_attempts >= 1 AND payload_version >= 1);
+ALTER TABLE job_records ADD CONSTRAINT job_records_running_leased CHECK (state <> 'running' OR lease_owner <> '');
+ALTER TABLE job_attempts ADD CONSTRAINT job_attempts_attempt CHECK (attempt >= 1);
+ALTER TABLE job_attempts ADD CONSTRAINT job_attempts_outcome CHECK (outcome IN ('succeeded','retried','failed','snoozed','cancelled','timed-out'));
+ALTER TABLE job_records SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);`
 
 // ownerJobs is the migration owner identity of the background-execution
 // tree, the package path its tables belong to.

@@ -32,7 +32,7 @@ const (
 // Fault details for the migration runner, fixed technical strings that never
 // carry values, statement text or database messages.
 const (
-	detailMigrationOrder   = "migration versions must ascend strictly from 1 with no duplicates"
+	detailMigrationOrder   = "migration versions must ascend strictly from 1 with no duplicates; gaps between owners' steps are expected, repeats and reorderings are not"
 	detailMigrationSql     = "a migration must carry a positive version, a name, an owner, a declared compatibility and at least one statement"
 	detailMigrationApplied = "the applied history disagrees with the supplied list; renumbering applied history is never allowed"
 	detailMigrationApply   = "a migration statement failed; its transaction was rolled back"
@@ -154,9 +154,14 @@ func Fingerprint(m Migration) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// validateMigrationList proves the list is a well-formed history: strictly
-// ascending from version 1, no duplicates, and every step carries its name,
-// owner, declared compatibility and SQL.
+// validateMigrationList proves the list is a well-formed history: versions
+// start at 1 and ascend strictly with no duplicates — gaps between
+// different owners' steps are expected, because version numbers are global
+// across the application while each owner declares only its own steps —
+// and every step carries its name, owner, declared compatibility and SQL.
+// The applied history is still required to be an exact prefix of the list,
+// so a gap inside what the database applied is a conflict even though a
+// gap inside what the code declares is not.
 func validateMigrationList(list []Migration) error {
 	if len(list) == 0 {
 		return nil
@@ -165,7 +170,7 @@ func validateMigrationList(list []Migration) error {
 		return faults.New(faults.CategoryConfiguration, codeMigrationConflict, detailMigrationOrder)
 	}
 	for i, m := range list {
-		if m.Version != i+1 {
+		if i > 0 && m.Version <= list[i-1].Version {
 			return faults.New(faults.CategoryConfiguration, codeMigrationConflict, detailMigrationOrder)
 		}
 		if m.Name == "" || m.Owner == "" || m.SQL == "" || !m.Compatibility.Valid() {
