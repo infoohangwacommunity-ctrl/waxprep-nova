@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "requiredChecks": [
     "format",
     "hygiene",
@@ -10,7 +10,8 @@
     "assets",
     "workflow",
     "build",
-    "supply-chain"
+    "supply-chain",
+    "migrations"
   ],
   "suites": {
     "ci": [
@@ -23,7 +24,8 @@
       "assets",
       "workflow",
       "build",
-      "supply-chain"
+      "supply-chain",
+      "migrations"
     ],
     "nightly": [
       "race",
@@ -86,7 +88,8 @@
     "internal/scheduler/internal/recurrence": "application",
     "internal/scheduler/internal/pgstore": "application",
     "internal/scheduler/internal/storetest": "application",
-    "internal/scheduler/memstore": "application"
+    "internal/scheduler/memstore": "application",
+    "internal/assurance/migrations": "tooling"
   },
   "coverage": {
     "internal/assurance": 65,
@@ -113,7 +116,8 @@
     "internal/scheduler/internal/recurrence": 85,
     "internal/scheduler/internal/pgstore": 80,
     "internal/scheduler/internal/storetest": 66,
-    "internal/scheduler/memstore": 85
+    "internal/scheduler/memstore": 85,
+    "internal/assurance/migrations": 85
   },
   "mutation": {
     "internal/assurance/gate": 65,
@@ -130,34 +134,139 @@
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
   "internalDependencies": {
-    "cmd/waxcheck": ["internal/assurance", "internal/assurance/gate", "internal/assurance/testevidence"],
-    "cmd/waxdep": ["internal/assurance", "internal/faults"],
-    "cmd/waxprep": ["internal/composition", "internal/config", "internal/faults", "internal/logging"],
-    "internal/assurance": ["internal/assurance/gate", "internal/assurance/hardcoding", "internal/assurance/testevidence"],
-    "internal/assurance/behavior": ["internal/assurance/gate", "internal/assurance/provenance"],
+    "cmd/waxcheck": [
+      "internal/assurance",
+      "internal/assurance/gate",
+      "internal/assurance/testevidence"
+    ],
+    "cmd/waxdep": [
+      "internal/assurance",
+      "internal/faults"
+    ],
+    "cmd/waxprep": [
+      "internal/composition",
+      "internal/config",
+      "internal/faults",
+      "internal/logging"
+    ],
+    "internal/assurance": [
+      "internal/assurance/gate",
+      "internal/assurance/hardcoding",
+      "internal/assurance/testevidence",
+      "internal/composition",
+      "internal/assurance/migrations"
+    ],
+    "internal/assurance/behavior": [
+      "internal/assurance/gate",
+      "internal/assurance/provenance"
+    ],
     "internal/assurance/gate": [],
-    "internal/assurance/hardcoding": ["internal/assurance/gate"],
+    "internal/assurance/hardcoding": [
+      "internal/assurance/gate"
+    ],
     "internal/assurance/provenance": [],
-    "internal/assurance/testevidence": ["internal/assurance/gate"],
-    "internal/composition": ["internal/assurance/provenance", "internal/config", "internal/faults", "internal/logging", "internal/observability", "internal/runtime", "internal/secrets", "internal/persistence", "internal/jobs", "internal/scheduler"],
-    "internal/config": ["internal/faults"],
+    "internal/assurance/testevidence": [
+      "internal/assurance/gate"
+    ],
+    "internal/composition": [
+      "internal/assurance/provenance",
+      "internal/config",
+      "internal/faults",
+      "internal/logging",
+      "internal/observability",
+      "internal/runtime",
+      "internal/secrets",
+      "internal/persistence",
+      "internal/jobs",
+      "internal/scheduler"
+    ],
+    "internal/config": [
+      "internal/faults"
+    ],
     "internal/faults": [],
-    "internal/jobs": ["internal/faults", "internal/jobs/internal/jobmodel", "internal/jobs/internal/pgstore", "internal/logging", "internal/persistence", "internal/runtime"],
+    "internal/jobs": [
+      "internal/faults",
+      "internal/jobs/internal/jobmodel",
+      "internal/jobs/internal/pgstore",
+      "internal/logging",
+      "internal/persistence",
+      "internal/runtime"
+    ],
     "internal/jobs/internal/jobmodel": [],
-    "internal/jobs/internal/pgstore": ["internal/faults", "internal/jobs/internal/jobmodel", "internal/persistence"],
-    "internal/jobs/internal/storetest": ["internal/faults", "internal/jobs/internal/jobmodel", "internal/jobs/internal/pgstore", "internal/jobs/memstore"],
-    "internal/jobs/memstore": ["internal/faults", "internal/jobs/internal/jobmodel"],
-    "internal/logging": ["internal/faults", "internal/secrets"],
-    "internal/observability": ["internal/faults"],
-    "internal/persistence": ["internal/faults", "internal/logging", "internal/runtime", "internal/secrets"],
-    "internal/runtime": ["internal/faults", "internal/logging"],
-    "internal/scheduler": ["internal/assurance/provenance", "internal/faults", "internal/logging", "internal/persistence", "internal/runtime", "internal/scheduler/internal/pgstore", "internal/scheduler/internal/recurrence", "internal/scheduler/internal/schedmodel"],
-    "internal/scheduler/internal/pgstore": ["internal/assurance/provenance", "internal/faults", "internal/persistence", "internal/scheduler/internal/schedmodel"],
-    "internal/scheduler/internal/recurrence": ["internal/faults"],
-    "internal/scheduler/internal/schedmodel": ["internal/assurance/provenance", "internal/faults", "internal/scheduler/internal/recurrence"],
-    "internal/scheduler/internal/storetest": ["internal/faults", "internal/scheduler/internal/pgstore", "internal/scheduler/internal/schedmodel", "internal/scheduler/memstore"],
-    "internal/scheduler/memstore": ["internal/faults", "internal/scheduler/internal/schedmodel"],
-    "internal/secrets": ["internal/config", "internal/faults"]
+    "internal/jobs/internal/pgstore": [
+      "internal/faults",
+      "internal/jobs/internal/jobmodel",
+      "internal/persistence"
+    ],
+    "internal/jobs/internal/storetest": [
+      "internal/faults",
+      "internal/jobs/internal/jobmodel",
+      "internal/jobs/internal/pgstore",
+      "internal/jobs/memstore"
+    ],
+    "internal/jobs/memstore": [
+      "internal/faults",
+      "internal/jobs/internal/jobmodel"
+    ],
+    "internal/logging": [
+      "internal/faults",
+      "internal/secrets"
+    ],
+    "internal/observability": [
+      "internal/faults"
+    ],
+    "internal/persistence": [
+      "internal/faults",
+      "internal/logging",
+      "internal/runtime",
+      "internal/secrets"
+    ],
+    "internal/runtime": [
+      "internal/faults",
+      "internal/logging"
+    ],
+    "internal/scheduler": [
+      "internal/assurance/provenance",
+      "internal/faults",
+      "internal/logging",
+      "internal/persistence",
+      "internal/runtime",
+      "internal/scheduler/internal/pgstore",
+      "internal/scheduler/internal/recurrence",
+      "internal/scheduler/internal/schedmodel"
+    ],
+    "internal/scheduler/internal/pgstore": [
+      "internal/assurance/provenance",
+      "internal/faults",
+      "internal/persistence",
+      "internal/scheduler/internal/schedmodel"
+    ],
+    "internal/scheduler/internal/recurrence": [
+      "internal/faults"
+    ],
+    "internal/scheduler/internal/schedmodel": [
+      "internal/assurance/provenance",
+      "internal/faults",
+      "internal/scheduler/internal/recurrence"
+    ],
+    "internal/scheduler/internal/storetest": [
+      "internal/faults",
+      "internal/scheduler/internal/pgstore",
+      "internal/scheduler/internal/schedmodel",
+      "internal/scheduler/memstore"
+    ],
+    "internal/scheduler/memstore": [
+      "internal/faults",
+      "internal/scheduler/internal/schedmodel"
+    ],
+    "internal/secrets": [
+      "internal/config",
+      "internal/faults"
+    ],
+    "internal/assurance/migrations": [
+      "internal/assurance/gate",
+      "internal/persistence"
+    ]
   },
   "dependencies": {
     "go.opentelemetry.io/otel": "Apache-2.0",
@@ -201,5 +310,13 @@
       "expires": "2027-06-20"
     }
   ],
-  "maxExceptions": 8
+  "maxExceptions": 8,
+  "tableOwnership": {
+    "job_records": "internal/jobs",
+    "job_attempts": "internal/jobs",
+    "schedule_records": "internal/scheduler",
+    "schedule_revisions": "internal/scheduler",
+    "schedule_occurrences": "internal/scheduler",
+    "waxprep_migrations": "internal/persistence"
+  }
 }

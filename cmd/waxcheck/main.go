@@ -10,6 +10,7 @@
 //	   hygiene              source hygiene rules
 //	   architecture         package classification and boundaries
 //	   hardcoding           universal hardcoding detector
+//	   migrations           migration registry and table ownership
 //	   assets               non-Go asset scan
 //	   workflow             CI workflow audit
 //	   test-evidence        run go test -json and audit the evidence
@@ -42,6 +43,7 @@ const (
 	subHygiene      = "hygiene"
 	subArchitecture = "architecture"
 	subHardcoding   = "hardcoding"
+	subMigrations   = "migrations"
 	subAssets       = "assets"
 	subWorkflow     = "workflow"
 	subTestEvidence = "test-evidence"
@@ -63,7 +65,7 @@ waxcheck — WaxPrep Stage 02 assurance runner
 
 Usage:
   waxcheck all
-  waxcheck format | hygiene | architecture | hardcoding | assets | workflow
+  waxcheck format | hygiene | architecture | hardcoding | migrations | assets | workflow
   waxcheck test-evidence [-- <go test args>]
   waxcheck audit-report FILE
   waxcheck coverage --profile FILE [--base-config FILE]
@@ -108,6 +110,8 @@ func runFrom(root string, args []string) int {
 		return reportOne(assurance.CheckArchitecture(ctx, root, assurance.ModulePath, cfg))
 	case subHardcoding:
 		return reportOne(assurance.CheckHardcoding(ctx, root, cfg))
+	case subMigrations:
+		return reportOne(assurance.CheckMigrations(ctx, root, cfg))
 	case subAssets:
 		return reportOne(assurance.CheckAssets(ctx, root, cfg))
 	case subWorkflow:

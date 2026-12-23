@@ -87,6 +87,7 @@ func TestGateCommandPassesWhenAllChecksPass(t *testing.T) {
 		"--check", "hygiene=pass",
 		"--check", "architecture=pass",
 		"--check", "hardcoding=pass",
+		"--check", "migrations=pass",
 		"--check", "test-evidence=pass",
 		"--check", "coverage=pass",
 		"--check", "assets=pass",
@@ -135,6 +136,7 @@ func TestGateCommandRequireAddsChecks(t *testing.T) {
 		"--check", "hygiene=pass",
 		"--check", "architecture=pass",
 		"--check", "hardcoding=pass",
+		"--check", "migrations=pass",
 		"--check", "test-evidence=pass",
 		"--check", "coverage=pass",
 		"--check", "assets=pass",
@@ -165,7 +167,7 @@ func TestSBOMCommandOnRepository(t *testing.T) {
 }
 
 const minimalConfig = `{
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -175,6 +177,7 @@ const minimalConfig = `{
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
+  "tableOwnership": {"probe_records": "internal/a"},
   "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
@@ -245,7 +248,7 @@ func TestCoverageRatchetToleratesOlderBaseSchema(t *testing.T) {
 	}
 
 	olderBase := filepath.Join(dir, "base-old.json")
-	olderSchema := strings.Replace(minimalConfig, `"schemaVersion": 4`, `"schemaVersion": 3`, 1)
+	olderSchema := strings.Replace(minimalConfig, `"schemaVersion": 5`, `"schemaVersion": 3`, 1)
 	if err := os.WriteFile(olderBase, []byte(olderSchema), 0o644); err != nil {
 		t.Fatal(err)
 	}

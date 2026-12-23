@@ -1957,6 +1957,20 @@ func TestBackgroundSettingsMappings(t *testing.T) {
 	if !production.RequireVerifiedTLS {
 		t.Errorf("production must require a verified connection: %+v", production)
 	}
+	if pool.MigrationMode != persistence.MigrationModeAuto {
+		t.Errorf("the unset migration token must map to the pool's auto mode, got %q", pool.MigrationMode)
+	}
+	verify := persistenceSettings(bg, config.Database{
+		StatementTimeout:          5 * time.Second,
+		LockTimeout:               2 * time.Second,
+		IdleTxTimeout:             10 * time.Second,
+		MigrationStatementTimeout: 10 * time.Minute,
+		MigrationLockTimeout:      30 * time.Second,
+		Migrations:                "verify",
+	}, config.EnvironmentDevelopment)
+	if verify.MigrationMode != persistence.MigrationModeVerify {
+		t.Errorf("the verify migration token must map to the pool's verify mode, got %q", verify.MigrationMode)
+	}
 	if pool.ConnectTimeout != 5*time.Second || pool.MaxConnLifetime != 30*time.Minute || pool.MaxConnIdleTime != 5*time.Minute {
 		t.Errorf("pool budgets = (%s, %s, %s), want the fixed (5s, 30m, 5m)",
 			pool.ConnectTimeout, pool.MaxConnLifetime, pool.MaxConnIdleTime)

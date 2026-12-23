@@ -180,6 +180,21 @@ func validateMigrationList(list []Migration) error {
 	return nil
 }
 
+// The runner's bookkeeping statements, named constants so the repository's
+// SQL stays checkable: the ownership gate reads every named SQL constant,
+// including the runner's own, whose table is the one below.
+const (
+	sqlCreateMigrationsTable  = `CREATE TABLE IF NOT EXISTS ` + migrationsTable + ` (version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`
+	sqlAddOwnerColumn         = `ALTER TABLE ` + migrationsTable + ` ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT ''`
+	sqlAddFingerprintColumn   = `ALTER TABLE ` + migrationsTable + ` ADD COLUMN IF NOT EXISTS fingerprint text NOT NULL DEFAULT ''`
+	sqlAddCompatibilityColumn = `ALTER TABLE ` + migrationsTable + ` ADD COLUMN IF NOT EXISTS compatibility text NOT NULL DEFAULT 'compatible'`
+	sqlSelectAppliedHistory   = `SELECT version, name, owner, fingerprint, compatibility FROM ` + migrationsTable + ` ORDER BY version`
+	sqlUpdateLegacyRow        = `UPDATE ` + migrationsTable + ` SET owner = $1, fingerprint = $2, compatibility = $3 WHERE version = $4`
+	sqlInsertAppliedStep      = `INSERT INTO ` + migrationsTable + ` (version, name, owner, fingerprint, compatibility) VALUES ($1, $2, $3, $4, $5)`
+	sqlSelectInvalidIndexes   = `SELECT indexrelid::regclass::text FROM pg_index WHERE NOT indisvalid`
+	sqlDropInvalidIndex       = `DROP INDEX CONCURRENTLY IF EXISTS `
+)
+
 // migrationsTable is the fixed bookkeeping table the runner owns. It lives
 // in the same schema as the stages' tables and records exactly which
 // versions have been applied, by which name, owner, fingerprint and
@@ -345,10 +360,10 @@ func verifyHistory(ctx context.Context, pool *pgxpool.Pool, list []Migration) er
 // idempotently.
 func ensureBookkeeping(ctx context.Context, conn *pgx.Conn) error {
 	statements := []string{
-		fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s (version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())", migrationsTable),
-		fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS owner text NOT NULL DEFAULT ''", migrationsTable),
-		fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS fingerprint text NOT NULL DEFAULT ''", migrationsTable),
-		fmt.Sprintf("ALTER TABLE %s ADD COLUMN IF NOT EXISTS compatibility text NOT NULL DEFAULT '%s'", migrationsTable, CompatibilityCompatible),
+		sqlCreateMigrationsTable,
+		sqlAddOwnerColumn,
+		sqlAddFingerprintColumn,
+		sqlAddCompatibilityColumn,
 	}
 	for _, statement := range statements {
 		if _, err := conn.Exec(ctx, statement); err != nil {
@@ -360,7 +375,7 @@ func ensureBookkeeping(ctx context.Context, conn *pgx.Conn) error {
 
 // loadApplied reads the applied history ordered by version.
 func loadApplied(ctx context.Context, conn *pgx.Conn) ([]appliedStep, error) {
-	rows, err := conn.Query(ctx, "SELECT version, name, owner, fingerprint, compatibility FROM "+migrationsTable+" ORDER BY version")
+	rows, err := conn.Query(ctx, sqlSelectAppliedHistory)
 	if err != nil {
 		return nil, faults.Wrap(err, faults.CategoryDependency, codeMigrationFailed, detailMigrationApply)
 	}
@@ -406,8 +421,7 @@ func backfillLegacyRows(ctx context.Context, conn *pgx.Conn, applied []appliedSt
 		if step.version != m.Version || step.name != m.Name {
 			return true, faults.New(faults.CategoryConfiguration, codeMigrationConflict, detailMigrationApplied)
 		}
-		if _, err := conn.Exec(ctx,
-			"UPDATE "+migrationsTable+" SET owner = $1, fingerprint = $2, compatibility = $3 WHERE version = $4",
+		if _, err := conn.Exec(ctx, sqlUpdateLegacyRow,
 			m.Owner, Fingerprint(m), string(m.Compatibility), m.Version); err != nil {
 			return true, faults.Wrap(err, faults.CategoryDependency, codeMigrationFailed, detailMigrationApply)
 		}
@@ -457,8 +471,7 @@ func applyOne(ctx context.Context, conn *pgx.Conn, m Migration) error {
 	if _, err := tx.Exec(ctx, m.SQL); err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeMigrationApply, detailMigrationApply)
 	}
-	if _, err := tx.Exec(ctx,
-		"INSERT INTO "+migrationsTable+" (version, name, owner, fingerprint, compatibility) VALUES ($1, $2, $3, $4, $5)",
+	if _, err := tx.Exec(ctx, sqlInsertAppliedStep,
 		m.Version, m.Name, m.Owner, Fingerprint(m), string(m.Compatibility)); err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeMigrationApply, detailMigrationApply)
 	}
@@ -493,8 +506,7 @@ func applyOneConcurrent(ctx context.Context, conn *pgx.Conn, m Migration, runner
 			return faults.Wrap(err, faults.CategoryDependency, codeMigrationApply, detailMigrationApply)
 		}
 	}
-	if _, err := conn.Exec(ctx,
-		"INSERT INTO "+migrationsTable+" (version, name, owner, fingerprint, compatibility) VALUES ($1, $2, $3, $4, $5)",
+	if _, err := conn.Exec(ctx, sqlInsertAppliedStep,
 		m.Version, m.Name, m.Owner, Fingerprint(m), string(m.Compatibility)); err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeMigrationApply, detailMigrationApply)
 	}
@@ -507,7 +519,7 @@ func applyOneConcurrent(ctx context.Context, conn *pgx.Conn, m Migration, runner
 // rebuild them. Invalid indexes the migration does not name are left
 // alone: they are not this step's debris.
 func dropInvalidIndexes(ctx context.Context, conn *pgx.Conn, m Migration) error {
-	rows, err := conn.Query(ctx, "SELECT indexrelid::regclass::text FROM pg_index WHERE NOT indisvalid")
+	rows, err := conn.Query(ctx, sqlSelectInvalidIndexes)
 	if err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeMigrationApply, detailMigrationApply)
 	}
@@ -527,7 +539,7 @@ func dropInvalidIndexes(ctx context.Context, conn *pgx.Conn, m Migration) error 
 		if !strings.Contains(m.SQL, identifierOf(name)) {
 			continue
 		}
-		if _, err := conn.Exec(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+name); err != nil {
+		if _, err := conn.Exec(ctx, sqlDropInvalidIndex+name); err != nil {
 			return faults.Wrap(err, faults.CategoryDependency, codeMigrationApply, detailMigrationApply)
 		}
 	}

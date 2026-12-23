@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "migrations": [
+    {
+      "version": 1,
+      "name": "jobs-v1",
+      "owner": "internal/jobs",
+      "compatibility": "compatible",
+      "fingerprint": "7fedb3a035c9d493b887f44beeec8bdfe7f5289417a0ed431d3407e17e1b539d"
+    },
+    {
+      "version": 2,
+      "name": "scheduler-v1",
+      "owner": "internal/scheduler",
+      "compatibility": "compatible",
+      "fingerprint": "7e53cd5d3d47312963b52befef6be854cc505763b55739878dd47f12aca0cd44"
+    },
+    {
+      "version": 3,
+      "name": "jobs-v2-integrity",
+      "owner": "internal/jobs",
+      "compatibility": "compatible",
+      "fingerprint": "92887228dd076f6790e7016a5ef853b09302ad1bf06e632d59d08cd2934c4b2a"
+    },
+    {
+      "version": 4,
+      "name": "scheduler-v2-integrity",
+      "owner": "internal/scheduler",
+      "compatibility": "compatible",
+      "fingerprint": "54d392390525c066af4f40e6c88c7e9be6da3317a2f7052fcb8613964ee18b4f"
+    }
+  ]
+}

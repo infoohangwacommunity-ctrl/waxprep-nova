@@ -79,6 +79,22 @@ jobs:
       - name: Universal hardcoding detector
         run: go run ./cmd/waxcheck hardcoding
 
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Migration registry and table ownership
+        run: go run ./cmd/waxcheck migrations
+
   assets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -232,7 +248,7 @@ jobs:
     name: assurance gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [format, hygiene, architecture, hardcoding, assets, workflow-audit, build, test-evidence, coverage, supply-chain]
+    needs: [format, hygiene, architecture, hardcoding, migrations, assets, workflow-audit, build, test-evidence, coverage, supply-chain]
     if: always()
     steps:
       - name: Check out source
@@ -263,6 +279,7 @@ jobs:
             --check hygiene=$(map '${{ needs.hygiene.result }}') \
             --check architecture=$(map '${{ needs.architecture.result }}') \
             --check hardcoding=$(map '${{ needs.hardcoding.result }}') \
+            --check migrations=$(map '${{ needs.migrations.result }}') \
             --check assets=$(map '${{ needs.assets.result }}') \
             --check workflow=$(map '${{ needs.workflow-audit.result }}') \
             --check build=$(map '${{ needs.build.result }}') \

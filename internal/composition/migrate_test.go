@@ -201,3 +201,36 @@ func hasCompositionCode(t *testing.T, err error, code string) bool {
 	}
 	return fault.Code() == code
 }
+
+// TestRunMigrationsDefaultPathApplies proves the exported release step —
+// the command's own entry — runs the real construction plan end to end:
+// the migrator credential resolved from the process environment, the
+// approved list applied, the pool closed.
+func TestRunMigrationsDefaultPathApplies(t *testing.T) {
+	dsn := createCompositionTestDatabase(t)
+	t.Setenv(testEnvSecretMigratorURL, dsn)
+	cfg, err := config.Load(context.Background(), config.Map{"WAXPREP_ENV": "development"})
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if err := RunMigrations(context.Background(), MigrateSettings{Config: cfg, LogWriter: io.Discard}); err != nil {
+		t.Fatalf("the default release step must apply: %v", err)
+	}
+}
+
+// TestRunMigrationsRejectsHandedOverNothing proves the release step's
+// ownership rule for a constructor that hands over nothing with no error:
+// the step fails closed with the missing-part fault rather than
+// constructing on a nil implementation.
+func TestRunMigrationsRejectsHandedOverNothing(t *testing.T) {
+	cfg := migrateTestConfig(t)
+	settings := MigrateSettings{Config: cfg, LogWriter: io.Discard}
+
+	plan := migrateStepBuilders(testEnvSecretMigratorURL + "=" + createCompositionTestDatabase(t))
+	plan.newPersistence = func(s persistence.Settings, scope *secrets.Scope, logger *logging.Logger, list []persistence.Migration) (*persistence.Pool, error) {
+		return nil, nil
+	}
+	if err := runMigrationsStep(context.Background(), settings, plan); !hasCompositionCode(t, err, codeMissingPool) {
+		t.Fatalf("a constructor that hands over nothing must fault, got %v", err)
+	}
+}
