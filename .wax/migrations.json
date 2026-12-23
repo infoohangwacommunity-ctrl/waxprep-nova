@@ -28,6 +28,13 @@
       "owner": "internal/scheduler",
       "compatibility": "compatible",
       "fingerprint": "54d392390525c066af4f40e6c88c7e9be6da3317a2f7052fcb8613964ee18b4f"
+    },
+    {
+      "version": 5,
+      "name": "jobs-v3-claim-index",
+      "owner": "internal/jobs",
+      "compatibility": "compatible",
+      "fingerprint": "1a9069bdbeb3678495eebf080d4f4a1d204451754adeadfa242da634a48f0869"
     }
   ]
 }
