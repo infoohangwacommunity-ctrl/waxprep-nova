@@ -1,10 +1,13 @@
-// The Stage 06 performance proofs: the frequent statements — job claiming,
-// lapsed-lease recovery, finished-record cleanup, due-schedule lookup and
-// finished-occurrence cleanup — are exercised at one hundred thousand rows
-// and their query plans are asserted against the indexes the schemas
-// declare, so an index regression fails the build instead of quietly
-// degrading into sequential scans. The rows are seeded with the driver's
-// bulk copy path, the same shape production seeding would take.
+// The Stage 06 jobs performance proofs: this store's frequent statements —
+// job claiming, lapsed-lease recovery, finished-record cleanup and queue
+// depth — are exercised at one hundred thousand rows and their query plans
+// are asserted against the indexes the schema declares, so an index
+// regression fails the build instead of quietly degrading into sequential
+// scans. The scheduler store's own proof covers the due-schedule lookup,
+// recorded-occurrence recovery and finished-occurrence cleanup, so every
+// frequent statement the design named has its plan asserted. The rows are
+// seeded with the driver's bulk copy path, the same shape production
+// seeding would take.
 
 package pgstore
 
