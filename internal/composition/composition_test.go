@@ -1986,14 +1986,23 @@ func TestBackgroundSettingsMappings(t *testing.T) {
 		t.Errorf("the mapped scheduler settings must validate: %v", err)
 	}
 
-	migrations := append(jobs.Migrations(), scheduler.Migrations()...)
+	// The merged history is version-ascending across owners with expected
+	// gaps between their steps: jobs owns 1 and 3, scheduler owns 2 and 4.
+	// Every step carries its owner, name, compatibility and SQL, because
+	// the history check and the registry gate both read them.
+	migrations := Migrations()
+	if migrations[0].Version != 1 {
+		t.Errorf("the merged history must start at version 1, got %d", migrations[0].Version)
+	}
+	previous := 0
 	for i, migration := range migrations {
-		if migration.Version != i+1 {
-			t.Errorf("migration %d carries version %d, want the strictly ascending %d", i, migration.Version, i+1)
+		if migration.Version <= previous {
+			t.Errorf("migration %d carries version %d, want strictly above %d", i, migration.Version, previous)
 		}
-		if migration.Name == "" || migration.SQL == "" {
-			t.Errorf("migration %d must carry a name and SQL, got %+v", i, migration)
+		if migration.Owner == "" || migration.Name == "" || migration.SQL == "" || !migration.Compatibility.Valid() {
+			t.Errorf("migration %d must carry its owner, name, compatibility and SQL, got %+v", i, migration)
 		}
+		previous = migration.Version
 	}
 	// The combined list must also survive the pool's own construction, which
 	// validates the migration history; the pool is never started, so no
