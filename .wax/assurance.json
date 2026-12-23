@@ -182,7 +182,6 @@
     "go.opentelemetry.io/otel/log": "Apache-2.0",
     "go.opentelemetry.io/proto/otlp": "Apache-2.0",
     "go.opentelemetry.io/proto/slim/otlp": "Apache-2.0",
-    "golang.org/x/crypto": "BSD-3-Clause",
     "golang.org/x/net": "BSD-3-Clause",
     "golang.org/x/sys": "BSD-3-Clause",
     "golang.org/x/sync": "BSD-3-Clause",
