@@ -20,6 +20,13 @@ const (
 // CheckBuild verifies the module builds with cgo off and that two
 // consecutive -trimpath builds of the application binary are byte-identical,
 // so a build that embeds unexplained environment data is caught.
+//
+// VCS stamping is off. The toolchain otherwise records the working tree's
+// revision and dirty bit, and this gate runs inside the repository's own test
+// suite: a transient fixture written by another package can flip that bit
+// between the two builds and fail a build that reproduced perfectly. The stamp
+// is explained environment data about the checkout rather than about the build,
+// so excluding it narrows the comparison to the inputs the build controls.
 func CheckBuild(ctx context.Context, root, goBinary string) gate.CheckResult {
 	res := gate.CheckResult{Name: "build", Status: gate.StatusPass}
 	goBin := goBinary
@@ -27,7 +34,7 @@ func CheckBuild(ctx context.Context, root, goBinary string) gate.CheckResult {
 		goBin = "go"
 	}
 	build := func(target string) error {
-		cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-o", target, "./cmd/waxprep")
+		cmd := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-buildvcs=false", "-o", target, "./cmd/waxprep")
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CGO_ENABLED=0", "GOPROXY=off")
 		var out bytes.Buffer
