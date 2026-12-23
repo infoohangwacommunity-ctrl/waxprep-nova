@@ -21,6 +21,7 @@ Approved third-party dependencies:
 - Stage 05 (2026-12-22), MIT: `github.com/jackc/pgx/v5` — the one approved database driver, solving PostgreSQL wire access for the job and schedule stores; writing our own protocol and security code would be a poor risk. Its transitive requirements are recorded in the same governed map with verified licences: `github.com/jackc/puddle/v2`, `github.com/jackc/pgpassfile` and `github.com/jackc/pgservicefile` (all MIT), and `golang.org/x/sync` (BSD-3-Clause, the Go authors' licence already carried by x/net, x/sys and x/text). At the stage's v5.7.6 the driver also required `golang.org/x/crypto`; the security bump below dropped that requirement, and the governed map dropped its entry with it, because the supply-chain check fails on an approval with no matching require exactly as it fails on a require with no approval.
 - Stage 05 closeout (2026-12-23), MIT: `github.com/jackc/pgx/v5` moves from v5.7.6 to v5.9.2, the version that fixes GO-2026-5004 — SQL injection through placeholder confusion with dollar-quoted string literals — which the nightly govulncheck traced from `internal/persistence/migrate.go` into the driver's statement sanitizer. No module enters the graph and none joins the approved set; one leaves it. The bump is a version step of an already-approved module, not a new dependency, so it needs no new approval — but it is outside `waxdep update --patch`'s same-major.minor scope, so it is recorded here rather than applied silently by the bot.
 - Stage 05 (2026-12-22): `github.com/google/uuid` moves from an approved indirect module to a direct dependency for time-ordered identifiers (UUIDv7); the licence (BSD-3-Clause) and the governed map entry are unchanged.
+- Stage 06 (2026-12-23), MIT: `github.com/jackc/pgx/v5` moves from v5.9.2 to v5.13.0, the version the Stage 06 direction selected (its change log records a security fix among the releases in between), with the transitive `github.com/jackc/puddle/v2` stepping to v2.2.3 inside the driver's own requirements. No module enters the graph and none joins the approved set. The step is a version step of an already-approved module, so it needs no new approval — but it is outside `waxdep update --patch`'s same-major.minor scope, so it is recorded here rather than applied silently by the bot, exactly like the step before it.
 
 ## Layout
 
@@ -68,6 +69,22 @@ The rules above are enforced, not merely documented. `cmd/waxcheck` runs the ass
 - Mutation runs are exclusive and crash-recoverable: the lock marker is created atomically, every mutated file is recorded in a hash manifest with a backup before the first mutant, an interrupted run is recovered and verified on the next start, and a recovery that cannot be completed is a failure, never a successful run.
 - Components that carry student content (the `application` and `contracts` profiles) may not receive it as plain strings: content-shaped parameter and field names must use the opaque provenance types or declared distinct types.
 - Every `go.mod` require needs a governed, licensed approval entry; `waxcheck sbom` verifies the map in both directions and emits the SPDX 2.3 bill of materials. Security-tooling decisions and deferrals are recorded in `docs/SECURITY-TOOLS.md`.
+
+## Database recovery (Stage 06)
+
+The launch targets the Stage 06 research set: at most five minutes of recent data may be lost (RPO) and the service must be back within an hour (RTO). Both require point-in-time recovery, which the hosting choice must provide; a plain nightly dump does not meet the targets. Free development tiers (Neon, Supabase) do not meet them either — restore windows, pause behaviour and compute budgets all fall short — so they are for development only.
+
+The restore procedure, practised rather than assumed (the first drill ran on 2026-12-23 and is recorded in `docs/STATUS.md`):
+
+1. Start with background execution off (`WAXPREP_BACKGROUND_ENABLED` unset or false): the application must come up, verify the database and serve, without executing recovered background work.
+2. Restore into a **new** database, never over the live one.
+3. Check the migration history: the application's start in verify mode (`WAXPREP_DATABASE_MIGRATIONS=verify`, the production default) proves every recorded fingerprint matches and nothing breaking sits ahead of the application — a restore of yesterday's database against a newer application is caught here.
+4. Review the waiting and overdue work before enabling background execution: a restored database brings back yesterday's waiting jobs, and the at-least-once engine will run them. The review counts the pending jobs, the lapsed-lease running jobs and the recorded occurrences, and re-applies any student deletions that happened after the backup (Stage 08 owns that record).
+5. Only then enable background execution, and watch the recovered work complete.
+
+A backup that has never been restored is only a hope: practise the drill on a schedule the owner sets, and record each run in `docs/STATUS.md`.
+
+Two operational rules from the same stage: the migration release step (`waxprep migrate`) must run against the database's direct address, because pooled connection services break the session advisory lock that serialises migrations; and the pool's connection ceiling is `slots × 2 + 1` per server, so the database's own connection limit must be sized for every server, doubled during a release, plus the migration step and admin sessions.
 
 ## Branches and commits
 
