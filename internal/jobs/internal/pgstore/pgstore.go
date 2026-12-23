@@ -16,9 +16,13 @@
 // unique index enforces the concurrency-key hold across servers, and its
 // unique violation during a claim is treated as "no job this tick" rather
 // than an error; every state change matches the caller's fence; lease expiry
-// is judged by the database clock. The jobmodel sentinels are returned
-// verbatim; unexpected database failures are wrapped as JOBS-STORE-FAULT
-// with the cause reachable only through Unwrap.
+// is judged by the database clock. Lease recovery locks its candidates with
+// FOR UPDATE SKIP LOCKED and re-checks state and lease expiry in the outer
+// update, so a worker that completes or renews a lapsed job while the
+// reaper runs is never reset: the reaper either skips the worker's locked
+// row or re-reads the row's new version and leaves it alone. The jobmodel
+// sentinels are returned verbatim; unexpected database failures are wrapped
+// as JOBS-STORE-FAULT with the cause reachable only through Unwrap.
 package pgstore
 
 import (
@@ -175,11 +179,13 @@ WHERE id = $1 AND state IN ('failed', 'uncertain')`
     WHERE state = 'running' AND lease_expires_at < now()
     ORDER BY lease_expires_at, id
     LIMIT $1::int
+    FOR UPDATE SKIP LOCKED
 )
 UPDATE job_records
 SET state = 'uncertain', fence = fence + 1, lease_owner = '',
     lease_expires_at = 'epoch', updated_at = now()
 WHERE id IN (SELECT id FROM lapsed)
+  AND state = 'running' AND lease_expires_at < now()
   AND effect_safety = 'once-only' AND effect_started = true`
 
 	sqlRecoverSafe = `WITH lapsed AS (
@@ -187,11 +193,13 @@ WHERE id IN (SELECT id FROM lapsed)
     WHERE state = 'running' AND lease_expires_at < now()
     ORDER BY lease_expires_at, id
     LIMIT $1::int
+    FOR UPDATE SKIP LOCKED
 )
 UPDATE job_records
 SET state = 'pending', fence = fence + 1, lease_owner = '',
     lease_expires_at = 'epoch', updated_at = now()
 WHERE id IN (SELECT id FROM lapsed)
+  AND state = 'running' AND lease_expires_at < now()
   AND (effect_safety IN ('repeatable', 'keyed') OR effect_started = false)`
 
 	sqlDepth = `SELECT queue, count(*) FROM job_records
@@ -491,6 +499,10 @@ func (s *Store) Requeue(ctx context.Context, id jobmodel.JobID, faultCode string
 // raising the fence and clearing the lease either way, judged by the
 // database clock. Both classes are decided in one transaction: the unsafe
 // pass runs first, so the safe pass never sees the rows it already moved.
+// Each pass locks its candidates with FOR UPDATE SKIP LOCKED inside its
+// candidate list and re-checks state and lease expiry in the outer update,
+// so a worker holding or having just committed a completion or renewal for
+// the same row can never have its write undone by the reaper.
 func (s *Store) RecoverLapsed(ctx context.Context, req jobmodel.RecoverRequest) (int, int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
