@@ -215,6 +215,23 @@ func TestCheckCatchesForeignSQL(t *testing.T) {
 	}
 }
 
+// TestCheckCatchesForeignALTERTable proves the clause that changes a
+// table's shape is ownership-checked like the clauses that read it: the
+// integrity migrations are ALTER TABLE statements, so a foreign ALTER must
+// fail exactly as a foreign SELECT does — and TRUNCATE with it.
+func TestCheckCatchesForeignALTERTable(t *testing.T) {
+	// The foreign-alter fixture's package sits in the scheduler tree while
+	// its ALTER TABLE and TRUNCATE name the jobs-owned table.
+	res := Check(context.Background(), Options{
+		Root:           filepath.Join("testdata", "foreignalter"),
+		List:           []persistence.Migration{fixtureMigration(nil)},
+		TableOwnership: fixtureOwnership(),
+	})
+	if !assertRule(t, res, RuleTableForeign) {
+		t.Fatalf("the table-foreign rule must fire for ALTER TABLE and TRUNCATE, got status %s and findings %v", res.Status, res.Findings)
+	}
+}
+
 // TestCheckCatchesAnUnregisteredTable proves SQL naming a table the
 // contract does not list fails: every table is listed with its owner.
 func TestCheckCatchesAnUnregisteredTable(t *testing.T) {
@@ -275,7 +292,8 @@ func TestCheckRejectsBrokenRegistries(t *testing.T) {
 
 // TestTablesInSQLExtraction proves the extractor's edge handling directly:
 // common table expression names and the row-locking clause are not tables,
-// and real references across clauses are.
+// and real references across clauses are — including the ALTER TABLE and
+// TRUNCATE clauses the integrity migrations use.
 func TestTablesInSQLExtraction(t *testing.T) {
 	sql := `WITH lapsed AS (
     SELECT id FROM job_records WHERE state = 'running' AND lease_expires_at < now()
@@ -289,6 +307,24 @@ WHERE id IN (SELECT id FROM lapsed)
 	if len(got) != 1 || got[0] != "job_records" {
 		t.Fatalf("the extractor must report only job_records, got %v", got)
 	}
+
+	alter := `ALTER TABLE job_records ADD CONSTRAINT job_records_state CHECK (state IN ('pending', 'running'));
+ALTER TABLE job_attempts ADD CONSTRAINT job_attempts_attempt CHECK (attempt >= 1);
+TRUNCATE TABLE job_records`
+	got = tablesInSQL(alter)
+	if len(got) != 2 || !containsTable(got, "job_records") || !containsTable(got, "job_attempts") {
+		t.Fatalf("the extractor must read ALTER TABLE and TRUNCATE targets, got %v", got)
+	}
+}
+
+// containsTable reports whether the extracted set holds one name.
+func containsTable(tables []string, name string) bool {
+	for _, t := range tables {
+		if t == name {
+			return true
+		}
+	}
+	return false
 }
 
 // TestCheckRequiresItsInputs proves missing inputs are errors, not guesses.

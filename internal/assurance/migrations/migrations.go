@@ -103,7 +103,10 @@ var systemCatalogs = map[string]bool{
 
 // tableReferencePatterns extract the table names one SQL statement names,
 // from the clauses that reference tables. The named-constant contract
-// above keeps every match inside real SQL.
+// above keeps every match inside real SQL. ALTER TABLE and TRUNCATE are
+// included — the Stage 06 integrity migrations are ALTER TABLE statements,
+// so the clause that changes a table's shape must be ownership-checked like
+// the clauses that read and write it.
 var tableReferencePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bFROM\s+([a-z_][a-z0-9_]*)`),
 	regexp.MustCompile(`(?i)\bINTO\s+([a-z_][a-z0-9_]*)`),
@@ -113,6 +116,8 @@ var tableReferencePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`),
 	regexp.MustCompile(`(?i)\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?[a-z_][a-z0-9_]*\s+ON\s+([a-z_][a-z0-9_]*)`),
 	regexp.MustCompile(`(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`),
+	regexp.MustCompile(`(?i)\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-z_][a-z0-9_]*)`),
+	regexp.MustCompile(`(?i)\bTRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?([a-z_][a-z0-9_]*)`),
 }
 
 // Options configure one run of the check.
