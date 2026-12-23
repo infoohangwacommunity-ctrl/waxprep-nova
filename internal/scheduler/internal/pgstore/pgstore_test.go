@@ -189,7 +189,7 @@ func testScope(tb testTB, dsn string) *secrets.Scope {
 // its history begins here.
 func testMigrations() []persistence.Migration {
 	return []persistence.Migration{
-		{Version: 1, Name: "pgstore-test-base", SQL: "SELECT 1"},
+		{Version: 1, Name: "pgstore-test-base", Owner: "internal/scheduler-tests", Compatibility: persistence.CompatibilityCompatible, SQL: "SELECT 1"},
 		Migrations()[0],
 	}
 }

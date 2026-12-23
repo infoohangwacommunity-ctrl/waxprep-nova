@@ -250,11 +250,23 @@ func New(pool *persistence.Pool) (*Store, error) {
 
 // Migrations returns this store's one schema step, version 1, applied by the
 // pool's migration runner as part of the composition root's approved list.
+// The owner is this stage's package tree and the compatibility is declared,
+// so the history and the registry both carry them.
 func Migrations() []persistence.Migration {
 	return []persistence.Migration{
-		{Version: 1, Name: "jobs-v1", SQL: migrationJobsV1},
+		{
+			Version:       1,
+			Name:          "jobs-v1",
+			Owner:         ownerJobs,
+			SQL:           migrationJobsV1,
+			Compatibility: persistence.CompatibilityCompatible,
+		},
 	}
 }
+
+// ownerJobs is the migration owner identity of the background-execution
+// tree, the package path its tables belong to.
+const ownerJobs = "internal/jobs"
 
 // Enqueue stores a pending job. A record with the same (kind, idempotency
 // key) and an identical payload is absorbed as a no-op; the same key with a

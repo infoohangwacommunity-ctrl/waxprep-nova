@@ -263,6 +263,15 @@ type Database struct {
 	// MigrationLockTimeout bounds how long the migration runner waits for
 	// its own locks.
 	MigrationLockTimeout time.Duration
+	// Migrations selects what the application does with the migration list
+	// at start: "verify" checks the database's history and compatibility
+	// without changing anything — the production rule, where table design
+	// belongs to the migration release step — while "auto" applies pending
+	// migrations at start, the development behaviour. An empty value is
+	// resolved from the environment: production verifies, development
+	// applies. The token is validated, and production additionally refuses
+	// "auto".
+	Migrations string
 }
 
 // Provenance holds the provenance boundary configuration, following the

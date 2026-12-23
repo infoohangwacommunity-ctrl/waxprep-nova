@@ -77,6 +77,7 @@ const (
 	envNameDbIdleTx      = "WAXPREP_DATABASE_IDLE_TRANSACTION_TIMEOUT"
 	envNameDbMigrateStmt = "WAXPREP_DATABASE_MIGRATION_STATEMENT_TIMEOUT"
 	envNameDbMigrateLock = "WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT"
+	envNameDbMigrations  = "WAXPREP_DATABASE_MIGRATIONS"
 
 	envNameProvenanceAccess = "WAXPREP_PROVENANCE_ACCESS_FILE"
 
@@ -104,6 +105,13 @@ const (
 const (
 	schemeHTTP  = "http"
 	schemeHTTPS = "https"
+)
+
+// Migration mode tokens: the declared vocabulary of
+// WAXPREP_DATABASE_MIGRATIONS.
+const (
+	migrationTokenAuto   = "auto"
+	migrationTokenVerify = "verify"
 )
 
 // Fault codes emitted by Load. They extend the stable CFG- vocabulary of
@@ -181,6 +189,12 @@ const (
 	defaultDatabaseIdleTx      = 10 * time.Second
 	defaultDatabaseMigrateStmt = 10 * time.Minute
 	defaultDatabaseMigrateLock = 30 * time.Second
+
+	// The migration mode itself has no default value: an empty setting is
+	// resolved from the environment in the cross-field rules, production
+	// verifying and development applying, so neither environment can
+	// inherit the other's rule silently.
+	defaultDatabaseMigrations = ""
 
 	defaultProvenanceAccessFile = ".wax/provenance-access.json"
 	defaultSecretsFileRoot      = "secrets"
@@ -356,6 +370,7 @@ func newBuilder() *builder {
 				IdleTxTimeout:             defaultDatabaseIdleTx,
 				MigrationStatementTimeout: defaultDatabaseMigrateStmt,
 				MigrationLockTimeout:      defaultDatabaseMigrateLock,
+				Migrations:                defaultDatabaseMigrations,
 			},
 			provenance: Provenance{
 				AccessFile: defaultProvenanceAccessFile,
@@ -457,6 +472,13 @@ func (b *builder) apply(key, value string) error {
 		return b.applyDurationSetting(envNameDbMigrateStmt, value, maxDatabaseMigrateStmt, &b.cfg.database.MigrationStatementTimeout)
 	case envNameDbMigrateLock:
 		return b.applyDurationSetting(envNameDbMigrateLock, value, maxDatabaseMigrateLock, &b.cfg.database.MigrationLockTimeout)
+	case envNameDbMigrations:
+		if value != migrationTokenAuto && value != migrationTokenVerify {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameDbMigrations, "must be one of "+migrationTokenAuto+" or "+migrationTokenVerify))
+		}
+		b.cfg.database.Migrations = value
+		return nil
 	case envNameProvenanceAccess:
 		return b.applyProvenanceAccessFile(value)
 	case envNameSecretFileRoot:
@@ -716,6 +738,16 @@ func (b *builder) validate() error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
 			settingDetail(envNameTelEndpoint, "must use https unless "+envNameTelInsecure+" is true"))
 	}
+	// The migration mode resolves from the environment when unset, so
+	// production verifies and development applies without either
+	// inheriting the other's rule; an explicit token stands as parsed.
+	if b.cfg.database.Migrations == "" {
+		if b.cfg.env == EnvironmentProduction {
+			b.cfg.database.Migrations = migrationTokenVerify
+		} else {
+			b.cfg.database.Migrations = migrationTokenAuto
+		}
+	}
 	// The background lease discipline holds without any special-casing on
 	// the enabled flag: a worker whose heartbeat or drain reserve reaches the
 	// lease cannot honour its own recovery promises, the defaults satisfy
@@ -735,6 +767,14 @@ func (b *builder) validate() error {
 	}
 	if telemetry.Insecure {
 		return faults.New(faults.CategoryConfiguration, codeProdRestriction, settingDetail(envNameTelInsecure, "must be false in production"))
+	}
+	// The production database rule: the running application never changes
+	// table design. Migrations are the release step's job, run with the
+	// migrator credential, so an explicit auto mode in production is a
+	// configuration fault rather than a permission the app quietly holds.
+	if b.cfg.database.Migrations == migrationTokenAuto {
+		return faults.New(faults.CategoryConfiguration, codeProdRestriction,
+			settingDetail(envNameDbMigrations, "must be "+migrationTokenVerify+" in production; the migration release step applies migrations"))
 	}
 	return nil
 }

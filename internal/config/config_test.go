@@ -202,6 +202,9 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 	if database.MigrationLockTimeout != 30*time.Second {
 		t.Errorf("Database().MigrationLockTimeout = %v, want 30s", database.MigrationLockTimeout)
 	}
+	if database.Migrations != "auto" {
+		t.Errorf("Database().Migrations = %q, want the development-resolved auto", database.Migrations)
+	}
 	if got := cfg.ProvenanceAccessFile(); got != ".wax/provenance-access.json" {
 		t.Errorf("ProvenanceAccessFile() = %q, want the default access file path", got)
 	}
@@ -1096,6 +1099,51 @@ func TestLoadEndpointForms(t *testing.T) {
 		"WAXPREP_TELEMETRY_INSECURE": "true",
 	})); err != nil {
 		t.Fatalf("Load with the insecure permission and a plain-http base endpoint failed: %v", err)
+	}
+}
+
+func TestLoadDatabaseMigrationModeRules(t *testing.T) {
+	// Development resolves the unset mode to auto.
+	dev, err := Load(context.Background(), Map{"WAXPREP_ENV": "development"})
+	if err != nil {
+		t.Fatalf("development load: %v", err)
+	}
+	if got := dev.Database().Migrations; got != "auto" {
+		t.Errorf("development default migration mode = %q, want auto", got)
+	}
+	// Production resolves the unset mode to verify.
+	prod, err := Load(context.Background(), Map{"WAXPREP_ENV": "production"})
+	if err != nil {
+		t.Fatalf("production load: %v", err)
+	}
+	if got := prod.Database().Migrations; got != "verify" {
+		t.Errorf("production default migration mode = %q, want verify", got)
+	}
+	// Production refuses an explicit auto: the running application never
+	// changes table design.
+	_, err = Load(context.Background(), Map{"WAXPREP_ENV": "production", "WAXPREP_DATABASE_MIGRATIONS": "auto"})
+	if err == nil {
+		t.Fatalf("production must refuse the auto migration mode")
+	}
+	var f *faults.Fault
+	if !errors.As(err, &f) || f.Code() != "CFG-PROD-RESTRICTION" {
+		t.Fatalf("production auto mode fault: got %v", err)
+	}
+	// Production accepts an explicit verify.
+	if _, err := Load(context.Background(), Map{"WAXPREP_ENV": "production", "WAXPREP_DATABASE_MIGRATIONS": "verify"}); err != nil {
+		t.Fatalf("production verify mode must load: %v", err)
+	}
+	// Development accepts both tokens.
+	if _, err := Load(context.Background(), Map{"WAXPREP_ENV": "development", "WAXPREP_DATABASE_MIGRATIONS": "verify"}); err != nil {
+		t.Fatalf("development verify mode must load: %v", err)
+	}
+	// An unknown token is a value fault, never a guess.
+	_, err = Load(context.Background(), Map{"WAXPREP_ENV": "development", "WAXPREP_DATABASE_MIGRATIONS": "sometimes"})
+	if err == nil {
+		t.Fatalf("an unknown migration mode must fail")
+	}
+	if !errors.As(err, &f) || f.Code() != "CFG-INVALID-VALUE" {
+		t.Fatalf("unknown mode fault: got %v", err)
 	}
 }
 

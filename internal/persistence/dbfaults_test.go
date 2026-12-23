@@ -284,8 +284,10 @@ func assertFault(t *testing.T, err error, wantCode string, wantCategory faults.C
 func conflictMigrations() []Migration {
 	return []Migration{
 		{
-			Version: 1,
-			Name:    "translation-probe-v1",
+			Version:       1,
+			Name:          "translation-probe-v1",
+			Owner:         ownerTests,
+			Compatibility: CompatibilityCompatible,
 			SQL: `CREATE TABLE conflict_probe (
     key text NOT NULL,
     bound integer NOT NULL DEFAULT 0,

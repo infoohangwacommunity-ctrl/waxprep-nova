@@ -271,11 +271,23 @@ func New(pool *persistence.Pool, access *provenance.Access) (*Store, error) {
 
 // Migrations returns this store's one schema step, version 2, applied by the
 // pool's migration runner as part of the composition root's approved list.
+// The owner is this stage's package tree and the compatibility is declared,
+// so the history and the registry both carry them.
 func Migrations() []persistence.Migration {
 	return []persistence.Migration{
-		{Version: 2, Name: "scheduler-v1", SQL: migrationSchedulerV1},
+		{
+			Version:       2,
+			Name:          "scheduler-v1",
+			Owner:         ownerScheduler,
+			SQL:           migrationSchedulerV1,
+			Compatibility: persistence.CompatibilityCompatible,
+		},
 	}
 }
+
+// ownerScheduler is the migration owner identity of the scheduling tree,
+// the package path its tables belong to.
+const ownerScheduler = "internal/scheduler"
 
 // Create stores a new schedule and its first revision in one transaction:
 // the pair is visible completely or not at all. The revision's instruction is

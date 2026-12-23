@@ -87,6 +87,23 @@ func Requirement() secrets.Requirement {
 	return secrets.Requirement{Name: DatabaseRequirementName, Consumer: Consumer}
 }
 
+// MigratorConsumer is the fixed secrets consumer name for the migration
+// release step: the credential that may change table design, distinct from
+// the application's row-level credential.
+const MigratorConsumer = "migrator"
+
+// MigratorRequirementName is the credential requirement whose secret
+// material is the migration release step's connection URL.
+const MigratorRequirementName = "database-migration-url"
+
+// MigratorRequirement returns the credential requirement the migration
+// release step consumes: the same shape as the application's requirement,
+// with its own consumer, so the two database users are provisioned and
+// audited separately.
+func MigratorRequirement() secrets.Requirement {
+	return secrets.Requirement{Name: MigratorRequirementName, Consumer: MigratorConsumer}
+}
+
 // Settings is the validated pool configuration. It is a value: the composition
 // root maps it from the configuration once, and the pool never re-reads the
 // environment.
@@ -123,6 +140,18 @@ type Settings struct {
 	// composition root derives it from the validated environment;
 	// production sets it, development does not.
 	RequireVerifiedTLS bool
+	// MigrationMode selects what Start does with the migration list: apply
+	// pending steps (auto) or verify the database's history and
+	// compatibility without changing anything (verify). Production
+	// applications verify — table design belongs to the migration release
+	// step and its own credential — while development pools keep the
+	// apply-at-start behaviour. The empty mode is auto.
+	MigrationMode MigrationMode
+	// CredentialName is the secrets requirement this pool consumes. Empty
+	// is the application's requirement; the migration release step sets
+	// the migrator's own requirement, so the two database users stay
+	// separate credentials end to end.
+	CredentialName string
 }
 
 // Validate proves the settings are internally consistent. A pool built from
@@ -141,6 +170,9 @@ func (s Settings) Validate() error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
 	}
 	if s.MigrationStatementTimeout <= 0 || s.MigrationLockTimeout <= 0 {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
+	}
+	if !s.MigrationMode.Valid() {
 		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
 	}
 	return nil
@@ -192,9 +224,11 @@ const poolName = "persistence"
 // Name returns the component's stable diagnostic name.
 func (p *Pool) Name() string { return poolName }
 
-// Start connects the pool and applies the migrations. A failed Start owns its
-// own cleanup: the pool is closed before the error returns, so no connection
-// is leaked by a failed start.
+// Start connects the pool and runs the migration step the settings select:
+// applying pending migrations, or verifying the database's history and
+// compatibility without changing anything. A failed Start owns its own
+// cleanup: the pool is closed before the error returns, so no connection is
+// leaked by a failed start.
 func (p *Pool) Start(ctx context.Context) error {
 	p.mu.Lock()
 	if p.started || p.stopped {
@@ -203,7 +237,11 @@ func (p *Pool) Start(ctx context.Context) error {
 	}
 	p.mu.Unlock()
 
-	secret, err := p.scope.Secret(DatabaseRequirementName)
+	credentialName := p.settings.CredentialName
+	if credentialName == "" {
+		credentialName = DatabaseRequirementName
+	}
+	secret, err := p.scope.Secret(credentialName)
 	if err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeSecretMissing, detailSecretMissing)
 	}
@@ -279,7 +317,7 @@ func (p *Pool) Start(ctx context.Context) error {
 			lock:      p.settings.LockTimeout,
 			idleTx:    p.settings.IdleTxTimeout,
 		},
-	}); err != nil {
+	}, p.settings.MigrationMode); err != nil {
 		p.mu.Lock()
 		p.pool = nil
 		p.started = false
