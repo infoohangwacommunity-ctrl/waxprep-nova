@@ -186,6 +186,22 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 	if scheduler.PreviewCount != 3 {
 		t.Errorf("Scheduler().PreviewCount = %d, want 3", scheduler.PreviewCount)
 	}
+	database := cfg.Database()
+	if database.StatementTimeout != 5*time.Second {
+		t.Errorf("Database().StatementTimeout = %v, want 5s", database.StatementTimeout)
+	}
+	if database.LockTimeout != 2*time.Second {
+		t.Errorf("Database().LockTimeout = %v, want 2s", database.LockTimeout)
+	}
+	if database.IdleTxTimeout != 10*time.Second {
+		t.Errorf("Database().IdleTxTimeout = %v, want 10s", database.IdleTxTimeout)
+	}
+	if database.MigrationStatementTimeout != 10*time.Minute {
+		t.Errorf("Database().MigrationStatementTimeout = %v, want 10m", database.MigrationStatementTimeout)
+	}
+	if database.MigrationLockTimeout != 30*time.Second {
+		t.Errorf("Database().MigrationLockTimeout = %v, want 30s", database.MigrationLockTimeout)
+	}
 	if got := cfg.ProvenanceAccessFile(); got != ".wax/provenance-access.json" {
 		t.Errorf("ProvenanceAccessFile() = %q, want the default access file path", got)
 	}
@@ -523,6 +539,51 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 			},
 		},
 		{
+			name: "database statement timeout",
+			src:  Map{"WAXPREP_DATABASE_STATEMENT_TIMEOUT": "8s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Database().StatementTimeout; got != 8*time.Second {
+					t.Errorf("Database().StatementTimeout = %v, want 8s", got)
+				}
+			},
+		},
+		{
+			name: "database lock timeout",
+			src:  Map{"WAXPREP_DATABASE_LOCK_TIMEOUT": "1500ms"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Database().LockTimeout; got != 1500*time.Millisecond {
+					t.Errorf("Database().LockTimeout = %v, want 1.5s", got)
+				}
+			},
+		},
+		{
+			name: "database idle transaction timeout",
+			src:  Map{"WAXPREP_DATABASE_IDLE_TRANSACTION_TIMEOUT": "30s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Database().IdleTxTimeout; got != 30*time.Second {
+					t.Errorf("Database().IdleTxTimeout = %v, want 30s", got)
+				}
+			},
+		},
+		{
+			name: "database migration statement timeout",
+			src:  Map{"WAXPREP_DATABASE_MIGRATION_STATEMENT_TIMEOUT": "2m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Database().MigrationStatementTimeout; got != 2*time.Minute {
+					t.Errorf("Database().MigrationStatementTimeout = %v, want 2m", got)
+				}
+			},
+		},
+		{
+			name: "database migration lock timeout",
+			src:  Map{"WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT": "45s"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Database().MigrationLockTimeout; got != 45*time.Second {
+					t.Errorf("Database().MigrationLockTimeout = %v, want 45s", got)
+				}
+			},
+		},
+		{
 			name: "scheduler recovery spread",
 			src:  Map{"WAXPREP_SCHEDULER_RECOVERY_SPREAD": "10s"},
 			verify: func(t *testing.T, cfg *Config) {
@@ -756,6 +817,12 @@ func TestLoadInvalidValueFaults(t *testing.T) {
 		{"int parse background snooze limit", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "few"},
 		{"snooze limit below range", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "-1"},
 		{"snooze limit above range", "WAXPREP_BACKGROUND_SNOOZE_LIMIT", "1001"},
+		{"duration parse database statement timeout", "WAXPREP_DATABASE_STATEMENT_TIMEOUT", "whenever"},
+		{"duration above range database statement timeout", "WAXPREP_DATABASE_STATEMENT_TIMEOUT", "2h"},
+		{"duration parse database lock timeout", "WAXPREP_DATABASE_LOCK_TIMEOUT", "never"},
+		{"duration parse database idle transaction timeout", "WAXPREP_DATABASE_IDLE_TRANSACTION_TIMEOUT", "sometime"},
+		{"duration parse database migration statement timeout", "WAXPREP_DATABASE_MIGRATION_STATEMENT_TIMEOUT", "eventually"},
+		{"duration parse database migration lock timeout", "WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT", "later"},
 		{"duration parse scheduler min gap", "WAXPREP_SCHEDULER_MIN_GAP", "never"},
 		{"min gap above range", "WAXPREP_SCHEDULER_MIN_GAP", "48h"},
 		{"int parse scheduler max schedules", "WAXPREP_SCHEDULER_MAX_SCHEDULES_PER_OWNER", "many"},
@@ -828,6 +895,11 @@ func TestLoadZeroDurationsRejected(t *testing.T) {
 		"WAXPREP_SCHEDULER_USEFULNESS_WINDOW",
 		"WAXPREP_SCHEDULER_RECOVERY_GRACE",
 		"WAXPREP_SCHEDULER_RECOVERY_SPREAD",
+		"WAXPREP_DATABASE_STATEMENT_TIMEOUT",
+		"WAXPREP_DATABASE_LOCK_TIMEOUT",
+		"WAXPREP_DATABASE_IDLE_TRANSACTION_TIMEOUT",
+		"WAXPREP_DATABASE_MIGRATION_STATEMENT_TIMEOUT",
+		"WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT",
 	} {
 		err := loadErr(Map{key: "0s"})
 		if err == nil {
@@ -1252,7 +1324,8 @@ func TestSummaryExactLines(t *testing.T) {
 		"telemetry=disabled\n" +
 		"health_address=0.0.0.0:8080\n" +
 		"lifecycle=startup_timeout=5s drain_timeout=4s stop_timeout=3s\n" +
-		"background=disabled slots=4 queues=1"
+		"background=disabled slots=4 queues=1\n" +
+		"database=statement_timeout=5s lock_timeout=2s idle_tx_timeout=10s"
 	if got := cfg.Summary(); got != want {
 		t.Errorf("Summary() = %q, want %q", got, want)
 	}

@@ -508,7 +508,7 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// in the ascending version order the migration runner enforces. A
 	// non-nil pool is registered before the error is inspected; Stop of
 	// an unstarted pool is defined to succeed.
-	pool, err := b.newPersistence(persistenceSettings(cfg.Background()), scope, logger,
+	pool, err := b.newPersistence(persistenceSettings(cfg.Background(), cfg.Database(), cfg.Env()), scope, logger,
 		append(jobs.Migrations(), scheduler.Migrations()...))
 	if pool != nil {
 		releases.push("persistence", pool.Stop)
@@ -738,19 +738,29 @@ func databaseRequirement() secrets.Requirement {
 	return requirement
 }
 
-// persistenceSettings maps the background configuration onto the pool's
-// settings. MinConns stays the fixed warm-connection floor; MaxConns grows
-// with the worker slot count — every slot can hold one claim connection
-// while the loops keep a little headroom (slots*2+1) — and the connect
-// timeout and connection lifetimes are the fixed conservative budgets
-// declared above: infrastructure policy, not deployment tuning.
-func persistenceSettings(bg config.Background) persistence.Settings {
+// persistenceSettings maps the background and database configurations onto
+// the pool's settings. MinConns stays the fixed warm-connection floor;
+// MaxConns grows with the worker slot count — every slot can hold one claim
+// connection while the loops keep a little headroom (slots*2+1) — and the
+// connect timeout and connection lifetimes are the fixed conservative
+// budgets declared above: infrastructure policy, not deployment tuning. The
+// Stage 06 statement, lock-wait, idle-transaction and migration budgets come
+// from the database section, and the transport rule follows the
+// environment: production requires a connection that verifies the server's
+// identity, development does not.
+func persistenceSettings(bg config.Background, db config.Database, env config.Environment) persistence.Settings {
 	return persistence.Settings{
-		MinConns:        poolMinConns,
-		MaxConns:        int32(bg.Slots)*poolConnsPerSlot + poolConnsHeadroom,
-		ConnectTimeout:  poolConnectTimeout,
-		MaxConnLifetime: poolConnLifetime,
-		MaxConnIdleTime: poolConnIdleLifetime,
+		MinConns:                  poolMinConns,
+		MaxConns:                  int32(bg.Slots)*poolConnsPerSlot + poolConnsHeadroom,
+		ConnectTimeout:            poolConnectTimeout,
+		MaxConnLifetime:           poolConnLifetime,
+		MaxConnIdleTime:           poolConnIdleLifetime,
+		StatementTimeout:          db.StatementTimeout,
+		LockTimeout:               db.LockTimeout,
+		IdleTxTimeout:             db.IdleTxTimeout,
+		MigrationStatementTimeout: db.MigrationStatementTimeout,
+		MigrationLockTimeout:      db.MigrationLockTimeout,
+		RequireVerifiedTLS:        env == config.EnvironmentProduction,
 	}
 }
 

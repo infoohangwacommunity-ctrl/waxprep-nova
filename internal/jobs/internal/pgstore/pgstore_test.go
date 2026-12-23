@@ -53,11 +53,16 @@ func now() time.Time { return time.Now().UTC() }
 // testSettings are pool settings tuned for tests: small, fast and bounded.
 func testSettings() persistence.Settings {
 	return persistence.Settings{
-		MinConns:        1,
-		MaxConns:        4,
-		ConnectTimeout:  3 * time.Second,
-		MaxConnLifetime: 30 * time.Minute,
-		MaxConnIdleTime: 5 * time.Minute,
+		MinConns:                  1,
+		MaxConns:                  4,
+		ConnectTimeout:            3 * time.Second,
+		MaxConnLifetime:           30 * time.Minute,
+		MaxConnIdleTime:           5 * time.Minute,
+		StatementTimeout:          10 * time.Second,
+		LockTimeout:               10 * time.Second,
+		IdleTxTimeout:             30 * time.Second,
+		MigrationStatementTimeout: 30 * time.Second,
+		MigrationLockTimeout:      10 * time.Second,
 	}
 }
 

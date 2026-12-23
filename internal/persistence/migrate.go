@@ -80,7 +80,14 @@ type appliedStep struct {
 // a database that disagrees with the code is a conflict, never a silent
 // divergence. Each pending step is applied in its own transaction and
 // recorded atomically with it.
-func runMigrations(ctx context.Context, pool *pgxpool.Pool, list []Migration) error {
+//
+// The runner carries its own budgets: schema work deserves a statement
+// budget far above the pool's query default, so the acquired connection is
+// re-configured for the migration limits before the lock is taken and
+// restored to the pool's own limits when the run ends, whichever way it
+// ends. A migration that outgrows its own budget fails the run honestly
+// instead of hanging under an unbounded statement.
+func runMigrations(ctx context.Context, pool *pgxpool.Pool, list []Migration, limits statementLimits) error {
 	if err := validateMigrationList(list); err != nil {
 		return err
 	}
@@ -90,6 +97,11 @@ func runMigrations(ctx context.Context, pool *pgxpool.Pool, list []Migration) er
 		return faults.Wrap(err, faults.CategoryDependency, codeMigrationFailed, detailMigrationApply)
 	}
 	defer conn.Release()
+
+	if err := configureMigrationBudgets(ctx, conn.Conn(), limits); err != nil {
+		return err
+	}
+	defer restorePoolBudgets(ctx, conn.Conn(), limits.pool)
 
 	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", advisoryLockKey); err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeMigrationFailed, detailMigrationApply)
@@ -183,4 +195,25 @@ func applyOne(ctx context.Context, conn *pgx.Conn, m Migration) error {
 	}
 	committed = true
 	return nil
+}
+
+// configureMigrationBudgets installs the runner's own statement and lock
+// budgets on its connection for the duration of the run.
+func configureMigrationBudgets(ctx context.Context, conn *pgx.Conn, limits statementLimits) error {
+	_, err := conn.Exec(ctx,
+		"SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false)",
+		statementMillis(limits.statement), statementMillis(limits.lock))
+	if err != nil {
+		return faults.Wrap(err, faults.CategoryDependency, codeMigrationFailed, detailMigrationApply)
+	}
+	return nil
+}
+
+// restorePoolBudgets puts the pool's own budgets back on the migration
+// connection before it returns to the pool, so no later query inherits the
+// DDL budgets.
+func restorePoolBudgets(ctx context.Context, conn *pgx.Conn, restore migrationRestore) {
+	_, _ = conn.Exec(ctx,
+		"SELECT set_config('statement_timeout', $1, false), set_config('lock_timeout', $2, false), set_config('idle_in_transaction_session_timeout', $3, false)",
+		statementMillis(restore.statement), statementMillis(restore.lock), statementMillis(restore.idleTx))
 }
