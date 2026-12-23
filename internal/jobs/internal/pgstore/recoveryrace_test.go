@@ -1,8 +1,11 @@
-// The two-connection race tests prove the lease-recovery contract against
-// the failure mode the reaper can create on its own: a worker that finishes
-// or renews a lapsed-lease job at the same moment the reaper is recovering
-// it. The reaper must never reset a job the worker completed, and must never
-// steal a lease the worker renewed, in either effect-safety class.
+// The two-connection race tests prove the lease-recovery and prune
+// contracts against the failure modes the reaper and the maintenance prune
+// can create on their own: a worker that finishes or renews a lapsed-lease
+// job at the same moment the reaper is recovering it, and an operator that
+// requeues a finished job at the moment the prune is deleting finished
+// records. The reaper must never reset a job the worker completed, must
+// never steal a lease the worker renewed, in either effect-safety class,
+// and the prune must never delete a job that is pending again.
 //
 // Each test runs the reaper through the store (over the pool) while a second
 // direct connection plays the worker: two real database sessions, one race.
@@ -293,5 +296,139 @@ func TestRecoveryLeavesACompletedOnceOnlyJobAloneWhenTheyRace(t *testing.T) {
 	}
 	if after.State != jobmodel.StateSucceeded {
 		t.Fatalf("the worker's completed once-only job must stay succeeded, got %s", string(after.State))
+	}
+}
+
+// ageAsFinished puts the claimed job into a finished state old enough to
+// prune, on the worker's own committed connection: the prune's eligibility
+// is judged by updated_at against the database clock, so the ageing is
+// deterministic instead of slept for.
+func (f *raceFixture) ageAsFinished(tb testing.TB, ctx context.Context, id jobmodel.JobID, state string) {
+	tb.Helper()
+	if _, err := f.worker.Exec(ctx,
+		"UPDATE job_records SET state = $2, lease_owner = '', lease_expires_at = 'epoch', updated_at = now() - interval '1 hour' WHERE id = $1",
+		uuidArg(id), state); err != nil {
+		tb.Fatalf("age as %s: %v", state, err)
+	}
+}
+
+// beginWorkerRequeue opens the operator's uncommitted requeue: the failed
+// job becomes pending again with a fresh updated_at, while the row lock is
+// held by the worker's session and the prune is running.
+func (f *raceFixture) beginWorkerRequeue(tb testing.TB, ctx context.Context, id jobmodel.JobID) pgx.Tx {
+	tb.Helper()
+	tx, err := f.worker.Begin(ctx)
+	if err != nil {
+		tb.Fatalf("begin worker requeue: %v", err)
+	}
+	if _, err := tx.Exec(ctx,
+		"UPDATE job_records SET state = 'pending', fence = fence + 1, lease_owner = '', lease_expires_at = 'epoch', updated_at = now() WHERE id = $1 AND state = 'failed'",
+		uuidArg(id)); err != nil {
+		tb.Fatalf("write worker requeue: %v", err)
+	}
+	return tx
+}
+
+// runPruneAgainst runs one prune pass concurrently and hands its deleted
+// count back as a channel, so the caller controls when the worker commits.
+func (f *raceFixture) runPruneAgainst(ctx context.Context) <-chan int64 {
+	done := make(chan int64, 1)
+	go func() {
+		removed, err := f.store.Prune(ctx, jobmodel.PruneRequest{FinishedBefore: now(), Limit: 10})
+		if err != nil {
+			done <- int64(-1)
+			return
+		}
+		done <- removed
+	}()
+	return done
+}
+
+// awaitPrune collects the prune's count within the race budget.
+func awaitPrune(tb testing.TB, removed <-chan int64) int64 {
+	tb.Helper()
+	select {
+	case got := <-removed:
+		return got
+	case <-time.After(reaperBudget):
+		tb.Fatalf("prune did not finish within %s", reaperBudget)
+		return 0
+	}
+}
+
+// TestPruneLeavesARequeuedJobAloneWhenTheyRace proves the prune's half of
+// the locking discipline: a job the operator requeues (failed → pending,
+// updated_at = now) at the moment the maintenance prune is deleting
+// finished records survives as pending — never deleted with its attempt
+// history — while an uncontended finished record of the same age is still
+// pruned by the same pass, proving the fix does not stop the prune from
+// pruning.
+func TestPruneLeavesARequeuedJobAloneWhenTheyRace(t *testing.T) {
+	f := newRaceFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// The racing job: finished, old enough to prune, requeued mid-prune.
+	job := newJob(t, jobmodel.Kind("race-delta"), jobmodel.Queue("race"), "race-prune", 1, "")
+	if err := f.store.Enqueue(ctx, job); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+	claimed, ok, err := f.store.Claim(ctx, jobmodel.ClaimRequest{
+		Worker:        jobmodel.WorkerID("race-worker"),
+		Queues:        []jobmodel.Queue{jobmodel.Queue("race")},
+		LeaseDuration: time.Hour,
+	})
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	f.ageAsFinished(t, ctx, claimed.ID, "failed")
+
+	// The control job: same finished age, nobody racing it — the same prune
+	// pass must still delete it, or the fix would have stopped the prune.
+	control := newJob(t, jobmodel.Kind("race-omega"), jobmodel.Queue("race"), "race-prune-control", 1, "")
+	if err := f.store.Enqueue(ctx, control); err != nil {
+		t.Fatalf("enqueue control: %v", err)
+	}
+	controlClaimed, ok, err := f.store.Claim(ctx, jobmodel.ClaimRequest{
+		Worker:        jobmodel.WorkerID("race-worker"),
+		Queues:        []jobmodel.Queue{jobmodel.Queue("race")},
+		LeaseDuration: time.Hour,
+	})
+	if err != nil || !ok {
+		t.Fatalf("claim control: ok=%v err=%v", ok, err)
+	}
+	f.ageAsFinished(t, ctx, controlClaimed.ID, "failed")
+
+	// The racing requeue: uncommitted while the prune runs.
+	tx := f.beginWorkerRequeue(t, ctx, claimed.ID)
+
+	removed := f.runPruneAgainst(ctx)
+	time.Sleep(settleBudget)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit worker requeue: %v", err)
+	}
+	got := awaitPrune(t, removed)
+	if got < 0 {
+		t.Fatalf("prune failed during the race")
+	}
+
+	// The requeued job must survive as pending with a fresh updated_at.
+	after, err := f.store.Get(ctx, claimed.ID)
+	if err != nil {
+		t.Fatalf("get after the race: %v", err)
+	}
+	if after.State != jobmodel.StatePending {
+		t.Fatalf("the requeued job must stay pending, got %s", string(after.State))
+	}
+	if !after.UpdatedAt.After(now().Add(-10 * time.Minute)) {
+		t.Fatalf("the requeued job must carry the requeue's fresh updated_at, got %s", after.UpdatedAt.UTC())
+	}
+
+	// The uncontended control row must be gone, and only it.
+	if _, err := f.store.Get(ctx, controlClaimed.ID); err == nil {
+		t.Fatalf("the uncontended finished job must be pruned by the same pass")
+	}
+	if got != 1 {
+		t.Fatalf("the prune must delete exactly the uncontended finished job, deleted %d", got)
 	}
 }

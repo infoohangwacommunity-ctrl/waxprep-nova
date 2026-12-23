@@ -215,13 +215,25 @@ WHERE state = 'pending' AND ($1::text[] = '{}' OR queue = ANY($1))`
     SELECT 1 FROM job_records
     WHERE concurrency_key = $1 AND state IN ('pending', 'running'))`
 
+	// sqlPrune deletes finished records past the retention cutoff. The
+	// candidates are locked with FOR UPDATE SKIP LOCKED and the outer
+	// DELETE re-checks both the state and the cutoff on the row version
+	// it actually deletes, so a record someone requeued (failed →
+	// pending, updated_at = now) between the candidate read and the
+	// delete's row-lock acquisition survives — the same discipline the
+	// recovery statements carry, closing the last statement with an
+	// unlocked snapshot-read-then-write shape.
 	sqlPrune = `WITH doomed AS (
     SELECT id FROM job_records
     WHERE state IN ('succeeded', 'failed', 'cancelled', 'expired')
       AND updated_at < $1
     LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
 )
-DELETE FROM job_records WHERE id IN (SELECT id FROM doomed)`
+DELETE FROM job_records
+WHERE id IN (SELECT id FROM doomed)
+  AND state IN ('succeeded', 'failed', 'cancelled', 'expired')
+  AND updated_at < $1`
 
 	sqlDeleteAll = `DELETE FROM job_records`
 
