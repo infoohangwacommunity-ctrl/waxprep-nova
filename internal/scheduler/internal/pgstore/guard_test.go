@@ -22,7 +22,7 @@ import (
 // touched at all.
 func TestCancelledContextRefusesEveryOperation(t *testing.T) {
 	pool := newTestPool(t)
-	store, err := New(pool, testAccess())
+	store, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestCancelledContextRefusesEveryOperation(t *testing.T) {
 // the record it does not belong to.
 func TestCreateRejectsRevisionMismatch(t *testing.T) {
 	pool := newTestPool(t)
-	store, err := New(pool, testAccess())
+	store, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}

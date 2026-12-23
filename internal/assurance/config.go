@@ -27,11 +27,15 @@ import (
 
 // SchemaVersion is the assurance configuration schema this package reads.
 // Schema 4 (Stage 04) added the required internalDependencies policy map;
-// schema 5 (Stage 06) added the required tableOwnership contract: a
+// schema 6 (Stage 07) added the required studentTables contract: tables the
+// contract marks student-related must be born with a tenant column, an
+// owner column where one exists, and row-level security, so the migration
+// gate — not a reviewer's memory — proves it. schema 5 (Stage 06) added the
+// required tableOwnership contract: a
 // required field added to a live contract is an incompatible change, so the
 // version bumps and the ratchet's typed base-branch tolerance covers
 // exactly one case — a base branch still carrying the previous schema.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // profileRegistry is a distinct named type: the declared technical
 // vocabulary of package classifications.
@@ -86,6 +90,14 @@ type Config struct {
 	// SQL naming another owner's table fails the build. The keys are table
 	// names, the values are module-relative package paths.
 	TableOwnership map[string]string `json:"tableOwnership"`
+	// StudentTables maps every student-related table to the column that
+	// carries its principal ownership — the Stage 07 sibling of the
+	// ownership rule: every student-related row is born with a tenant, an
+	// owner where one exists, and a row-level security policy keyed on both,
+	// and the migration gate refuses the alternative. The keys are table
+	// names, the values are the owner column's name (empty when the table
+	// genuinely carries none).
+	StudentTables map[string]string `json:"studentTables"`
 	// InternalDependencies is the explicit internal dependency policy: it
 	// maps every classified package directory to exactly the classified
 	// packages its production code is permitted to import directly. An
@@ -203,6 +215,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("embeds[%q]: package is not classified", dir)
 		}
 	}
+	if err := c.validateStudentTables(); err != nil {
+		return err
+	}
 	if err := c.validateTableOwnership(); err != nil {
 		return err
 	}
@@ -280,6 +295,36 @@ func (c *Config) validateTableOwnership() error {
 // gate.
 func (c *Config) TableOwnershipMap() map[string]string {
 	return c.TableOwnership
+}
+
+// validateStudentTables enforces the student-table contract's own shape:
+// every student-related table is a registered, owned table, so the rule and
+// the ownership contract cannot disagree about what exists. The value —
+// the owner column's name — may be empty for tables that genuinely carry
+// no principal ownership column.
+func (c *Config) validateStudentTables() error {
+	if c.StudentTables == nil {
+		return errors.New("studentTables must not be empty: declare every student-related table with its owner column, an empty value for none")
+	}
+	for table, column := range c.StudentTables {
+		owner, owned := c.TableOwnership[table]
+		if !owned {
+			return fmt.Errorf("studentTables[%q]: the table is not in the tableOwnership contract; a student-related table is a registered, owned table", table)
+		}
+		if column == "" {
+			continue
+		}
+		if owner == "" {
+			return fmt.Errorf("studentTables[%q]: the entry's owner resolved empty", table)
+		}
+	}
+	return nil
+}
+
+// StudentTablesMap returns the student-related table contract for the
+// migration gate.
+func (c *Config) StudentTablesMap() map[string]string {
+	return c.StudentTables
 }
 
 // validateInternalDependencies enforces the internal dependency policy's

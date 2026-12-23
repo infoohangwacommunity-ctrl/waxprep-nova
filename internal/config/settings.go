@@ -79,6 +79,9 @@ const (
 	envNameDbMigrateLock = "WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT"
 	envNameDbMigrations  = "WAXPREP_DATABASE_MIGRATIONS"
 
+	envNameIdentitySessionTTL     = "WAXPREP_IDENTITY_SESSION_TTL"
+	envNameIdentityEventRetention = "WAXPREP_IDENTITY_SECURITY_EVENT_RETENTION"
+
 	envNameProvenanceAccess = "WAXPREP_PROVENANCE_ACCESS_FILE"
 
 	// envNameSecretFileRoot sits deliberately outside the reserved
@@ -198,6 +201,16 @@ const (
 
 	defaultProvenanceAccessFile = ".wax/provenance-access.json"
 	defaultSecretsFileRoot      = "secrets"
+)
+
+// The identity section's safe defaults and bounds, Stage 07: a one-day
+// session lifetime, a thirty-day audit retention, and hard ceilings a
+// deployment cannot talk the configuration past.
+const (
+	defaultIdentitySessionTTL     = 24 * time.Hour
+	defaultIdentityEventRetention = 30 * 24 * time.Hour
+	maxIdentitySessionTTL         = 30 * 24 * time.Hour
+	maxIdentityEventRetention     = 365 * 24 * time.Hour
 )
 
 // defaultQueueName is the name of the shared lane every job kind lands in
@@ -372,6 +385,10 @@ func newBuilder() *builder {
 				MigrationLockTimeout:      defaultDatabaseMigrateLock,
 				Migrations:                defaultDatabaseMigrations,
 			},
+			identity: Identity{
+				SessionTTL:     defaultIdentitySessionTTL,
+				EventRetention: defaultIdentityEventRetention,
+			},
 			provenance: Provenance{
 				AccessFile: defaultProvenanceAccessFile,
 			},
@@ -468,6 +485,10 @@ func (b *builder) apply(key, value string) error {
 		return b.applyDurationSetting(envNameDbLock, value, maxDatabaseLock, &b.cfg.database.LockTimeout)
 	case envNameDbIdleTx:
 		return b.applyDurationSetting(envNameDbIdleTx, value, maxDatabaseIdleTx, &b.cfg.database.IdleTxTimeout)
+	case envNameIdentitySessionTTL:
+		return b.applyDurationSetting(envNameIdentitySessionTTL, value, maxIdentitySessionTTL, &b.cfg.identity.SessionTTL)
+	case envNameIdentityEventRetention:
+		return b.applyDurationSetting(envNameIdentityEventRetention, value, maxIdentityEventRetention, &b.cfg.identity.EventRetention)
 	case envNameDbMigrateStmt:
 		return b.applyDurationSetting(envNameDbMigrateStmt, value, maxDatabaseMigrateStmt, &b.cfg.database.MigrationStatementTimeout)
 	case envNameDbMigrateLock:

@@ -279,7 +279,7 @@ func TestSchedulerStatementsUseTheirIndexesAtScale(t *testing.T) {
 	}
 	defer seeder.Close(context.Background())
 	scaleSeed(ctx, t, seeder, performanceRowCount)
-	store, err := New(pool, nil)
+	store, err := New(pool, nil, testStamp())
 	if err != nil {
 		t.Fatalf("new store: %v", err)
 	}

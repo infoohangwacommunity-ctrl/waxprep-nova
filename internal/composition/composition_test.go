@@ -27,6 +27,7 @@ import (
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/provenance"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
 	jobsMemstore "github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs/memstore"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
@@ -104,16 +105,20 @@ const (
 	// Background-path environment keys and fixtures. The connection URL the
 	// vault double serves is never connected to: no compose test starts a
 	// component, so the placeholder only has to parse as a requirement.
-	testEnvBackgroundEnabled  = "WAXPREP_BACKGROUND_ENABLED"
-	testBackgroundOn          = "true"
-	testEnvironmentProduction = "production"
-	testEnvProvenanceAccess   = "WAXPREP_PROVENANCE_ACCESS_FILE"
-	testAccessFile            = "testdata/composition-test-access.json"
-	testAccessContent         = `{"allow": []}`
-	testSecretDatabaseURL     = "WAXPREP_SECRET_DATABASE_URL"
-	testDatabaseURLUnused     = "postgres://composition-test-unused@127.0.0.1:1/unused?sslmode=disable"
-	testOwnerFixture          = "composition-owner-fixture"
-	testMeterScope            = "waxprep-composition-test"
+	testEnvBackgroundEnabled   = "WAXPREP_BACKGROUND_ENABLED"
+	testBackgroundOn           = "true"
+	testEnvironmentProduction  = "production"
+	testEnvProvenanceAccess    = "WAXPREP_PROVENANCE_ACCESS_FILE"
+	testAccessFile             = "testdata/composition-test-access.json"
+	testAccessContent          = `{"allow": []}`
+	testSecretDatabaseURL      = "WAXPREP_SECRET_DATABASE_URL"
+	testSecretIdentityKEK      = "WAXPREP_SECRET_IDENTITY_KEK"
+	testSecretIdentityPepper   = "WAXPREP_SECRET_IDENTITY_INDEX_PEPPER"
+	testIdentityKeyMaterial    = "comp-test-kek-xxxxxxxxxxxxxxxxxx"
+	testIdentityPepperMaterial = "comp-test-pepper-xxxxxxxxxxxxxxx"
+	testDatabaseURLUnused      = "postgres://composition-test-unused@127.0.0.1:1/unused?sslmode=disable"
+	testOwnerFixture           = "composition-owner-fixture"
+	testMeterScope             = "waxprep-composition-test"
 
 	// Seeded-schedule vocabulary: the zone the seeded grammar runs in,
 	// the technical owner and the opaque instruction's seed text.
@@ -143,6 +148,7 @@ const (
 	stepVault          = "vault"
 	stepPersistence    = "persistence"
 	stepSchedulerStore = "scheduler-store"
+	stepIdentity       = "identity"
 	stepJobsStore      = "jobs-store"
 	stepJobs           = "jobs"
 	stepScheduler      = "scheduler"
@@ -636,11 +642,22 @@ func TestComposeRejectsSilentPartialConstruction(t *testing.T) {
 			code: codeNilPersistence,
 		},
 		{
+			name:       "identity",
+			background: true,
+			base:       backgroundBuilders,
+			mutate: func(b *builders) {
+				b.newIdentity = func(identity.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, identity.PrincipalID) (*identity.Service, error) {
+					return nil, nil
+				}
+			},
+			code: codeNilIdentity,
+		},
+		{
 			name:       "scheduler store",
 			background: true,
 			base:       backgroundBuilders,
 			mutate: func(b *builders) {
-				b.newSchedulerStore = func(*persistence.Pool, *provenance.Access) (scheduler.Store, error) {
+				b.newSchedulerStore = func(*persistence.Pool, *provenance.Access, persistence.Stamp) (scheduler.Store, error) {
 					return nil, nil
 				}
 			},
@@ -854,6 +871,12 @@ func TestComposeRejectsIncompleteConstructionPlan(t *testing.T) {
 			detail: detailMissingSchedStr,
 		},
 		{
+			name:   "identity",
+			clear:  func(b *builders) { b.newIdentity = nil },
+			code:   codeMissingIdentity,
+			detail: detailNilPart,
+		},
+		{
 			name:   "jobs store",
 			clear:  func(b *builders) { b.newJobsStore = nil },
 			code:   codeMissingJobsStr,
@@ -925,9 +948,9 @@ func TestComposeRejectsIncompleteConstructionPlan(t *testing.T) {
 				}
 			}
 			if store := b.newSchedulerStore; store != nil {
-				b.newSchedulerStore = func(pool *persistence.Pool, access *provenance.Access) (scheduler.Store, error) {
+				b.newSchedulerStore = func(pool *persistence.Pool, access *provenance.Access, stamp persistence.Stamp) (scheduler.Store, error) {
 					count("scheduler-store")
-					return store(pool, access)
+					return store(pool, access, stamp)
 				}
 			}
 			if store := b.newJobsStore; store != nil {
@@ -1200,13 +1223,30 @@ func TestComposeReleasesResourcesReturnedAlongsideErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("identity handed over with an error is stopped once", func(t *testing.T) {
+		cfg := backgroundConfig(t)
+		hostile := hostileFault(codeNilIdentity)
+		b := backgroundBuilders(t)
+		constructor := b.newIdentity
+		b.newIdentity = func(s identity.Settings, scope *secrets.Scope, logger *logging.Logger, pool *persistence.Pool, principal identity.PrincipalID) (*identity.Service, error) {
+			service, _ := constructor(s, scope, logger, pool, principal)
+			return service, hostile
+		}
+
+		app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+		if app != nil || err == nil {
+			t.Fatalf("an identity service handed over with an error must fail construction, got app=%v err=%v", app, err)
+		}
+		assertPrimaryFault(t, err, hostile, codeNilIdentity)
+	})
+
 	t.Run("schedule store handed over with an error owns nothing to release", func(t *testing.T) {
 		cfg := backgroundConfig(t)
 		hostile := hostileFault(codeHostileSchedStore)
 		b := backgroundBuilders(t)
 		constructor := b.newSchedulerStore
-		b.newSchedulerStore = func(pool *persistence.Pool, access *provenance.Access) (scheduler.Store, error) {
-			store, _ := constructor(pool, access)
+		b.newSchedulerStore = func(pool *persistence.Pool, access *provenance.Access, stamp persistence.Stamp) (scheduler.Store, error) {
+			store, _ := constructor(pool, access, stamp)
 			return store, hostile
 		}
 
@@ -1318,7 +1358,9 @@ func backgroundBuilders(t *testing.T) builders {
 	b := defaultBuilders()
 	b.newVault = func(ctx context.Context, src secrets.Source, policy secrets.Policy, reqs ...secrets.Requirement) (*secrets.Vault, error) {
 		environ := func() []string {
-			return []string{testSecretDatabaseURL + "=" + testDatabaseURLUnused}
+			return []string{testSecretDatabaseURL + "=" + testDatabaseURLUnused,
+				testSecretIdentityKEK + "=" + testIdentityKeyMaterial,
+				testSecretIdentityPepper + "=" + testIdentityPepperMaterial}
 		}
 		return secrets.Resolve(ctx, secrets.NewEnvSource(environ), policy, reqs...)
 	}
@@ -1389,9 +1431,15 @@ func (r *orderRecorder) wrap(b builders) builders {
 		}
 	}
 	if constructor := b.newSchedulerStore; constructor != nil {
-		b.newSchedulerStore = func(pool *persistence.Pool, access *provenance.Access) (scheduler.Store, error) {
+		b.newSchedulerStore = func(pool *persistence.Pool, access *provenance.Access, stamp persistence.Stamp) (scheduler.Store, error) {
 			r.record(stepSchedulerStore)
-			return constructor(pool, access)
+			return constructor(pool, access, stamp)
+		}
+	}
+	if constructor := b.newIdentity; constructor != nil {
+		b.newIdentity = func(s identity.Settings, scope *secrets.Scope, logger *logging.Logger, pool *persistence.Pool, principal identity.PrincipalID) (*identity.Service, error) {
+			r.record(stepIdentity)
+			return constructor(s, scope, logger, pool, principal)
 		}
 	}
 	if constructor := b.newJobsStore; constructor != nil {
@@ -1465,7 +1513,7 @@ func TestComposeBuildsTheBackgroundGraphInConstructionOrder(t *testing.T) {
 	}
 	want := []string{
 		stepLogger, stepTelemetry, stepRuntime, stepHealth,
-		stepVault, stepPersistence, stepSchedulerStore, stepJobsStore, stepJobs, stepScheduler,
+		stepVault, stepPersistence, stepIdentity, stepSchedulerStore, stepJobsStore, stepJobs, stepScheduler,
 	}
 	if got := recorder.steps(); !slices.Equal(got, want) {
 		t.Fatalf("the enabled construction order = %v, want %v", got, want)
@@ -1474,8 +1522,8 @@ func TestComposeBuildsTheBackgroundGraphInConstructionOrder(t *testing.T) {
 	// names sorted; the registration sequence itself is carried by the
 	// construction order above and proven end to end — Start order and
 	// reverse drain — by the PostgreSQL run in the full-path test below.
-	if got := app.Components(); !slices.Equal(got, []string{"health", "jobs", "persistence", "scheduler"}) {
-		t.Fatalf("the enabled graph must register exactly health, jobs, persistence and scheduler, got %v", got)
+	if got := app.Components(); !slices.Equal(got, []string{"health", "identity", "jobs", "persistence", "scheduler"}) {
+		t.Fatalf("the enabled graph must register exactly health, identity, jobs, persistence and scheduler, got %v", got)
 	}
 	if app.vault == nil {
 		t.Fatal("the enabled graph must own the resolved vault so Shutdown can wipe it")
@@ -1555,7 +1603,9 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 	b := defaultBuilders()
 	b.newVault = func(ctx context.Context, src secrets.Source, policy secrets.Policy, reqs ...secrets.Requirement) (*secrets.Vault, error) {
 		environ := func() []string {
-			return []string{testSecretDatabaseURL + "=" + dsn}
+			return []string{testSecretDatabaseURL + "=" + dsn,
+				testSecretIdentityKEK + "=" + testIdentityKeyMaterial,
+				testSecretIdentityPepper + "=" + testIdentityPepperMaterial}
 		}
 		return secrets.Resolve(ctx, secrets.NewEnvSource(environ), policy, reqs...)
 	}
@@ -2036,7 +2086,9 @@ func testPersistenceScope(t *testing.T) *secrets.Scope {
 	t.Helper()
 	vault, err := secrets.Resolve(context.Background(),
 		secrets.NewEnvSource(func() []string {
-			return []string{testSecretDatabaseURL + "=" + testDatabaseURLUnused}
+			return []string{testSecretDatabaseURL + "=" + testDatabaseURLUnused,
+				testSecretIdentityKEK + "=" + testIdentityKeyMaterial,
+				testSecretIdentityPepper + "=" + testIdentityPepperMaterial}
 		}),
 		secrets.PolicyFor(config.EnvironmentDevelopment), databaseRequirement())
 	if err != nil {

@@ -253,46 +253,167 @@ FROM schedule_revisions WHERE schedule_id = $1 AND number = $2`
 // value is not usable; New constructs it. The governed reveal access is held
 // for the lifetime of the store and consulted exactly when a revision's
 // instruction must be persisted.
+//
+// The store carries the scheduler service principal's security stamp — the
+// Stage 07 row-level security discipline. Every statement it runs executes
+// inside a stamped transaction: the stamp is transaction-local, so it dies
+// with every transaction and no later borrower of a pooled connection can
+// inherit another principal's identity. A context that already carries its
+// own stamp (a rehydrated subject context) keeps it: the subject's scoping
+// overrides the maintenance identity, never the other way around.
 type Store struct {
 	pool   *persistence.Pool
 	access *provenance.Access
+	stamp  persistence.Stamp
 }
 
-// New constructs the store over a started pool. A nil pool is a construction
-// fault: the store owns no connection logic of its own. The access may be nil
-// in deployments that never persist instructions through this store, but a
-// reveal without it fails closed.
-func New(pool *persistence.Pool, access *provenance.Access) (*Store, error) {
+// New constructs the store over a started pool with the scheduler service
+// principal's security stamp. A nil pool or an incomplete stamp is a
+// construction fault: the store owns no connection logic of its own, and a
+// store that cannot say who is asking cannot run row-level-security
+// statements at all. The access may be nil in deployments that never persist
+// instructions through this store, but a reveal without it fails closed.
+func New(pool *persistence.Pool, access *provenance.Access, stamp persistence.Stamp) (*Store, error) {
 	if pool == nil {
 		return nil, faults.New(faults.CategoryConfiguration, codeNilPool, detailNilPool)
 	}
-	return &Store{pool: pool, access: access}, nil
+	if err := stamp.Validate(); err != nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilStamp, detailNilStamp)
+	}
+	return &Store{pool: pool, access: access, stamp: stamp}, nil
 }
 
-// Migrations returns this store's two schema steps — versions 2 and 4 —
-// applied by the pool's migration runner as part of the composition root's
-// approved list. Version 2 creates the tables and their indexes; version 4
-// adds the integrity constraints. The owner is this stage's package tree
-// and the compatibility is declared,
-// so the history and the registry both carry them.
+// codeNilStamp is the incomplete-stamp construction fault.
+const codeNilStamp = "SCHED-NIL-STAMP"
+
+// detailNilStamp is its fixed technical detail.
+const detailNilStamp = "the schedule store requires the scheduler service principal's security stamp; row-level-security statements cannot run without one"
+
+// stampCtx returns the context with the store's service stamp attached, or
+// the context itself when it already carries a stamp: a subject context
+// overrides the maintenance identity, and the override is the caller's to
+// make, never the store's to strip.
+func (s *Store) stampCtx(ctx context.Context) context.Context {
+	if _, ok := persistence.StampFrom(ctx); ok {
+		return ctx
+	}
+	return persistence.WithStamp(ctx, s.stamp)
+}
+
+// stampTx runs fn inside one transaction whose context carries the security
+// stamp: the row-level security policies read the transaction-local session
+// variables the stamp writes, so every schedule statement runs inside its
+// tenant and principal walls. Single-statement operations run through this
+// helper as one-statement transactions; the multi-statement operations call
+// WithTx on the stamped context directly.
+func (s *Store) stampTx(ctx context.Context, fn func(ctx context.Context, r persistence.Runner) error) error {
+	return s.pool.WithRunnerTx(s.stampCtx(ctx), fn)
+}
+
+// Migrations returns this store's three schema steps — versions 2, 4 and
+// 12 — applied by the pool's migration runner as part of the composition
+// root's approved list. Version 2 creates the tables and their indexes;
+// version 4 adds the integrity constraints; version 12 is the Stage 07
+// tenant step: the tenant dimension, the row-level security policies and
+// their enforcement. The owner is this stage's package tree and the
+// compatibility is declared, so the history and the registry both carry
+// them.
 func Migrations() []persistence.Migration {
 	return []persistence.Migration{
-		{
-			Version:       2,
-			Name:          "scheduler-v1",
-			Owner:         ownerScheduler,
-			SQL:           migrationSchedulerV1,
-			Compatibility: persistence.CompatibilityCompatible,
-		},
-		{
-			Version:       4,
-			Name:          "scheduler-v2-integrity",
-			Owner:         ownerScheduler,
-			SQL:           migrationSchedulerV2,
-			Compatibility: persistence.CompatibilityCompatible,
-		},
+		migrationSchedulerStepV1,
+		migrationSchedulerStepV2,
+		migrationSchedulerStepV3,
 	}
 }
+
+// The schema steps as named declarations, one per step, exactly the jobs
+// store's pattern: the migration list is assembled from named values, never
+// from inline literals.
+var (
+	migrationSchedulerStepV1 = persistence.Migration{
+		Version:       2,
+		Name:          migrationNameV1,
+		Owner:         ownerScheduler,
+		SQL:           migrationSchedulerV1,
+		Compatibility: persistence.CompatibilityCompatible,
+	}
+	migrationSchedulerStepV2 = persistence.Migration{
+		Version:       4,
+		Name:          migrationNameV2,
+		Owner:         ownerScheduler,
+		SQL:           migrationSchedulerV2,
+		Compatibility: persistence.CompatibilityCompatible,
+	}
+	migrationSchedulerStepV3 = persistence.Migration{
+		Version:       12,
+		Name:          migrationNameV3,
+		Owner:         ownerScheduler,
+		SQL:           migrationSchedulerV3,
+		Compatibility: persistence.CompatibilityCompatible,
+	}
+)
+
+// The steps' names, named constants so the declarations carry no inline
+// vocabulary.
+const (
+	migrationNameV1 = "scheduler-v1"
+	migrationNameV2 = "scheduler-v2-integrity"
+	migrationNameV3 = "scheduler-v3-tenant-isolation"
+)
+
+// migrationSchedulerV3 is the Stage 07 tenant step: every schedule row gains
+// the tenant dimension — backfilled to the platform tenant, whose fixed
+// identifier the identity migrations seed — and the row-level security
+// policies that make the tenant and owner walls the database's own law. The
+// service policy grants the scheduler's service principal full access inside
+// its tenant, which is how the existing engine keeps working under the new
+// law; the owner policy grants a principal access to the schedules it owns,
+// which is the Stage 10/14 guarantee installed before those stages build on
+// it. Policies are in the InitPlan form — the setting sits inside a
+// sub-select — and a missing setting denies the row: a clean deny, never an
+// error. FORCE applies because the migration role owns these tables and the
+// owner must not bypass. Compatible: no statement changes shape; the tenant
+// column arrives with its default.
+const migrationSchedulerV3 = `ALTER TABLE schedule_records ADD COLUMN tenant_id uuid NOT NULL DEFAULT '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c';
+ALTER TABLE schedule_revisions ADD COLUMN tenant_id uuid NOT NULL DEFAULT '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c';
+ALTER TABLE schedule_occurrences ADD COLUMN tenant_id uuid NOT NULL DEFAULT '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c';
+CREATE INDEX schedule_records_tenant ON schedule_records (tenant_id);
+CREATE INDEX schedule_revisions_tenant ON schedule_revisions (tenant_id);
+CREATE INDEX schedule_occurrences_tenant ON schedule_occurrences (tenant_id);
+CREATE POLICY schedule_records_service ON schedule_records FOR ALL TO PUBLIC USING (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND current_setting('wax.actor_kind', true) = 'service'
+) WITH CHECK (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND current_setting('wax.actor_kind', true) = 'service'
+);
+CREATE POLICY schedule_records_owner ON schedule_records FOR ALL TO PUBLIC USING (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND owner = current_setting('wax.principal_id', true)
+) WITH CHECK (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND owner = current_setting('wax.principal_id', true)
+);
+CREATE POLICY schedule_revisions_service ON schedule_revisions FOR ALL TO PUBLIC USING (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND current_setting('wax.actor_kind', true) = 'service'
+) WITH CHECK (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND current_setting('wax.actor_kind', true) = 'service'
+);
+CREATE POLICY schedule_occurrences_service ON schedule_occurrences FOR ALL TO PUBLIC USING (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND current_setting('wax.actor_kind', true) = 'service'
+) WITH CHECK (
+    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
+    AND current_setting('wax.actor_kind', true) = 'service'
+);
+ALTER TABLE schedule_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schedule_records FORCE ROW LEVEL SECURITY;
+ALTER TABLE schedule_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schedule_revisions FORCE ROW LEVEL SECURITY;
+ALTER TABLE schedule_occurrences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schedule_occurrences FORCE ROW LEVEL SECURITY;`
 
 // migrationSchedulerV2 is the Stage 06 integrity step: the schedule
 // tables' technical vocabularies and invariants become database rules —
@@ -340,7 +461,7 @@ func (s *Store) Create(ctx context.Context, schedule schedmodel.Schedule, revisi
 	if instruct.err != nil {
 		return faults.Wrap(instruct.err, faults.CategoryInternal, codeRevealDenied, detailRevealDenied)
 	}
-	err = s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, sqlInsertSchedule, scheduleArgs(schedule)...); err != nil {
 			return err
 		}
@@ -367,7 +488,12 @@ func (s *Store) Get(ctx context.Context, id schedmodel.ScheduleID) (schedmodel.S
 	if err := ctx.Err(); err != nil {
 		return schedmodel.Schedule{}, err
 	}
-	schedule, err := scanSchedule(s.pool.QueryRow(ctx, sqlGetSchedule, uuidArg(id)))
+	var schedule schedmodel.Schedule
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		scanned, err := scanSchedule(r.QueryRow(ctx, sqlGetSchedule, uuidArg(id)))
+		schedule = scanned
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return schedmodel.Schedule{}, schedmodel.ErrNotFound
 	}
@@ -384,7 +510,12 @@ func (s *Store) GetOwned(ctx context.Context, id schedmodel.ScheduleID, owner sc
 	if err := ctx.Err(); err != nil {
 		return schedmodel.Schedule{}, err
 	}
-	schedule, err := scanSchedule(s.pool.QueryRow(ctx, sqlGetOwnedSchedule, uuidArg(id), string(owner)))
+	var schedule schedmodel.Schedule
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		scanned, err := scanSchedule(r.QueryRow(ctx, sqlGetOwnedSchedule, uuidArg(id), string(owner)))
+		schedule = scanned
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return schedmodel.Schedule{}, schedmodel.ErrNotFound
 	}
@@ -414,10 +545,12 @@ func (s *Store) GetRevision(ctx context.Context, id schedmodel.ScheduleID, numbe
 		usefulness  int64
 		stamp       time.Time
 	)
-	err := s.pool.QueryRow(ctx, sqlGetRevision, uuidArg(id), number).Scan(
-		&identifier, &revision.Number, &zone, &rulesJSON, &instruction,
-		&missed, &overlap, &usefulness, &stamp,
-	)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlGetRevision, uuidArg(id), number).Scan(
+			&identifier, &revision.Number, &zone, &rulesJSON, &instruction,
+			&missed, &overlap, &usefulness, &stamp,
+		)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return schedmodel.Revision{}, schedmodel.ErrNotFound
 	}
@@ -446,20 +579,23 @@ func (s *Store) ListByOwner(ctx context.Context, query schedmodel.OwnerQuery) ([
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, sqlListByOwner, string(query.Owner), limitArg(query.Limit))
-	if err != nil {
-		return nil, wrapStore(err)
-	}
-	defer rows.Close()
 	var out []schedmodel.Schedule
-	for rows.Next() {
-		schedule, err := scanSchedule(rows)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		rows, err := r.Query(ctx, sqlListByOwner, string(query.Owner), limitArg(query.Limit))
 		if err != nil {
-			return nil, wrapStore(err)
+			return err
 		}
-		out = append(out, schedule)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			schedule, scanErr := scanSchedule(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			out = append(out, schedule)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, wrapStore(err)
 	}
 	return out, nil
@@ -471,7 +607,10 @@ func (s *Store) CountActiveByOwner(ctx context.Context, owner schedmodel.OwnerID
 		return 0, err
 	}
 	var count int
-	if err := s.pool.QueryRow(ctx, sqlCountActiveByOwner, string(owner)).Scan(&count); err != nil {
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlCountActiveByOwner, string(owner)).Scan(&count)
+	})
+	if err != nil {
 		return 0, wrapStore(err)
 	}
 	return count, nil
@@ -484,7 +623,10 @@ func (s *Store) CountRevisionsSince(ctx context.Context, owner schedmodel.OwnerI
 		return 0, err
 	}
 	var count int
-	if err := s.pool.QueryRow(ctx, sqlCountRevisionsSince, string(owner), since).Scan(&count); err != nil {
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlCountRevisionsSince, string(owner), since).Scan(&count)
+	})
+	if err != nil {
 		return 0, wrapStore(err)
 	}
 	return count, nil
@@ -509,7 +651,7 @@ func (s *Store) AppendRevision(ctx context.Context, id schedmodel.ScheduleID, re
 	if instruct.err != nil {
 		return faults.Wrap(instruct.err, faults.CategoryInternal, codeRevealDenied, detailRevealDenied)
 	}
-	err = s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err = s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var state string
 		if err := tx.QueryRow(ctx, sqlAppendLock, uuidArg(id)).Scan(&state); err != nil {
 			return err
@@ -546,7 +688,12 @@ func (s *Store) Pause(ctx context.Context, id schedmodel.ScheduleID, owner sched
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	changed, err := s.pool.Exec(ctx, sqlPause, uuidArg(id), string(owner))
+	var changed int64
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		affected, err := r.Exec(ctx, sqlPause, uuidArg(id), string(owner))
+		changed = affected
+		return err
+	})
 	if err != nil {
 		return wrapStore(err)
 	}
@@ -562,7 +709,12 @@ func (s *Store) Resume(ctx context.Context, id schedmodel.ScheduleID, owner sche
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	changed, err := s.pool.Exec(ctx, sqlResume, uuidArg(id), string(owner), newNextDue)
+	var changed int64
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		affected, err := r.Exec(ctx, sqlResume, uuidArg(id), string(owner), newNextDue)
+		changed = affected
+		return err
+	})
 	if err != nil {
 		return wrapStore(err)
 	}
@@ -579,7 +731,7 @@ func (s *Store) Cancel(ctx context.Context, id schedmodel.ScheduleID, owner sche
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, sqlCancel, uuidArg(id), string(owner))
 		if err != nil {
 			return err
@@ -599,7 +751,7 @@ func (s *Store) Complete(ctx context.Context, id schedmodel.ScheduleID) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, sqlComplete, uuidArg(id))
 		if err != nil {
 			return err
@@ -624,7 +776,7 @@ func (s *Store) Fire(ctx context.Context, req schedmodel.FireRequest) (bool, err
 	if req.Occurrence.ScheduleID != req.ScheduleID {
 		return false, faults.New(faults.CategoryValidation, codeRevisionMismatch, detailRevisionMismatch)
 	}
-	err := s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var state string
 		var nextDue time.Time
 		if err := tx.QueryRow(ctx, sqlFireLock, uuidArg(req.ScheduleID)).Scan(&state, &nextDue); err != nil {
@@ -670,20 +822,23 @@ func (s *Store) FindDue(ctx context.Context, dueBy time.Time, limit int) ([]sche
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, sqlFindDue, dueBy, limitArg(limit))
-	if err != nil {
-		return nil, wrapStore(err)
-	}
-	defer rows.Close()
 	var out []schedmodel.Schedule
-	for rows.Next() {
-		schedule, err := scanSchedule(rows)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		rows, err := r.Query(ctx, sqlFindDue, dueBy, limitArg(limit))
 		if err != nil {
-			return nil, wrapStore(err)
+			return err
 		}
-		out = append(out, schedule)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			schedule, scanErr := scanSchedule(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			out = append(out, schedule)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, wrapStore(err)
 	}
 	return out, nil
@@ -697,7 +852,7 @@ func (s *Store) MarkDispatched(ctx context.Context, occurrenceID schedmodel.Sche
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var schedule pgtype.UUID
 		if err := tx.QueryRow(ctx, sqlMarkDispatchedTransition, uuidArg(occurrenceID), at).Scan(&schedule); err != nil {
 			return err
@@ -718,7 +873,7 @@ func (s *Store) MarkSkipped(ctx context.Context, occurrenceID schedmodel.Schedul
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err := s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		var schedule pgtype.UUID
 		if err := tx.QueryRow(ctx, sqlMarkSkippedTransition, uuidArg(occurrenceID), string(reason)).Scan(&schedule); err != nil {
 			return err
@@ -743,7 +898,9 @@ func (s *Store) markFollowUp(ctx context.Context, transitionErr error, occurrenc
 	if reason != nil {
 		var state string
 		var storedReason string
-		err := s.pool.QueryRow(ctx, sqlOccurrenceDetail, uuidArg(occurrenceID)).Scan(&state, &storedReason)
+		err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+			return r.QueryRow(ctx, sqlOccurrenceDetail, uuidArg(occurrenceID)).Scan(&state, &storedReason)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return schedmodel.ErrNotFound
 		}
@@ -757,7 +914,9 @@ func (s *Store) markFollowUp(ctx context.Context, transitionErr error, occurrenc
 		return faults.New(faults.CategoryInternal, codeOccurrenceStale, detailOccurrenceStale)
 	}
 	var state string
-	err := s.pool.QueryRow(ctx, sqlOccurrenceState, uuidArg(occurrenceID)).Scan(&state)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlOccurrenceState, uuidArg(occurrenceID)).Scan(&state)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return schedmodel.ErrNotFound
 	}
@@ -765,7 +924,11 @@ func (s *Store) markFollowUp(ctx context.Context, transitionErr error, occurrenc
 		return wrapStore(err)
 	}
 	if schedmodel.OccurrenceState(state) == schedmodel.OccurrenceDispatched {
-		if _, err := s.pool.Exec(ctx, sqlMarkDispatchedRefresh, uuidArg(occurrenceID), at); err != nil {
+		err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+			_, err := r.Exec(ctx, sqlMarkDispatchedRefresh, uuidArg(occurrenceID), at)
+			return err
+		})
+		if err != nil {
 			return wrapStore(err)
 		}
 		return nil
@@ -780,21 +943,24 @@ func (s *Store) FindRecoverable(ctx context.Context, query schedmodel.RecoveryQu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := s.pool.Query(ctx, sqlFindRecoverable,
-		query.Now.Add(-query.GraceBefore), limitArg(query.Limit))
-	if err != nil {
-		return nil, wrapStore(err)
-	}
-	defer rows.Close()
 	var out []schedmodel.Occurrence
-	for rows.Next() {
-		occurrence, err := scanOccurrence(rows)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		rows, err := r.Query(ctx, sqlFindRecoverable,
+			query.Now.Add(-query.GraceBefore), limitArg(query.Limit))
 		if err != nil {
-			return nil, wrapStore(err)
+			return err
 		}
-		out = append(out, occurrence)
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			occurrence, scanErr := scanOccurrence(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			out = append(out, occurrence)
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, wrapStore(err)
 	}
 	return out, nil
@@ -808,28 +974,31 @@ func (s *Store) OccurrenceStates(ctx context.Context, id schedmodel.ScheduleID) 
 	// An absent schedule has no occurrence ledger: the caller sees the
 	// missing schedule, never an empty history that would read as "all
 	// caught up".
-	var present int
-	if err := s.pool.QueryRow(ctx, sqlScheduleExists, uuidArg(id)).Scan(&present); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, schedmodel.ErrNotFound
-		}
-		return nil, wrapStore(err)
-	}
-	rows, err := s.pool.Query(ctx, sqlOccurrenceStates, uuidArg(id))
-	if err != nil {
-		return nil, wrapStore(err)
-	}
-	defer rows.Close()
 	counts := make(map[schedmodel.OccurrenceState]int)
-	for rows.Next() {
-		var state string
-		var count int
-		if err := rows.Scan(&state, &count); err != nil {
-			return nil, wrapStore(err)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		var present int
+		if err := r.QueryRow(ctx, sqlScheduleExists, uuidArg(id)).Scan(&present); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return schedmodel.ErrNotFound
+			}
+			return err
 		}
-		counts[schedmodel.OccurrenceState(state)] = count
-	}
-	if err := rows.Err(); err != nil {
+		rows, err := r.Query(ctx, sqlOccurrenceStates, uuidArg(id))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var state string
+			var count int
+			if err := rows.Scan(&state, &count); err != nil {
+				return err
+			}
+			counts[schedmodel.OccurrenceState(state)] = count
+		}
+		return rows.Err()
+	})
+	if err != nil {
 		return nil, wrapStore(err)
 	}
 	return counts, nil
@@ -844,7 +1013,7 @@ func (s *Store) RecalculateDue(ctx context.Context, nextDue map[schedmodel.Sched
 		return 0, err
 	}
 	moved := 0
-	err := s.pool.WithTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	err := s.pool.WithTx(s.stampCtx(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		for id, derived := range nextDue {
 			tag, err := tx.Exec(ctx, sqlRecalculateDue, uuidArg(id), derived)
 			if err != nil {
@@ -867,7 +1036,12 @@ func (s *Store) PruneOccurrences(ctx context.Context, before time.Time, limit in
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	removed, err := s.pool.Exec(ctx, sqlPruneOccurrences, before, limitArg(limit))
+	var removed int64
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		affected, err := r.Exec(ctx, sqlPruneOccurrences, before, limitArg(limit))
+		removed = affected
+		return err
+	})
 	if err != nil {
 		return 0, wrapStore(err)
 	}
@@ -881,7 +1055,12 @@ func (s *Store) PruneEnded(ctx context.Context, before time.Time, limit int) (in
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	removed, err := s.pool.Exec(ctx, sqlPruneEnded, before, limitArg(limit))
+	var removed int64
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		affected, err := r.Exec(ctx, sqlPruneEnded, before, limitArg(limit))
+		removed = affected
+		return err
+	})
 	if err != nil {
 		return 0, wrapStore(err)
 	}
@@ -895,7 +1074,12 @@ func (s *Store) DeleteAllByOwner(ctx context.Context, owner schedmodel.OwnerID) 
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	removed, err := s.pool.Exec(ctx, sqlDeleteAllByOwner, string(owner))
+	var removed int64
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		affected, err := r.Exec(ctx, sqlDeleteAllByOwner, string(owner))
+		removed = affected
+		return err
+	})
 	if err != nil {
 		return 0, wrapStore(err)
 	}
@@ -928,7 +1112,9 @@ func (s *Store) revealInstruction(revision schedmodel.Revision) revealedInstruct
 // that matched nothing because the state is wrong: the state-conflict fault.
 func (s *Store) absentOrConflict(ctx context.Context, probeSQL string, args ...any) error {
 	var probe int
-	err := s.pool.QueryRow(ctx, probeSQL, args...).Scan(&probe)
+	err := s.stampTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, probeSQL, args...).Scan(&probe)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return schedmodel.ErrNotFound
 	}

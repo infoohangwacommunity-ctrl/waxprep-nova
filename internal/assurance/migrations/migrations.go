@@ -52,6 +52,7 @@ const (
 	RuleTableUnregistered    = "MIG-TABLE-UNREGISTERED"
 	RuleTableForeign         = "MIG-TABLE-FOREIGN"
 	RuleTableUncovered       = "MIG-TABLE-UNCOVERED"
+	RuleTableStudent         = "MIG-TABLE-STUDENT"
 )
 
 // CheckName is the gate's name in the assurance contract.
@@ -129,6 +130,12 @@ type Options struct {
 	List []persistence.Migration
 	// TableOwnership maps every table to its owning package tree.
 	TableOwnership map[string]string
+	// StudentTables maps every student-related table to the column that
+	// carries its principal ownership (empty for none): the Stage 07 rule
+	// that every student-related table is born with a tenant, an owner
+	// where one exists, and row-level security, enforced against the
+	// approved migrations' SQL rather than remembered by a reviewer.
+	StudentTables map[string]string
 }
 
 // Check runs the migration and table-ownership gate over one repository
@@ -158,6 +165,7 @@ func Check(ctx context.Context, opts Options) gate.CheckResult {
 		compareRegistry(&res, registry, byVersion, order)
 	}
 	checkTableOwnership(&res, opts.Root, opts.List, opts.TableOwnership)
+	checkStudentTables(&res, opts.List, opts.StudentTables)
 
 	sort.Slice(res.Findings, func(i, j int) bool {
 		a, b := res.Findings[i], res.Findings[j]
@@ -366,6 +374,87 @@ func checkTableOwnership(res *gate.CheckResult, root string, list []persistence.
 			Message:  fmt.Sprintf("table %s is listed with owner %s but no migration in the approved list creates it", table, owner),
 		})
 	}
+}
+
+// checkStudentTables enforces the Stage 07 sibling of the ownership rule:
+// every table the contract marks student-related must be born with a tenant
+// column, an owner column where the contract names one, and row-level
+// security with a policy — across the whole of the approved migration list,
+// because a table's walls may arrive in a later step than its columns (the
+// scheduler's tables gained theirs in version 12 after being created in
+// version 2). A table that misses any wall is a finding against the stage
+// that should have built it, not a note for a reviewer to remember.
+func checkStudentTables(res *gate.CheckResult, list []persistence.Migration, studentTables map[string]string) {
+	if len(studentTables) == 0 {
+		return
+	}
+	// Gather each student table's combined SQL across every step that
+	// touches it, then prove the walls exist in the combination.
+	touched := make(map[string]string, len(studentTables))
+	for _, m := range list {
+		for _, table := range tablesInSQL(m.SQL) {
+			if _, student := studentTables[table]; student {
+				touched[table] = touched[table] + "\n" + m.SQL
+			}
+		}
+	}
+	for table, ownerColumn := range studentTables {
+		combined, ok := touched[table]
+		if !ok {
+			res.Findings = append(res.Findings, gate.Finding{
+				Rule:     RuleTableStudent,
+				Severity: gate.SeverityHigh,
+				Message:  fmt.Sprintf("student-related table %s is not touched by any migration in the approved list", table),
+			})
+			continue
+		}
+		if missing := studentTableWalls(table, ownerColumn, combined); len(missing) > 0 {
+			res.Findings = append(res.Findings, gate.Finding{
+				Rule:     RuleTableStudent,
+				Severity: gate.SeverityHigh,
+				Message: fmt.Sprintf("student-related table %s is missing %s: every student-related table is born with a tenant, an owner where one exists, and row-level security",
+					table, strings.Join(missing, ", ")),
+			})
+		}
+	}
+}
+
+// studentTableWalls names the walls a student-related table's combined
+// migration SQL must declare: the tenant column, the owner column when the
+// contract names one, row-level security with its force, and a policy.
+func studentTableWalls(table, ownerColumn, combined string) []string {
+	var missing []string
+	if !columnDeclared(combined, "tenant_id") {
+		missing = append(missing, "its tenant_id column")
+	}
+	if ownerColumn != "" && !columnDeclared(combined, ownerColumn) {
+		missing = append(missing, "its "+ownerColumn+" owner column")
+	}
+	if !strings.Contains(strings.ToUpper(combined), "ENABLE ROW LEVEL SECURITY") {
+		missing = append(missing, "ENABLE ROW LEVEL SECURITY")
+	}
+	if !strings.Contains(strings.ToUpper(combined), "FORCE ROW LEVEL SECURITY") {
+		missing = append(missing, "FORCE ROW LEVEL SECURITY")
+	}
+	if !policyOnTable(combined, table) {
+		missing = append(missing, "a row-level security policy")
+	}
+	return missing
+}
+
+// columnDeclared reports whether the SQL declares the named column in a
+// table definition or a column addition: a word-bounded column name
+// followed by a type token, so an index or policy name that merely
+// contains the word does not satisfy the wall.
+func columnDeclared(sql, column string) bool {
+	pattern := regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(column) + `\s+(uuid|text|bytea|integer|bigint|timestamptz)\b`)
+	return pattern.MatchString(sql)
+}
+
+// policyOnTable reports whether the SQL creates a policy on the table.
+func policyOnTable(sql, table string) bool {
+	pattern := regexp.MustCompile(`(?i)CREATE\s+POLICY\s+\w+\s+ON\s+` + regexp.QuoteMeta(table) + `\b`)
+	return pattern.MatchString(sql)
 }
 
 // runnerBookkeepingTable is the migration runner's own table, created by

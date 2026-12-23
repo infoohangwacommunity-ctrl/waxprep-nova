@@ -35,6 +35,55 @@
       "owner": "internal/jobs",
       "compatibility": "compatible",
       "fingerprint": "1a9069bdbeb3678495eebf080d4f4a1d204451754adeadfa242da634a48f0869"
+    },
+    {
+      "version": 6,
+      "name": "identity-v1-tenants",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "2b8a08960a9344c2f01f7333dfbcd8b7b73746bb124e1f55d4560115b6126452"
+    },
+    {
+      "version": 7,
+      "name": "identity-v2-principals",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "c5104d1ff73b8db051b36e191c40226f05516385131330c2cda27b884310f8f8"
+    },
+    {
+      "version": 8,
+      "name": "identity-v3-external-identities",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "59124a0829c14ecac91e4b76dfa3f86425ee3985148e043d765df877129f4511"
+    },
+    {
+      "version": 9,
+      "name": "identity-v4-sessions",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "36f11961556e2819e8aa3354ae8d186152c64da0db0db0416716240aee5a27cb"
+    },
+    {
+      "version": 10,
+      "name": "identity-v5-memberships-grants",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "6a57f094effdf3d79342982fb7f1f2764e9cb259e22c9b92b8de3dc3fe0a0112"
+    },
+    {
+      "version": 11,
+      "name": "identity-v6-security-events",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "f0cefa353a240ce4ec7ce5271f629f33b12a9210801520e16fb51fafeda7233f"
+    },
+    {
+      "version": 12,
+      "name": "scheduler-v3-tenant-isolation",
+      "owner": "internal/scheduler",
+      "compatibility": "compatible",
+      "fingerprint": "38c4984f2d606a1948c0920c7b27e8c72ee83e3dae6f2a73e989d66e87a198c9"
     }
   ]
 }

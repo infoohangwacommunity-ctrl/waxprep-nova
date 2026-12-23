@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": [
     "format",
     "hygiene",
@@ -89,7 +89,13 @@
     "internal/scheduler/internal/pgstore": "application",
     "internal/scheduler/internal/storetest": "application",
     "internal/scheduler/memstore": "application",
-    "internal/assurance/migrations": "tooling"
+    "internal/assurance/migrations": "tooling",
+    "internal/identity": "application",
+    "internal/identity/internal/identitymodel": "application",
+    "internal/identity/internal/crypt": "application",
+    "internal/identity/internal/pgstore": "application",
+    "internal/identity/internal/storetest": "application",
+    "internal/identity/memstore": "application"
   },
   "coverage": {
     "internal/assurance": 65,
@@ -117,7 +123,13 @@
     "internal/scheduler/internal/pgstore": 80,
     "internal/scheduler/internal/storetest": 66,
     "internal/scheduler/memstore": 85,
-    "internal/assurance/migrations": 85
+    "internal/assurance/migrations": 85,
+    "internal/identity": 55,
+    "internal/identity/internal/identitymodel": 90,
+    "internal/identity/internal/crypt": 90,
+    "internal/identity/internal/pgstore": 55,
+    "internal/identity/internal/storetest": 70,
+    "internal/identity/memstore": 80
   },
   "mutation": {
     "internal/assurance/gate": 65,
@@ -172,13 +184,14 @@
       "internal/assurance/provenance",
       "internal/config",
       "internal/faults",
+      "internal/identity",
+      "internal/jobs",
       "internal/logging",
       "internal/observability",
-      "internal/runtime",
-      "internal/secrets",
       "internal/persistence",
-      "internal/jobs",
-      "internal/scheduler"
+      "internal/runtime",
+      "internal/scheduler",
+      "internal/secrets"
     ],
     "internal/config": [
       "internal/faults"
@@ -266,6 +279,36 @@
     "internal/assurance/migrations": [
       "internal/assurance/gate",
       "internal/persistence"
+    ],
+    "internal/identity": [
+      "internal/faults",
+      "internal/identity/internal/crypt",
+      "internal/identity/internal/identitymodel",
+      "internal/identity/internal/pgstore",
+      "internal/logging",
+      "internal/persistence",
+      "internal/runtime",
+      "internal/secrets"
+    ],
+    "internal/identity/internal/identitymodel": [],
+    "internal/identity/internal/crypt": [
+      "internal/faults",
+      "internal/identity/internal/identitymodel"
+    ],
+    "internal/identity/internal/pgstore": [
+      "internal/faults",
+      "internal/identity/internal/identitymodel",
+      "internal/persistence"
+    ],
+    "internal/identity/internal/storetest": [
+      "internal/faults",
+      "internal/identity/internal/identitymodel",
+      "internal/identity/internal/pgstore",
+      "internal/identity/memstore"
+    ],
+    "internal/identity/memstore": [
+      "internal/faults",
+      "internal/identity/internal/identitymodel"
     ]
   },
   "dependencies": {
@@ -317,6 +360,22 @@
     "schedule_records": "internal/scheduler",
     "schedule_revisions": "internal/scheduler",
     "schedule_occurrences": "internal/scheduler",
-    "waxprep_migrations": "internal/persistence"
+    "waxprep_migrations": "internal/persistence",
+    "tenants": "internal/identity",
+    "principals": "internal/identity",
+    "external_identities": "internal/identity",
+    "sessions": "internal/identity",
+    "memberships": "internal/identity",
+    "access_grants": "internal/identity",
+    "security_events": "internal/identity"
+  },
+  "studentTables": {
+    "schedule_records": "owner",
+    "schedule_revisions": "",
+    "schedule_occurrences": "",
+    "principals": "id",
+    "external_identities": "principal_id",
+    "sessions": "principal_id",
+    "memberships": "principal_id"
   }
 }

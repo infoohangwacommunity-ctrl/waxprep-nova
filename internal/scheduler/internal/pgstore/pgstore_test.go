@@ -89,6 +89,31 @@ func testSettings() persistence.Settings {
 	}
 }
 
+// testStampTenant is the platform tenant's fixed identifier, the same value
+// the identity migrations seed and the scheduler's tenant migration carries
+// as its column default; the value is duplicated here because the identity
+// tree's model is internal to it, and the duplication is honest: a test
+// constant, not a shared contract.
+const testStampTenant = "0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c"
+
+// testStamp is the scheduler service principal's security stamp the tests
+// attach: the platform tenant, a fresh service principal, the service kind.
+// The test pools connect as the provisioning superuser, which row-level
+// security does not bind, so the stamp proves the statement path (every
+// operation runs inside a stamped transaction) while the policies' own walls
+// are proven by the identity suite's non-superuser probes.
+func testStamp() persistence.Stamp {
+	id, err := uuid.NewV7()
+	if err != nil {
+		panic("pgstore tests: minting a service principal failed: " + err.Error())
+	}
+	return persistence.Stamp{
+		TenantID:    testStampTenant,
+		PrincipalID: id.String(),
+		ActorKind:   "service",
+	}
+}
+
 // testLogger builds the shared logger writing to the test's discard stream,
 // so the pool logs through the same constructed channel as production.
 func testLogger(tb testTB) *logging.Logger {
@@ -240,11 +265,11 @@ func TestContractAgainstPostgreSQLStore(t *testing.T) {
 	// same isolation a fresh memory store gives the other run.
 	storetest.RunContract(t, func(t storetest.TB) storetest.StorePair {
 		pool := newTestPool(t)
-		primary, err := New(pool, testAccess())
+		primary, err := New(pool, testAccess(), testStamp())
 		if err != nil {
 			t.Fatalf("construct primary store: %v", err)
 		}
-		peer, err := New(pool, testAccess())
+		peer, err := New(pool, testAccess(), testStamp())
 		if err != nil {
 			t.Fatalf("construct peer store: %v", err)
 		}
@@ -255,7 +280,7 @@ func TestContractAgainstPostgreSQLStore(t *testing.T) {
 // TestNewRejectsMissingPool proves the construction gate: the store owns no
 // connection logic of its own, so a missing pool cannot be guessed.
 func TestNewRejectsMissingPool(t *testing.T) {
-	if _, err := New(nil, testAccess()); err == nil {
+	if _, err := New(nil, testAccess(), testStamp()); err == nil {
 		t.Fatal("the store must reject a nil pool")
 	}
 }
@@ -265,14 +290,17 @@ func TestNewRejectsMissingPool(t *testing.T) {
 // the declared version and name.
 func TestMigrationsAreIdempotent(t *testing.T) {
 	migrations := Migrations()
-	if len(migrations) != 2 {
-		t.Fatalf("the store declares exactly two migrations, got %d", len(migrations))
+	if len(migrations) != 3 {
+		t.Fatalf("the store declares exactly three migrations, got %d", len(migrations))
 	}
 	if migrations[0].Version != 2 || migrations[0].Name != "scheduler-v1" {
 		t.Fatalf("the first migration must be version 2 scheduler-v1, got %d %v", migrations[0].Version, migrations[0].Name)
 	}
 	if migrations[1].Version != 4 || migrations[1].Name != "scheduler-v2-integrity" {
 		t.Fatalf("the second migration must be version 4 scheduler-v2-integrity, got %d %v", migrations[1].Version, migrations[1].Name)
+	}
+	if migrations[2].Version != 12 || migrations[2].Name != "scheduler-v3-tenant-isolation" {
+		t.Fatalf("the third migration must be version 12 scheduler-v3-tenant-isolation, got %d %v", migrations[2].Version, migrations[2].Name)
 	}
 	dsn := createTestDatabase(t)
 	ctx := context.Background()
@@ -306,7 +334,7 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 // revealed bytes.
 func TestRevealRoundTripPersistsExactInstruction(t *testing.T) {
 	pool := newTestPool(t)
-	store, err := New(pool, testAccess())
+	store, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -356,7 +384,7 @@ func TestRevealRoundTripPersistsExactInstruction(t *testing.T) {
 // cannot write a redaction marker or an empty guess instead.
 func TestRevealDeniedFailsClosed(t *testing.T) {
 	pool := newTestPool(t)
-	store, err := New(pool, nil)
+	store, err := New(pool, nil, testStamp())
 	if err != nil {
 		t.Fatalf("new without access must construct (the door is closed at reveal time): %v", err)
 	}
@@ -387,7 +415,7 @@ func TestRevealDeniedFailsClosed(t *testing.T) {
 // on when it derives the next due from stored rules.
 func TestRealRulesRoundTrip(t *testing.T) {
 	pool := newTestPool(t)
-	store, err := New(pool, testAccess())
+	store, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -472,7 +500,7 @@ func TestRealRulesRoundTrip(t *testing.T) {
 // by hand with a future version, and the revision read refuses it.
 func TestUnreadableStoredRulesVersion(t *testing.T) {
 	pool := newTestPool(t)
-	store, err := New(pool, testAccess())
+	store, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new: %v", err)
 	}
@@ -503,11 +531,11 @@ func TestUnreadableStoredRulesVersion(t *testing.T) {
 // exactly one transaction wins the row lock.
 func TestFireRaceBetweenTwoStores(t *testing.T) {
 	pool := newTestPool(t)
-	primary, err := New(pool, testAccess())
+	primary, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new primary: %v", err)
 	}
-	peer, err := New(pool, testAccess())
+	peer, err := New(pool, testAccess(), testStamp())
 	if err != nil {
 		t.Fatalf("new peer: %v", err)
 	}
