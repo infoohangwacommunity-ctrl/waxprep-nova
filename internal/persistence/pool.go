@@ -18,7 +18,10 @@ package persistence
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -43,6 +46,8 @@ const (
 	codeStopped         = "PERSIST-STOPPED"
 	codeStartState      = "PERSIST-START-STATE"
 	codeTxFailed        = "PERSIST-TX-FAULT"
+	codeTLSRequired     = "PERSIST-TLS-REQUIRED"
+	codeStopExceeded    = "PERSIST-STOP-EXCEEDED"
 )
 
 // Fault details, fixed technical strings that never carry values.
@@ -57,8 +62,11 @@ const (
 	detailStartState      = "start was called on a pool that already started or was stopped"
 	detailStopped         = "the pool was stopped; no further statements run on it"
 	detailTxFailed        = "the transaction could not be begun or committed"
+	detailTLSRequired     = "production requires a connection that verifies the server's identity: sslmode=verify-full, or a root certificate the driver upgrades to it; anything weaker stops startup"
+	detailStopExceeded    = "closing the pool did not finish within the shutdown budget; connections were still held when the deadline ended"
 
 	// Report details, fixed technical strings.
+
 	detailReportNotStarted  = "pool not started"
 	detailReportUnreachable = "pool unreachable"
 	detailReportReady       = "pool reachable"
@@ -79,6 +87,23 @@ func Requirement() secrets.Requirement {
 	return secrets.Requirement{Name: DatabaseRequirementName, Consumer: Consumer}
 }
 
+// MigratorConsumer is the fixed secrets consumer name for the migration
+// release step: the credential that may change table design, distinct from
+// the application's row-level credential.
+const MigratorConsumer = "migrator"
+
+// MigratorRequirementName is the credential requirement whose secret
+// material is the migration release step's connection URL.
+const MigratorRequirementName = "database-migration-url"
+
+// MigratorRequirement returns the credential requirement the migration
+// release step consumes: the same shape as the application's requirement,
+// with its own consumer, so the two database users are provisioned and
+// audited separately.
+func MigratorRequirement() secrets.Requirement {
+	return secrets.Requirement{Name: MigratorRequirementName, Consumer: MigratorConsumer}
+}
+
 // Settings is the validated pool configuration. It is a value: the composition
 // root maps it from the configuration once, and the pool never re-reads the
 // environment.
@@ -93,6 +118,40 @@ type Settings struct {
 	MaxConnLifetime time.Duration
 	// MaxConnIdleTime bounds how long an unused connection may live.
 	MaxConnIdleTime time.Duration
+	// StatementTimeout bounds one query on every pool connection, the
+	// Stage 06 default of five seconds unless the deployment tunes it.
+	StatementTimeout time.Duration
+	// LockTimeout bounds how long one statement waits for a row lock,
+	// the Stage 06 default of two seconds.
+	LockTimeout time.Duration
+	// IdleTxTimeout bounds how long a transaction may sit idle before
+	// the server cancels its session, the Stage 06 default of ten
+	// seconds.
+	IdleTxTimeout time.Duration
+	// MigrationStatementTimeout bounds one migration statement while the
+	// runner holds the schema lock; DDL deserves a budget of its own,
+	// far above the query default.
+	MigrationStatementTimeout time.Duration
+	// MigrationLockTimeout bounds how long the migration runner waits
+	// for its own locks, above the query default for the same reason.
+	MigrationLockTimeout time.Duration
+	// RequireVerifiedTLS refuses to start unless every connection the
+	// configuration can open verifies the server's identity. The
+	// composition root derives it from the validated environment;
+	// production sets it, development does not.
+	RequireVerifiedTLS bool
+	// MigrationMode selects what Start does with the migration list: apply
+	// pending steps (auto) or verify the database's history and
+	// compatibility without changing anything (verify). Production
+	// applications verify — table design belongs to the migration release
+	// step and its own credential — while development pools keep the
+	// apply-at-start behaviour. The empty mode is auto.
+	MigrationMode MigrationMode
+	// CredentialName is the secrets requirement this pool consumes. Empty
+	// is the application's requirement; the migration release step sets
+	// the migrator's own requirement, so the two database users stay
+	// separate credentials end to end.
+	CredentialName string
 }
 
 // Validate proves the settings are internally consistent. A pool built from
@@ -102,6 +161,18 @@ func (s Settings) Validate() error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
 	}
 	if s.ConnectTimeout <= 0 || s.MaxConnLifetime <= 0 || s.MaxConnIdleTime <= 0 {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
+	}
+	// The Stage 06 limits are settings, not ambient defaults: an unset
+	// budget is an unbounded query, so validation refuses it here rather
+	// than discovering it on the first stuck statement.
+	if s.StatementTimeout <= 0 || s.LockTimeout <= 0 || s.IdleTxTimeout <= 0 {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
+	}
+	if s.MigrationStatementTimeout <= 0 || s.MigrationLockTimeout <= 0 {
+		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
+	}
+	if !s.MigrationMode.Valid() {
 		return faults.New(faults.CategoryConfiguration, codeInvalidSettings, detailInvalidSettings)
 	}
 	return nil
@@ -153,9 +224,11 @@ const poolName = "persistence"
 // Name returns the component's stable diagnostic name.
 func (p *Pool) Name() string { return poolName }
 
-// Start connects the pool and applies the migrations. A failed Start owns its
-// own cleanup: the pool is closed before the error returns, so no connection
-// is leaked by a failed start.
+// Start connects the pool and runs the migration step the settings select:
+// applying pending migrations, or verifying the database's history and
+// compatibility without changing anything. A failed Start owns its own
+// cleanup: the pool is closed before the error returns, so no connection is
+// leaked by a failed start.
 func (p *Pool) Start(ctx context.Context) error {
 	p.mu.Lock()
 	if p.started || p.stopped {
@@ -164,7 +237,11 @@ func (p *Pool) Start(ctx context.Context) error {
 	}
 	p.mu.Unlock()
 
-	secret, err := p.scope.Secret(DatabaseRequirementName)
+	credentialName := p.settings.CredentialName
+	if credentialName == "" {
+		credentialName = DatabaseRequirementName
+	}
+	secret, err := p.scope.Secret(credentialName)
 	if err != nil {
 		return faults.Wrap(err, faults.CategoryDependency, codeSecretMissing, detailSecretMissing)
 	}
@@ -175,6 +252,22 @@ func (p *Pool) Start(ctx context.Context) error {
 		if parseErr != nil {
 			return parseErr
 		}
+		// The Stage 06 transport rule, enforced before a single
+		// connection exists: when the deployment requires a verified
+		// connection, every configuration the URL can open — the
+		// primary and every fallback — must verify the server's
+		// identity, so a weaker sslmode or a plaintext fallback stops
+		// startup instead of quietly carrying production data.
+		if p.settings.RequireVerifiedTLS {
+			if tlsErr := verifyServerIdentity(cfg); tlsErr != nil {
+				return tlsErr
+			}
+		}
+		applyStatementLimits(cfg.ConnConfig, statementLimits{
+			statement: p.settings.StatementTimeout,
+			lock:      p.settings.LockTimeout,
+			idleTx:    p.settings.IdleTxTimeout,
+		})
 		cfg.MinConns = p.settings.MinConns
 		cfg.MaxConns = p.settings.MaxConns
 		cfg.MaxConnLifetime = p.settings.MaxConnLifetime
@@ -188,6 +281,13 @@ func (p *Pool) Start(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
+		// A fault the callback returned — the TLS refusal — is already
+		// classified and passes through with its own identity; only the
+		// driver's parse and dial failures become connect faults.
+		var fault *faults.Fault
+		if errors.As(err, &fault) {
+			return err
+		}
 		return faults.Wrap(err, faults.CategoryDependency, codeConnectFailed, detailConnectFailed)
 	}
 
@@ -208,7 +308,16 @@ func (p *Pool) Start(ctx context.Context) error {
 	p.started = true
 	p.mu.Unlock()
 
-	if err := runMigrations(ctx, pool, p.migrations); err != nil {
+	if err := runMigrations(ctx, pool, p.migrations, statementLimits{
+		statement: p.settings.MigrationStatementTimeout,
+		lock:      p.settings.MigrationLockTimeout,
+		idleTx:    p.settings.IdleTxTimeout,
+		pool: migrationRestore{
+			statement: p.settings.StatementTimeout,
+			lock:      p.settings.LockTimeout,
+			idleTx:    p.settings.IdleTxTimeout,
+		},
+	}, p.settings.MigrationMode); err != nil {
 		p.mu.Lock()
 		p.pool = nil
 		p.started = false
@@ -241,8 +350,14 @@ func (p *Pool) Report(ctx context.Context) runtime.Report {
 	return runtime.Report{Ready: true, Detail: detailReportReady}
 }
 
-// Stop closes the pool. It is idempotent: stopping a never-started or
-// already-stopped pool succeeds.
+// Stop closes the pool within the caller's budget. It is idempotent:
+// stopping a never-started or already-stopped pool succeeds. Closing waits
+// for every acquired connection to come home, so a stuck query would hold
+// the whole shutdown hostage; instead the close runs to its own completion
+// in the background while Stop answers the deadline honestly — on time,
+// with the held-connection counts reported and a shutdown fault returned,
+// because a pool that ignored its budget is exactly the failure the
+// lifecycle rules exist to prevent.
 func (p *Pool) Stop(ctx context.Context) error {
 	p.mu.Lock()
 	pool := p.pool
@@ -250,14 +365,104 @@ func (p *Pool) Stop(ctx context.Context) error {
 	p.started = false
 	p.stopped = true
 	p.mu.Unlock()
-	if pool != nil {
+	if pool == nil {
+		return nil
+	}
+	closed := make(chan struct{})
+	go func() {
 		pool.Close()
-		p.logger.Info(ctx, "pool stopped")
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		p.logger.Info(ctx, eventPoolStopped)
+		return nil
+	case <-ctx.Done():
+		stat := pool.Stat()
+		p.logger.Warn(ctx, eventPoolStopExceeded,
+			slog.Int64("total_conns", int64(stat.TotalConns())),
+			slog.Int64("idle_conns", int64(stat.IdleConns())),
+			slog.Int64("acquired_conns", int64(stat.AcquiredConns())),
+		)
+		return faults.Wrap(ctx.Err(), faults.CategoryShutdown, codeStopExceeded, detailStopExceeded)
+	}
+}
+
+// Event names for the pool's own lifecycle log records, fixed technical
+// identifiers.
+const (
+	eventPoolStopped      = "pool stopped"
+	eventPoolStopExceeded = "pool close exceeded the stop budget"
+)
+
+// statementLimits is one connection's time budgets, in the form the server
+// accepts: milliseconds.
+type statementLimits struct {
+	statement time.Duration
+	lock      time.Duration
+	idleTx    time.Duration
+	// pool carries the budgets to restore on the migration connection
+	// when the run ends, so the runner never leaks its generous DDL
+	// budgets back into the pool.
+	pool migrationRestore
+}
+
+// migrationRestore is the pool-level budget set to put back.
+type migrationRestore struct {
+	statement time.Duration
+	lock      time.Duration
+	idleTx    time.Duration
+}
+
+// statementMillis renders one budget the way the server's time-based
+// settings accept it, as an integer of milliseconds.
+func statementMillis(d time.Duration) string {
+	return strconv.FormatInt(d.Milliseconds(), 10)
+}
+
+// applyStatementLimits installs the query, lock-wait and idle-transaction
+// budgets on one connection configuration, so every connection the pool
+// can open carries them from its first statement: no query or lock wait
+// runs unbounded, and no transaction sits idle past its budget.
+func applyStatementLimits(cfg *pgx.ConnConfig, limits statementLimits) {
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = make(map[string]string)
+	}
+	cfg.RuntimeParams["statement_timeout"] = statementMillis(limits.statement)
+	cfg.RuntimeParams["lock_timeout"] = statementMillis(limits.lock)
+	cfg.RuntimeParams["idle_in_transaction_session_timeout"] = statementMillis(limits.idleTx)
+}
+
+// verifyServerIdentity proves every connection configuration the parsed
+// URL can open verifies the server's identity: the primary TLS
+// configuration must perform full certificate verification, and so must
+// every fallback — a plaintext or verification-free fallback is exactly the
+// weak path the rule exists to close. The driver's own semantics decide
+// what each sslmode produces; this reads the result rather than
+// re-deriving it.
+func verifyServerIdentity(cfg *pgxpool.Config) error {
+	if !verifiesIdentity(cfg.ConnConfig.TLSConfig) {
+		return faults.New(faults.CategoryConfiguration, codeTLSRequired, detailTLSRequired)
+	}
+	for _, fallback := range cfg.ConnConfig.Fallbacks {
+		if !verifiesIdentity(fallback.TLSConfig) {
+			return faults.New(faults.CategoryConfiguration, codeTLSRequired, detailTLSRequired)
+		}
 	}
 	return nil
 }
 
-// Exec runs one statement outside an explicit transaction.
+// verifiesIdentity reports whether one TLS configuration performs full
+// verification of the server's certificate chain and name: present, and
+// not skipping verification. A nil configuration is no TLS at all; an
+// InsecureSkipVerify configuration encrypts but proves nothing.
+func verifiesIdentity(tlsConfig *tls.Config) bool {
+	return tlsConfig != nil && !tlsConfig.InsecureSkipVerify
+}
+
+// Exec runs one statement outside an explicit transaction. A database
+// error is translated into the shared fault model here, once, so callers
+// never classify driver errors by inspecting them.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
 	pool, err := p.current()
 	if err != nil {
@@ -265,7 +470,7 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (int64, error)
 	}
 	tag, err := pool.Exec(ctx, sql, args...)
 	if err != nil {
-		return 0, err
+		return 0, Translate(err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -280,19 +485,25 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 }
 
 // Query runs a multi-row statement outside an explicit transaction. The
-// caller closes the rows.
+// caller closes the rows; a database error is translated once here, while
+// row-scan errors stay the caller's own.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	pool, err := p.current()
 	if err != nil {
 		return nil, err
 	}
-	return pool.Query(ctx, sql, args...)
+	rows, err := pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, Translate(err)
+	}
+	return rows, nil
 }
 
 // WithTx runs fn inside one transaction: the transaction is begun, rolled
 // back on any error or panic, and committed when fn succeeds. The callback's
-// own error is returned unwrapped, so its fault classification survives; only
-// the begin and commit mechanics are classified here.
+// own error is returned unwrapped, so its fault classification survives; the
+// begin and commit mechanics are translated when the database named the
+// failure and classified as transaction faults otherwise.
 func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
 	pool, err := p.current()
 	if err != nil {
@@ -300,7 +511,7 @@ func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.T
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return faults.Wrap(err, faults.CategoryDependency, codeTxFailed, detailTxFailed)
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
 	}
 	committed := false
 	defer func() {
@@ -312,10 +523,97 @@ func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.T
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return faults.Wrap(err, faults.CategoryDependency, codeTxFailed, detailTxFailed)
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
 	}
 	committed = true
 	return nil
+}
+
+// Runner is the shared interface for something that can run SQL: the pool
+// itself satisfies it, and so does the transaction adapter WithRunnerTx
+// hands out. It is the one agreed way a business operation passes its
+// transaction visibly to every store taking part in it — the Stage 06 rule
+// that makes a save spanning two owners possible without either owner
+// touching the other's tables: the operation owns the transaction, hands
+// each owner the Runner, and each owner runs only its own statements
+// through it.
+type Runner interface {
+	// Exec runs one statement and returns the affected-row count.
+	Exec(ctx context.Context, sql string, args ...any) (int64, error)
+	// QueryRow runs one row-returning statement; the row's error surfaces
+	// at Scan.
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	// Query runs a multi-row statement; the caller closes the rows.
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// The pool is the Runner outside any explicit transaction.
+var _ Runner = (*Pool)(nil)
+
+// WithRunnerTx runs fn inside one transaction whose statement surface is
+// the shared Runner: the transaction is begun, rolled back on any error or
+// panic, and committed when fn succeeds, exactly like WithTx, while fn
+// receives the transaction as the same interface the pool itself
+// implements — so a store written against Runner works unchanged over
+// either. The callback's own error is returned unwrapped; only the begin
+// and commit mechanics are classified here.
+func (p *Pool) WithRunnerTx(ctx context.Context, fn func(ctx context.Context, r Runner) error) error {
+	pool, err := p.current()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if err := fn(ctx, txRunner{tx: tx}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
+	}
+	committed = true
+	return nil
+}
+
+// txRunner adapts one transaction to the shared Runner interface: the
+// affected-row count the interface promises is the command tag's own
+// count, and the row and rows surfaces are the transaction's own.
+type txRunner struct {
+	tx pgx.Tx
+}
+
+// The transaction adapter is the Runner inside one transaction.
+var _ Runner = txRunner{}
+
+// Exec runs one statement inside the transaction.
+func (r txRunner) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+	tag, err := r.tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return 0, Translate(err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// QueryRow runs one row-returning statement inside the transaction.
+func (r txRunner) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return r.tx.QueryRow(ctx, sql, args...)
+}
+
+// Query runs a multi-row statement inside the transaction; the caller
+// closes the rows.
+func (r txRunner) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	rows, err := r.tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, Translate(err)
+	}
+	return rows, nil
 }
 
 // Ping proves the pool can reach the database within the caller's budget.

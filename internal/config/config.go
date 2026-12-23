@@ -243,6 +243,37 @@ type Scheduler struct {
 	PreviewCount int
 }
 
+// Database holds the connection and migration budgets the pool installs on
+// every connection it can open: the Stage 06 limits that keep one stuck
+// query from holding a connection indefinitely, and the migration runner's
+// own generous DDL budgets. Every field parses and validates even when
+// background execution is disabled, so a bad value can never hide behind a
+// disabled section.
+type Database struct {
+	// StatementTimeout bounds one query on every pool connection.
+	StatementTimeout time.Duration
+	// LockTimeout bounds how long one statement waits for a row lock.
+	LockTimeout time.Duration
+	// IdleTxTimeout bounds how long a transaction may sit idle before the
+	// server cancels its session.
+	IdleTxTimeout time.Duration
+	// MigrationStatementTimeout bounds one migration statement while the
+	// runner holds the schema lock.
+	MigrationStatementTimeout time.Duration
+	// MigrationLockTimeout bounds how long the migration runner waits for
+	// its own locks.
+	MigrationLockTimeout time.Duration
+	// Migrations selects what the application does with the migration list
+	// at start: "verify" checks the database's history and compatibility
+	// without changing anything — the production rule, where table design
+	// belongs to the migration release step — while "auto" applies pending
+	// migrations at start, the development behaviour. An empty value is
+	// resolved from the environment: production verifies, development
+	// applies. The token is validated, and production additionally refuses
+	// "auto".
+	Migrations string
+}
+
 // Provenance holds the provenance boundary configuration, following the
 // small single-field section precedent of Health.
 type Provenance struct {
@@ -284,6 +315,7 @@ type Config struct {
 	lifecycle  Lifecycle
 	background Background
 	scheduler  Scheduler
+	database   Database
 	provenance Provenance
 	secrets    Secrets
 
@@ -379,6 +411,9 @@ func (c *Config) Background() Background {
 // Scheduler returns the schedule service configuration.
 func (c *Config) Scheduler() Scheduler { return c.scheduler }
 
+// Database returns the validated database budget configuration.
+func (c *Config) Database() Database { return c.database }
+
 // ProvenanceAccessFile returns the owner-governed reveal allow list's path,
 // cleaned to a relative path below the process working directory.
 func (c *Config) ProvenanceAccessFile() string { return c.provenance.AccessFile }
@@ -411,6 +446,8 @@ func (c *Config) Summary() string {
 		fmt.Sprintf("lifecycle=startup_timeout=%s drain_timeout=%s stop_timeout=%s",
 			c.lifecycle.StartupTimeout, c.lifecycle.DrainTimeout, c.lifecycle.StopTimeout),
 		fmt.Sprintf("%s slots=%d queues=%d", background, c.background.Slots, len(c.background.Queues)),
+		fmt.Sprintf("database=statement_timeout=%s lock_timeout=%s idle_tx_timeout=%s",
+			c.database.StatementTimeout, c.database.LockTimeout, c.database.IdleTxTimeout),
 	}
 	return strings.Join(lines, lineSeparator)
 }

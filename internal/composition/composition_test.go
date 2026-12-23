@@ -1925,12 +1925,51 @@ func TestBackgroundSettingsMappings(t *testing.T) {
 		t.Errorf("the mapped engine settings must validate: %v", err)
 	}
 
-	pool := persistenceSettings(bg)
+	pool := persistenceSettings(bg, config.Database{
+		StatementTimeout:          5 * time.Second,
+		LockTimeout:               2 * time.Second,
+		IdleTxTimeout:             10 * time.Second,
+		MigrationStatementTimeout: 10 * time.Minute,
+		MigrationLockTimeout:      30 * time.Second,
+	}, config.EnvironmentDevelopment)
 	if pool.MinConns != 1 {
 		t.Errorf("pool min connections = %d, want the fixed floor 1", pool.MinConns)
 	}
 	if want := int32(bg.Slots)*2 + 1; pool.MaxConns != want {
 		t.Errorf("pool max connections = %d, want slots*2+1 = %d", pool.MaxConns, want)
+	}
+	if pool.StatementTimeout != 5*time.Second || pool.LockTimeout != 2*time.Second || pool.IdleTxTimeout != 10*time.Second {
+		t.Errorf("pool statement budgets drifted from the configuration: %+v", pool)
+	}
+	if pool.MigrationStatementTimeout != 10*time.Minute || pool.MigrationLockTimeout != 30*time.Second {
+		t.Errorf("pool migration budgets drifted from the configuration: %+v", pool)
+	}
+	if pool.RequireVerifiedTLS {
+		t.Errorf("development must not require a verified connection: %+v", pool)
+	}
+	production := persistenceSettings(bg, config.Database{
+		StatementTimeout:          5 * time.Second,
+		LockTimeout:               2 * time.Second,
+		IdleTxTimeout:             10 * time.Second,
+		MigrationStatementTimeout: 10 * time.Minute,
+		MigrationLockTimeout:      30 * time.Second,
+	}, config.EnvironmentProduction)
+	if !production.RequireVerifiedTLS {
+		t.Errorf("production must require a verified connection: %+v", production)
+	}
+	if pool.MigrationMode != persistence.MigrationModeAuto {
+		t.Errorf("the unset migration token must map to the pool's auto mode, got %q", pool.MigrationMode)
+	}
+	verify := persistenceSettings(bg, config.Database{
+		StatementTimeout:          5 * time.Second,
+		LockTimeout:               2 * time.Second,
+		IdleTxTimeout:             10 * time.Second,
+		MigrationStatementTimeout: 10 * time.Minute,
+		MigrationLockTimeout:      30 * time.Second,
+		Migrations:                "verify",
+	}, config.EnvironmentDevelopment)
+	if verify.MigrationMode != persistence.MigrationModeVerify {
+		t.Errorf("the verify migration token must map to the pool's verify mode, got %q", verify.MigrationMode)
 	}
 	if pool.ConnectTimeout != 5*time.Second || pool.MaxConnLifetime != 30*time.Minute || pool.MaxConnIdleTime != 5*time.Minute {
 		t.Errorf("pool budgets = (%s, %s, %s), want the fixed (5s, 30m, 5m)",
@@ -1961,14 +2000,23 @@ func TestBackgroundSettingsMappings(t *testing.T) {
 		t.Errorf("the mapped scheduler settings must validate: %v", err)
 	}
 
-	migrations := append(jobs.Migrations(), scheduler.Migrations()...)
+	// The merged history is version-ascending across owners with expected
+	// gaps between their steps: jobs owns 1 and 3, scheduler owns 2 and 4.
+	// Every step carries its owner, name, compatibility and SQL, because
+	// the history check and the registry gate both read them.
+	migrations := Migrations()
+	if migrations[0].Version != 1 {
+		t.Errorf("the merged history must start at version 1, got %d", migrations[0].Version)
+	}
+	previous := 0
 	for i, migration := range migrations {
-		if migration.Version != i+1 {
-			t.Errorf("migration %d carries version %d, want the strictly ascending %d", i, migration.Version, i+1)
+		if migration.Version <= previous {
+			t.Errorf("migration %d carries version %d, want strictly above %d", i, migration.Version, previous)
 		}
-		if migration.Name == "" || migration.SQL == "" {
-			t.Errorf("migration %d must carry a name and SQL, got %+v", i, migration)
+		if migration.Owner == "" || migration.Name == "" || migration.SQL == "" || !migration.Compatibility.Valid() {
+			t.Errorf("migration %d must carry its owner, name, compatibility and SQL, got %+v", i, migration)
 		}
+		previous = migration.Version
 	}
 	// The combined list must also survive the pool's own construction, which
 	// validates the migration history; the pool is never started, so no
@@ -2020,11 +2068,16 @@ var dbCounter atomic.Int64
 // mapping test's pool construction row uses; the construction is expected
 // to fail on the nil scope, which proves the migration list validated first.
 var migrationsPlaceholderPoolSettings = persistence.Settings{
-	MinConns:        1,
-	MaxConns:        2,
-	ConnectTimeout:  time.Second,
-	MaxConnLifetime: time.Minute,
-	MaxConnIdleTime: time.Minute,
+	MinConns:                  1,
+	MaxConns:                  2,
+	ConnectTimeout:            time.Second,
+	MaxConnLifetime:           time.Minute,
+	MaxConnIdleTime:           time.Minute,
+	StatementTimeout:          10 * time.Second,
+	LockTimeout:               10 * time.Second,
+	IdleTxTimeout:             30 * time.Second,
+	MigrationStatementTimeout: 30 * time.Second,
+	MigrationLockTimeout:      10 * time.Second,
 }
 
 // turnHarness builds the real engine-backed dispatcher over the jobs

@@ -53,11 +53,16 @@ func now() time.Time { return time.Now().UTC() }
 // testSettings are pool settings tuned for tests: small, fast and bounded.
 func testSettings() persistence.Settings {
 	return persistence.Settings{
-		MinConns:        1,
-		MaxConns:        4,
-		ConnectTimeout:  3 * time.Second,
-		MaxConnLifetime: 30 * time.Minute,
-		MaxConnIdleTime: 5 * time.Minute,
+		MinConns:                  1,
+		MaxConns:                  4,
+		ConnectTimeout:            3 * time.Second,
+		MaxConnLifetime:           30 * time.Minute,
+		MaxConnIdleTime:           5 * time.Minute,
+		StatementTimeout:          10 * time.Second,
+		LockTimeout:               10 * time.Second,
+		IdleTxTimeout:             30 * time.Second,
+		MigrationStatementTimeout: 30 * time.Second,
+		MigrationLockTimeout:      10 * time.Second,
 	}
 }
 
@@ -344,6 +349,8 @@ func TestConcurrencyPartialIndexHoldsAcrossInstances(t *testing.T) {
 	const key = "raw-index-owner"
 	running := newJob(t, jobmodel.Kind("index-alpha"), jobmodel.Queue("index"), "index-running", 1, key)
 	running.State = jobmodel.StateRunning
+	running.LeaseOwner = jobmodel.WorkerID("raw-index-worker")
+	running.LeaseExpiresAt = now().Add(time.Minute)
 	if _, err := store.pool.Exec(ctx, `INSERT INTO job_records (`+jobColumns+`)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
         $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,
@@ -359,6 +366,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
 	}
 	duplicate := newJob(t, jobmodel.Kind("index-alpha"), jobmodel.Queue("index"), "index-duplicate", 3, key)
 	duplicate.State = jobmodel.StateRunning
+	duplicate.LeaseOwner = jobmodel.WorkerID("raw-index-worker")
+	duplicate.LeaseExpiresAt = now().Add(time.Minute)
 	_, err := store.pool.Exec(ctx, `INSERT INTO job_records (`+jobColumns+`)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
         $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)`,

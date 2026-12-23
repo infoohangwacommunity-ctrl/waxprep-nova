@@ -72,6 +72,13 @@ const (
 	envNameSchedOwnerChanges = "WAXPREP_SCHEDULER_MAX_OWNER_CHANGES_PER_DAY"
 	envNameSchedPreview      = "WAXPREP_SCHEDULER_PREVIEW_COUNT"
 
+	envNameDbStatement   = "WAXPREP_DATABASE_STATEMENT_TIMEOUT"
+	envNameDbLock        = "WAXPREP_DATABASE_LOCK_TIMEOUT"
+	envNameDbIdleTx      = "WAXPREP_DATABASE_IDLE_TRANSACTION_TIMEOUT"
+	envNameDbMigrateStmt = "WAXPREP_DATABASE_MIGRATION_STATEMENT_TIMEOUT"
+	envNameDbMigrateLock = "WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT"
+	envNameDbMigrations  = "WAXPREP_DATABASE_MIGRATIONS"
+
 	envNameProvenanceAccess = "WAXPREP_PROVENANCE_ACCESS_FILE"
 
 	// envNameSecretFileRoot sits deliberately outside the reserved
@@ -98,6 +105,13 @@ const (
 const (
 	schemeHTTP  = "http"
 	schemeHTTPS = "https"
+)
+
+// Migration mode tokens: the declared vocabulary of
+// WAXPREP_DATABASE_MIGRATIONS.
+const (
+	migrationTokenAuto   = "auto"
+	migrationTokenVerify = "verify"
 )
 
 // Fault codes emitted by Load. They extend the stable CFG- vocabulary of
@@ -163,8 +177,27 @@ const (
 	defaultSchedulerSpread        = 5 * time.Second
 	defaultSchedulerOwnerChanges  = 50
 	defaultSchedulerPreviewCount  = 3
-	defaultProvenanceAccessFile   = ".wax/provenance-access.json"
-	defaultSecretsFileRoot        = "secrets"
+
+	// Database budget defaults, the Stage 06 decision: five seconds per
+	// query, two seconds per lock wait and ten seconds for an idle
+	// transaction — measured starting points, tunable per deployment —
+	// with the migration runner's own far larger DDL budgets. The
+	// defaults are deliberately finite: no query or lock wait runs
+	// unbounded by accident.
+	defaultDatabaseStatement   = 5 * time.Second
+	defaultDatabaseLock        = 2 * time.Second
+	defaultDatabaseIdleTx      = 10 * time.Second
+	defaultDatabaseMigrateStmt = 10 * time.Minute
+	defaultDatabaseMigrateLock = 30 * time.Second
+
+	// The migration mode itself has no default value: an empty setting is
+	// resolved from the environment in the cross-field rules, production
+	// verifying and development applying, so neither environment can
+	// inherit the other's rule silently.
+	defaultDatabaseMigrations = ""
+
+	defaultProvenanceAccessFile = ".wax/provenance-access.json"
+	defaultSecretsFileRoot      = "secrets"
 )
 
 // defaultQueueName is the name of the shared lane every job kind lands in
@@ -242,6 +275,21 @@ const (
 	maxSchedulerSpread        = 5 * time.Minute
 )
 
+// Database budget bounds: generous in both directions, but finite, because
+// every unbounded budget is a stuck-connection budget.
+const (
+	minDatabaseStatement   = 100 * time.Millisecond
+	maxDatabaseStatement   = time.Hour
+	minDatabaseLock        = 10 * time.Millisecond
+	maxDatabaseLock        = time.Hour
+	minDatabaseIdleTx      = time.Second
+	maxDatabaseIdleTx      = time.Hour
+	minDatabaseMigrateStmt = time.Second
+	maxDatabaseMigrateStmt = 24 * time.Hour
+	minDatabaseMigrateLock = 10 * time.Millisecond
+	maxDatabaseMigrateLock = time.Hour
+)
+
 // Small technical separators, named so no inline literal carries meaning.
 const (
 	pairSeparator      = "="
@@ -315,6 +363,14 @@ func newBuilder() *builder {
 				RecoveryBatch:         defaultSchedulerBatch,
 				MaxOwnerChangesPerDay: defaultSchedulerOwnerChanges,
 				PreviewCount:          defaultSchedulerPreviewCount,
+			},
+			database: Database{
+				StatementTimeout:          defaultDatabaseStatement,
+				LockTimeout:               defaultDatabaseLock,
+				IdleTxTimeout:             defaultDatabaseIdleTx,
+				MigrationStatementTimeout: defaultDatabaseMigrateStmt,
+				MigrationLockTimeout:      defaultDatabaseMigrateLock,
+				Migrations:                defaultDatabaseMigrations,
 			},
 			provenance: Provenance{
 				AccessFile: defaultProvenanceAccessFile,
@@ -406,6 +462,23 @@ func (b *builder) apply(key, value string) error {
 		return b.applyIntSetting(envNameSchedOwnerChanges, value, minSchedulerOwnerChanges, maxSchedulerOwnerChanges, &b.cfg.scheduler.MaxOwnerChangesPerDay)
 	case envNameSchedPreview:
 		return b.applyIntSetting(envNameSchedPreview, value, minSchedulerPreviewCount, maxSchedulerPreviewCount, &b.cfg.scheduler.PreviewCount)
+	case envNameDbStatement:
+		return b.applyDurationSetting(envNameDbStatement, value, maxDatabaseStatement, &b.cfg.database.StatementTimeout)
+	case envNameDbLock:
+		return b.applyDurationSetting(envNameDbLock, value, maxDatabaseLock, &b.cfg.database.LockTimeout)
+	case envNameDbIdleTx:
+		return b.applyDurationSetting(envNameDbIdleTx, value, maxDatabaseIdleTx, &b.cfg.database.IdleTxTimeout)
+	case envNameDbMigrateStmt:
+		return b.applyDurationSetting(envNameDbMigrateStmt, value, maxDatabaseMigrateStmt, &b.cfg.database.MigrationStatementTimeout)
+	case envNameDbMigrateLock:
+		return b.applyDurationSetting(envNameDbMigrateLock, value, maxDatabaseMigrateLock, &b.cfg.database.MigrationLockTimeout)
+	case envNameDbMigrations:
+		if value != migrationTokenAuto && value != migrationTokenVerify {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameDbMigrations, "must be one of "+migrationTokenAuto+" or "+migrationTokenVerify))
+		}
+		b.cfg.database.Migrations = value
+		return nil
 	case envNameProvenanceAccess:
 		return b.applyProvenanceAccessFile(value)
 	case envNameSecretFileRoot:
@@ -665,6 +738,16 @@ func (b *builder) validate() error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
 			settingDetail(envNameTelEndpoint, "must use https unless "+envNameTelInsecure+" is true"))
 	}
+	// The migration mode resolves from the environment when unset, so
+	// production verifies and development applies without either
+	// inheriting the other's rule; an explicit token stands as parsed.
+	if b.cfg.database.Migrations == "" {
+		if b.cfg.env == EnvironmentProduction {
+			b.cfg.database.Migrations = migrationTokenVerify
+		} else {
+			b.cfg.database.Migrations = migrationTokenAuto
+		}
+	}
 	// The background lease discipline holds without any special-casing on
 	// the enabled flag: a worker whose heartbeat or drain reserve reaches the
 	// lease cannot honour its own recovery promises, the defaults satisfy
@@ -684,6 +767,14 @@ func (b *builder) validate() error {
 	}
 	if telemetry.Insecure {
 		return faults.New(faults.CategoryConfiguration, codeProdRestriction, settingDetail(envNameTelInsecure, "must be false in production"))
+	}
+	// The production database rule: the running application never changes
+	// table design. Migrations are the release step's job, run with the
+	// migrator credential, so an explicit auto mode in production is a
+	// configuration fault rather than a permission the app quietly holds.
+	if b.cfg.database.Migrations == migrationTokenAuto {
+		return faults.New(faults.CategoryConfiguration, codeProdRestriction,
+			settingDetail(envNameDbMigrations, "must be "+migrationTokenVerify+" in production; the migration release step applies migrations"))
 	}
 	return nil
 }

@@ -76,11 +76,16 @@ var dbCounter atomic.Int64
 // testSettings are pool settings tuned for tests: small, fast and bounded.
 func testSettings() persistence.Settings {
 	return persistence.Settings{
-		MinConns:        1,
-		MaxConns:        4,
-		ConnectTimeout:  3 * time.Second,
-		MaxConnLifetime: 30 * time.Minute,
-		MaxConnIdleTime: 5 * time.Minute,
+		MinConns:                  1,
+		MaxConns:                  4,
+		ConnectTimeout:            3 * time.Second,
+		MaxConnLifetime:           30 * time.Minute,
+		MaxConnIdleTime:           5 * time.Minute,
+		StatementTimeout:          10 * time.Second,
+		LockTimeout:               10 * time.Second,
+		IdleTxTimeout:             30 * time.Second,
+		MigrationStatementTimeout: 30 * time.Second,
+		MigrationLockTimeout:      10 * time.Second,
 	}
 }
 
@@ -183,10 +188,11 @@ func testScope(tb testTB, dsn string) *secrets.Scope {
 // job store's step first in production. Each test owns a fresh database, so
 // its history begins here.
 func testMigrations() []persistence.Migration {
-	return []persistence.Migration{
-		{Version: 1, Name: "pgstore-test-base", SQL: "SELECT 1"},
-		Migrations()[0],
-	}
+	list := append([]persistence.Migration{{
+		Version: 1, Name: "pgstore-test-base", Owner: "internal/scheduler-tests",
+		Compatibility: persistence.CompatibilityCompatible, SQL: "SELECT 1",
+	}}, Migrations()...)
+	return list
 }
 
 // newTestPool constructs a started pool over a fresh database with this
@@ -259,11 +265,14 @@ func TestNewRejectsMissingPool(t *testing.T) {
 // the declared version and name.
 func TestMigrationsAreIdempotent(t *testing.T) {
 	migrations := Migrations()
-	if len(migrations) != 1 {
-		t.Fatalf("the store declares exactly one migration, got %d", len(migrations))
+	if len(migrations) != 2 {
+		t.Fatalf("the store declares exactly two migrations, got %d", len(migrations))
 	}
 	if migrations[0].Version != 2 || migrations[0].Name != "scheduler-v1" {
-		t.Fatalf("the migration must be version 2 scheduler-v1, got %d %v", migrations[0].Version, migrations[0].Name)
+		t.Fatalf("the first migration must be version 2 scheduler-v1, got %d %v", migrations[0].Version, migrations[0].Name)
+	}
+	if migrations[1].Version != 4 || migrations[1].Name != "scheduler-v2-integrity" {
+		t.Fatalf("the second migration must be version 4 scheduler-v2-integrity, got %d %v", migrations[1].Version, migrations[1].Name)
 	}
 	dsn := createTestDatabase(t)
 	ctx := context.Background()

@@ -23,12 +23,14 @@ package composition
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -508,8 +510,8 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// in the ascending version order the migration runner enforces. A
 	// non-nil pool is registered before the error is inspected; Stop of
 	// an unstarted pool is defined to succeed.
-	pool, err := b.newPersistence(persistenceSettings(cfg.Background()), scope, logger,
-		append(jobs.Migrations(), scheduler.Migrations()...))
+	pool, err := b.newPersistence(persistenceSettings(cfg.Background(), cfg.Database(), cfg.Env()), scope, logger,
+		Migrations())
 	if pool != nil {
 		releases.push("persistence", pool.Stop)
 	}
@@ -738,21 +740,215 @@ func databaseRequirement() secrets.Requirement {
 	return requirement
 }
 
-// persistenceSettings maps the background configuration onto the pool's
-// settings. MinConns stays the fixed warm-connection floor; MaxConns grows
-// with the worker slot count — every slot can hold one claim connection
-// while the loops keep a little headroom (slots*2+1) — and the connect
-// timeout and connection lifetimes are the fixed conservative budgets
-// declared above: infrastructure policy, not deployment tuning.
-func persistenceSettings(bg config.Background) persistence.Settings {
+// persistenceSettings maps the background and database configurations onto
+// the pool's settings. MinConns stays the fixed warm-connection floor;
+// MaxConns grows with the worker slot count — every slot can hold one claim
+// connection while the loops keep a little headroom (slots*2+1) — and the
+// connect timeout and connection lifetimes are the fixed conservative
+// budgets declared above: infrastructure policy, not deployment tuning. The
+// Stage 06 statement, lock-wait, idle-transaction and migration budgets come
+// from the database section, and the transport rule follows the
+// environment: production requires a connection that verifies the server's
+// identity, development does not.
+// migrateModeToken mirrors the configuration's verified migration token
+// onto the pool's mode type; the token is already validated by the
+// configuration, so this mapping is total by construction.
+const migrateModeToken = "verify"
+
+func persistenceSettings(bg config.Background, db config.Database, env config.Environment) persistence.Settings {
+	mode := persistence.MigrationModeAuto
+	if db.Migrations == migrateModeToken {
+		mode = persistence.MigrationModeVerify
+	}
 	return persistence.Settings{
-		MinConns:        poolMinConns,
-		MaxConns:        int32(bg.Slots)*poolConnsPerSlot + poolConnsHeadroom,
-		ConnectTimeout:  poolConnectTimeout,
-		MaxConnLifetime: poolConnLifetime,
-		MaxConnIdleTime: poolConnIdleLifetime,
+		MinConns:                  poolMinConns,
+		MaxConns:                  int32(bg.Slots)*poolConnsPerSlot + poolConnsHeadroom,
+		ConnectTimeout:            poolConnectTimeout,
+		MaxConnLifetime:           poolConnLifetime,
+		MaxConnIdleTime:           poolConnIdleLifetime,
+		StatementTimeout:          db.StatementTimeout,
+		LockTimeout:               db.LockTimeout,
+		IdleTxTimeout:             db.IdleTxTimeout,
+		MigrationStatementTimeout: db.MigrationStatementTimeout,
+		MigrationLockTimeout:      db.MigrationLockTimeout,
+		RequireVerifiedTLS:        env == config.EnvironmentProduction,
+		MigrationMode:             mode,
 	}
 }
+
+// migratorRequirement completes the release step's credential requirement
+// with its file location, mirroring the application pool's requirement: the
+// production file source resolves it under the configured secrets root by
+// the credential's own name, and the development environment source ignores
+// the location, so one requirement value serves both policies.
+func migratorRequirement() secrets.Requirement {
+	requirement := persistence.MigratorRequirement()
+	requirement.File = persistence.MigratorRequirementName
+	return requirement
+}
+
+// Migrations returns the approved migration list: every owner's declared
+// steps merged into one version-ascending history, which the migration
+// runner then validates — strictly ascending, no duplicates — so two owners
+// that pick the same version fail construction loudly instead of
+// interleaving their history. The application pool and the migration
+// release step consume this one list, so the two can never disagree about
+// what the database should look like.
+func Migrations() []persistence.Migration {
+	merged := append(jobs.Migrations(), scheduler.Migrations()...)
+	slices.SortFunc(merged, func(a, b persistence.Migration) int {
+		return cmp.Compare(a.Version, b.Version)
+	})
+	return merged
+}
+
+// migrateBuilders names the concrete constructors the migration release
+// step calls, following the root's builders precedent: production always
+// uses the real constructors, and the test path substitutes hostile ones.
+type migrateBuilders struct {
+	newLogger      func(slog.Level, io.Writer) (*logging.Logger, error)
+	newVault       func(context.Context, secrets.Source, secrets.Policy, ...secrets.Requirement) (*secrets.Vault, error)
+	newPersistence func(persistence.Settings, *secrets.Scope, *logging.Logger, []persistence.Migration) (*persistence.Pool, error)
+}
+
+// defaultMigrateBuilders is the release step's approved construction plan.
+func defaultMigrateBuilders() migrateBuilders {
+	return migrateBuilders{
+		newLogger:      logging.New,
+		newVault:       secrets.Resolve,
+		newPersistence: persistence.New,
+	}
+}
+
+// validate proves the release step's plan is complete before any step runs.
+func (b migrateBuilders) validate() error {
+	switch {
+	case b.newLogger == nil:
+		return faults.New(faults.CategoryInternal, codeMissingLogger, detailMissingLogger)
+	case b.newVault == nil:
+		return faults.New(faults.CategoryInternal, codeMissingVault, detailMissingVault)
+	case b.newPersistence == nil:
+		return faults.New(faults.CategoryInternal, codeMissingPool, detailMissingPool)
+	default:
+		return nil
+	}
+}
+
+// MigrateSettings is the migration release step's input: the validated
+// configuration and the log destination, the same shape as Settings so the
+// step's ownership of inputs stays identical to the application root's.
+type MigrateSettings struct {
+	// Config is the validated configuration.
+	Config *config.Config
+	// LogWriter is the diagnostics destination, owned by the executable.
+	LogWriter io.Writer
+}
+
+// migratorSettings maps the configuration onto the release step's pool:
+// always the applying mode — applying is the step's entire job — with the
+// migration budgets, the small fixed connection shape a release step needs,
+// and the environment's transport rule.
+func migratorSettings(db config.Database, env config.Environment) persistence.Settings {
+	return persistence.Settings{
+		MinConns:                  poolMinConns,
+		MaxConns:                  poolConnsHeadroom,
+		ConnectTimeout:            poolConnectTimeout,
+		MaxConnLifetime:           poolConnLifetime,
+		MaxConnIdleTime:           poolConnIdleLifetime,
+		StatementTimeout:          db.StatementTimeout,
+		LockTimeout:               db.LockTimeout,
+		IdleTxTimeout:             db.IdleTxTimeout,
+		MigrationStatementTimeout: db.MigrationStatementTimeout,
+		MigrationLockTimeout:      db.MigrationLockTimeout,
+		RequireVerifiedTLS:        env == config.EnvironmentProduction,
+		MigrationMode:             persistence.MigrationModeAuto,
+		CredentialName:            persistence.MigratorRequirementName,
+	}
+}
+
+// RunMigrations is the migration release step the waxprep migrate command
+// runs: it resolves the migrator credential — its own database user, whose
+// permission to change table design is the whole point of being separate —
+// applies the approved migration list, and closes the pool within the
+// stop budget. It constructs nothing else: no engine, no scheduler, no
+// runtime, because the release step owns schema changes and nothing else.
+func RunMigrations(ctx context.Context, s MigrateSettings) error {
+	return runMigrationsStep(ctx, s, defaultMigrateBuilders())
+}
+
+// runMigrationsStep is the release step's construction path, shared by
+// production and the hostile constructor tests.
+func runMigrationsStep(ctx context.Context, s MigrateSettings, b migrateBuilders) error {
+	if err := b.validate(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return contextFault(err)
+	}
+	if s.Config == nil {
+		return faults.New(faults.CategoryConfiguration, codeNilConfig, detailNilConfig)
+	}
+	if s.LogWriter == nil {
+		return faults.New(faults.CategoryConfiguration, codeNilWriter, detailNilWriter)
+	}
+	cfg := s.Config
+
+	logger, err := b.newLoggerForStep(s.LogWriter)
+	if err != nil {
+		return err
+	}
+
+	acquisitionPolicy := secrets.PolicyFor(cfg.Env())
+	vault, err := b.newVault(ctx, secretsSource(cfg.SecretFileRoot(), acquisitionPolicy), acquisitionPolicy, migratorRequirement())
+	if vault != nil {
+		defer vault.Close()
+	}
+	if err != nil {
+		return err
+	}
+	if vault == nil {
+		return faults.New(faults.CategoryInternal, codeMissingVault, detailMissingVault)
+	}
+	scope, err := vault.For(persistence.MigratorConsumer)
+	if err != nil {
+		return err
+	}
+
+	pool, err := b.newPersistence(migratorSettings(cfg.Database(), cfg.Env()), scope, logger, Migrations())
+	if pool != nil {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), cfg.Lifecycle().StopTimeout)
+			defer cancel()
+			if err := pool.Stop(ctx); err != nil {
+				logger.Warn(ctx, eventMigrateStopExceeded, slog.Any("fault", err))
+			}
+		}()
+	}
+	if err != nil {
+		return err
+	}
+	if pool == nil {
+		return faults.New(faults.CategoryInternal, codeMissingPool, detailMissingPool)
+	}
+	if err := pool.Start(ctx); err != nil {
+		return err
+	}
+	logger.Info(ctx, eventMigrationsApplied)
+	return nil
+}
+
+// newLoggerForStep builds the release step's logger over the executable's
+// destination.
+func (b migrateBuilders) newLoggerForStep(w io.Writer) (*logging.Logger, error) {
+	return b.newLogger(slog.LevelInfo, w)
+}
+
+// Event names for the release step's log records, fixed technical
+// identifiers.
+const (
+	eventMigrationsApplied   = "migrations applied"
+	eventMigrateStopExceeded = "migration step pool close exceeded the stop budget"
+)
 
 // backgroundJobsSettings maps the background configuration onto the
 // engine's settings, converting the configured queue names into the

@@ -236,7 +236,7 @@ SET next_due = $2, updated_at = now()
 WHERE id = $1 AND state = 'active' AND next_due <> $2`
 
 	sqlPruneOccurrences = `DELETE FROM schedule_occurrences
-WHERE id IN (SELECT id FROM schedule_occurrences WHERE created_at < $1 LIMIT $2)`
+WHERE id IN (SELECT id FROM schedule_occurrences WHERE created_at < $1 AND state IN ('dispatched','skipped') LIMIT $2)`
 
 	sqlPruneEnded = `DELETE FROM schedule_records
 WHERE id IN (SELECT id FROM schedule_records
@@ -269,13 +269,56 @@ func New(pool *persistence.Pool, access *provenance.Access) (*Store, error) {
 	return &Store{pool: pool, access: access}, nil
 }
 
-// Migrations returns this store's one schema step, version 2, applied by the
-// pool's migration runner as part of the composition root's approved list.
+// Migrations returns this store's two schema steps — versions 2 and 4 —
+// applied by the pool's migration runner as part of the composition root's
+// approved list. Version 2 creates the tables and their indexes; version 4
+// adds the integrity constraints. The owner is this stage's package tree
+// and the compatibility is declared,
+// so the history and the registry both carry them.
 func Migrations() []persistence.Migration {
 	return []persistence.Migration{
-		{Version: 2, Name: "scheduler-v1", SQL: migrationSchedulerV1},
+		{
+			Version:       2,
+			Name:          "scheduler-v1",
+			Owner:         ownerScheduler,
+			SQL:           migrationSchedulerV1,
+			Compatibility: persistence.CompatibilityCompatible,
+		},
+		{
+			Version:       4,
+			Name:          "scheduler-v2-integrity",
+			Owner:         ownerScheduler,
+			SQL:           migrationSchedulerV2,
+			Compatibility: persistence.CompatibilityCompatible,
+		},
 	}
 }
+
+// migrationSchedulerV2 is the Stage 06 integrity step: the schedule
+// tables' technical vocabularies and invariants become database rules —
+// states, policies, non-negative counts, a skipped occurrence's declared
+// reason — and every occurrence must point at a revision that exists.
+// Cleanup becomes finished-only: the prune index is replaced by a partial
+// index over the states cleanup may remove, matching the store's own
+// prune statement, so a long-stuck recorded occurrence can never be
+// silently deleted while it still waits for its handoff or recovery.
+// Compatible: the columns and statements older code uses are unchanged.
+const migrationSchedulerV2 = `ALTER TABLE schedule_records ADD CONSTRAINT schedule_records_state CHECK (state IN ('active','paused','completed','cancelled'));
+ALTER TABLE schedule_records ADD CONSTRAINT schedule_records_revision CHECK (revision_number >= 1);
+ALTER TABLE schedule_records ADD CONSTRAINT schedule_records_counts CHECK (fired_count >= 0 AND skipped_count >= 0);
+ALTER TABLE schedule_revisions ADD CONSTRAINT schedule_revisions_number CHECK (number >= 1);
+ALTER TABLE schedule_revisions ADD CONSTRAINT schedule_revisions_missed_policy CHECK (missed_policy IN ('run-once-late','skip','run-all'));
+ALTER TABLE schedule_revisions ADD CONSTRAINT schedule_revisions_overlap_policy CHECK (overlap_policy IN ('skip','queue-one','allow'));
+ALTER TABLE schedule_revisions ADD CONSTRAINT schedule_revisions_usefulness CHECK (usefulness_interval >= 0);
+ALTER TABLE schedule_occurrences ADD CONSTRAINT schedule_occurrences_state CHECK (state IN ('recorded','dispatched','skipped'));
+ALTER TABLE schedule_occurrences ADD CONSTRAINT schedule_occurrences_skip_reason CHECK ((state = 'skipped' AND skip_reason IN ('usefulness-window','downtime-policy','overlap-policy','schedule-ended')) OR (state <> 'skipped' AND skip_reason = ''));
+ALTER TABLE schedule_occurrences ADD CONSTRAINT schedule_occurrences_revision FOREIGN KEY (schedule_id, revision_number) REFERENCES schedule_revisions (schedule_id, number);
+DROP INDEX schedule_occurrences_prune;
+CREATE INDEX schedule_occurrences_prune ON schedule_occurrences (created_at) WHERE state IN ('dispatched','skipped');`
+
+// ownerScheduler is the migration owner identity of the scheduling tree,
+// the package path its tables belong to.
+const ownerScheduler = "internal/scheduler"
 
 // Create stores a new schedule and its first revision in one transaction:
 // the pair is visible completely or not at all. The revision's instruction is
@@ -1074,10 +1117,11 @@ func isUniqueOn(err error, constraint string) bool {
 }
 
 // wrapStore passes the schedmodel sentinels, the caller's cancellation and
-// every already-classified fault through verbatim, and wraps every other
-// failure as a dependency fault with a fixed technical detail; the
-// underlying error stays reachable through Unwrap only, never through the
-// rendered text.
+// every already-classified fault through verbatim, translates
+// database-named failures through the persistence table (the one place
+// SQLSTATEs become the shared fault model), and wraps every other failure
+// as a dependency fault with a fixed technical detail; the underlying error
+// stays reachable through Unwrap only, never through the rendered text.
 func wrapStore(err error) error {
 	if err == nil {
 		return nil
@@ -1094,6 +1138,9 @@ func wrapStore(err error) error {
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if translated := persistence.Translate(err); translated != err {
+		return translated
 	}
 	return faults.Wrap(err, faults.CategoryDependency, codeStoreFault, detailStoreFault)
 }

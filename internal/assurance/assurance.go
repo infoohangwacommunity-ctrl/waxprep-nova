@@ -10,7 +10,9 @@ import (
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/gate"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/hardcoding"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/migrations"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/testevidence"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/composition"
 )
 
 // ModulePath is the module this repository builds.
@@ -92,6 +94,7 @@ func RunSourceGates(ctx context.Context, opts RunOptions) ([]gate.CheckResult, e
 		CheckArchitecture(ctx, opts.Root, ModulePath, cfg),
 		CheckHardcoding(ctx, opts.Root, cfg),
 		CheckAssets(ctx, opts.Root, cfg),
+		CheckMigrations(ctx, opts.Root, cfg),
 		CheckBuild(ctx, opts.Root, opts.GoBinary),
 	}
 	// The workflow audit only applies when workflows exist.
@@ -99,6 +102,22 @@ func RunSourceGates(ctx context.Context, opts RunOptions) ([]gate.CheckResult, e
 		results = append(results, CheckWorkflow(ctx, opts.Root))
 	}
 	return results, nil
+}
+
+// CheckMigrations runs the Stage 06 migration and table-ownership gate:
+// the checked-in registry is compared against the composition root's own
+// approved migration list — the one list the application pool and the
+// migration release step both consume — and every named SQL constant in
+// the repository is checked against the ownership contract.
+func CheckMigrations(ctx context.Context, root string, cfg *Config) gate.CheckResult {
+	if cfg == nil {
+		return migrations.Check(ctx, migrations.Options{Root: root})
+	}
+	return migrations.Check(ctx, migrations.Options{
+		Root:           root,
+		List:           composition.Migrations(),
+		TableOwnership: cfg.TableOwnershipMap(),
+	})
 }
 
 // RunAllGates runs everything CI runs except mutation (nightly only): the

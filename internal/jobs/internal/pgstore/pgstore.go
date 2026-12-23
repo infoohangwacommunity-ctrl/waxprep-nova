@@ -16,9 +16,13 @@
 // unique index enforces the concurrency-key hold across servers, and its
 // unique violation during a claim is treated as "no job this tick" rather
 // than an error; every state change matches the caller's fence; lease expiry
-// is judged by the database clock. The jobmodel sentinels are returned
-// verbatim; unexpected database failures are wrapped as JOBS-STORE-FAULT
-// with the cause reachable only through Unwrap.
+// is judged by the database clock. Lease recovery locks its candidates with
+// FOR UPDATE SKIP LOCKED and re-checks state and lease expiry in the outer
+// update, so a worker that completes or renews a lapsed job while the
+// reaper runs is never reset: the reaper either skips the worker's locked
+// row or re-reads the row's new version and leaves it alone. The jobmodel
+// sentinels are returned verbatim; unexpected database failures are wrapped
+// as JOBS-STORE-FAULT with the cause reachable only through Unwrap.
 package pgstore
 
 import (
@@ -175,11 +179,13 @@ WHERE id = $1 AND state IN ('failed', 'uncertain')`
     WHERE state = 'running' AND lease_expires_at < now()
     ORDER BY lease_expires_at, id
     LIMIT $1::int
+    FOR UPDATE SKIP LOCKED
 )
 UPDATE job_records
 SET state = 'uncertain', fence = fence + 1, lease_owner = '',
     lease_expires_at = 'epoch', updated_at = now()
 WHERE id IN (SELECT id FROM lapsed)
+  AND state = 'running' AND lease_expires_at < now()
   AND effect_safety = 'once-only' AND effect_started = true`
 
 	sqlRecoverSafe = `WITH lapsed AS (
@@ -187,11 +193,13 @@ WHERE id IN (SELECT id FROM lapsed)
     WHERE state = 'running' AND lease_expires_at < now()
     ORDER BY lease_expires_at, id
     LIMIT $1::int
+    FOR UPDATE SKIP LOCKED
 )
 UPDATE job_records
 SET state = 'pending', fence = fence + 1, lease_owner = '',
     lease_expires_at = 'epoch', updated_at = now()
 WHERE id IN (SELECT id FROM lapsed)
+  AND state = 'running' AND lease_expires_at < now()
   AND (effect_safety IN ('repeatable', 'keyed') OR effect_started = false)`
 
 	sqlDepth = `SELECT queue, count(*) FROM job_records
@@ -207,13 +215,25 @@ WHERE state = 'pending' AND ($1::text[] = '{}' OR queue = ANY($1))`
     SELECT 1 FROM job_records
     WHERE concurrency_key = $1 AND state IN ('pending', 'running'))`
 
+	// sqlPrune deletes finished records past the retention cutoff. The
+	// candidates are locked with FOR UPDATE SKIP LOCKED and the outer
+	// DELETE re-checks both the state and the cutoff on the row version
+	// it actually deletes, so a record someone requeued (failed →
+	// pending, updated_at = now) between the candidate read and the
+	// delete's row-lock acquisition survives — the same discipline the
+	// recovery statements carry, closing the last statement with an
+	// unlocked snapshot-read-then-write shape.
 	sqlPrune = `WITH doomed AS (
     SELECT id FROM job_records
     WHERE state IN ('succeeded', 'failed', 'cancelled', 'expired')
       AND updated_at < $1
     LIMIT $2::int
+    FOR UPDATE SKIP LOCKED
 )
-DELETE FROM job_records WHERE id IN (SELECT id FROM doomed)`
+DELETE FROM job_records
+WHERE id IN (SELECT id FROM doomed)
+  AND state IN ('succeeded', 'failed', 'cancelled', 'expired')
+  AND updated_at < $1`
 
 	sqlDeleteAll = `DELETE FROM job_records`
 
@@ -240,13 +260,77 @@ func New(pool *persistence.Pool) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
-// Migrations returns this store's one schema step, version 1, applied by the
-// pool's migration runner as part of the composition root's approved list.
+// Migrations returns this store's three schema steps — versions 1, 3 and 5 —
+// applied by the pool's migration runner as part of the composition root's
+// approved list. Each step is a named declaration of the distinct
+// persistence.Migration type, the sanctioned shape for a technical table;
+// this function only assembles them, so the steps stay individually named,
+// reviewable constants.
 func Migrations() []persistence.Migration {
-	return []persistence.Migration{
-		{Version: 1, Name: "jobs-v1", SQL: migrationJobsV1},
-	}
+	return []persistence.Migration{migrationJobsStepV1, migrationJobsStepV2, migrationJobsStepV3}
 }
+
+// The store's schema steps, one named declaration per step: version 1
+// creates the tables, version 3 adds the integrity constraints and version 5
+// adds the claim index. The owner is this stage's package tree and the
+// compatibility is declared, so the history and the registry both carry them.
+var (
+	migrationJobsStepV1 = persistence.Migration{
+		Version:       1,
+		Name:          "jobs-v1",
+		Owner:         ownerJobs,
+		SQL:           migrationJobsV1,
+		Compatibility: persistence.CompatibilityCompatible,
+	}
+	migrationJobsStepV2 = persistence.Migration{
+		Version:       3,
+		Name:          "jobs-v2-integrity",
+		Owner:         ownerJobs,
+		SQL:           migrationJobsV2,
+		Compatibility: persistence.CompatibilityCompatible,
+	}
+	migrationJobsStepV3 = persistence.Migration{
+		Version:       5,
+		Name:          "jobs-v3-claim-index",
+		Owner:         ownerJobs,
+		SQL:           migrationJobsV3,
+		Compatibility: persistence.CompatibilityCompatible,
+		Concurrent:    true,
+	}
+)
+
+// migrationJobsV3 is the Stage 06 performance step, measured at one million
+// rows: the claim's queue-set condition defeats the (queue, priority,
+// run_at) index's ordering, so the planner falls back to a sequential scan
+// and a forty-seven-megabyte external-merge sort for LIMIT 1. The claim's
+// own index leads with the claim's own order — priority descending, run_at
+// ascending, pending only — and answers the queue set as a filter, taking
+// the measured claim from 527ms to 0.079ms at one million rows. The index
+// builds concurrently, outside any transaction, because the table it
+// indexes is live; an interrupted build heals on the next run.
+const migrationJobsV3 = `CREATE INDEX CONCURRENTLY IF NOT EXISTS job_records_claim_order
+ON job_records (priority DESC, run_at)
+WHERE state = 'pending';`
+
+// migrationJobsV2 is the Stage 06 integrity step: the job tables' technical
+// vocabularies and invariants become database rules, so a code mistake
+// cannot store an impossible state, a negative count, a running job with
+// no lease owner, or an attempt row outside the declared outcomes. The
+// high-churn job table also gets evidence-based automatic-cleanup tuning:
+// the default scale factors would let twenty percent dead tuples
+// accumulate on a queue-shaped table before vacuum runs. Compatible: the
+// columns and statements older code uses are unchanged.
+const migrationJobsV2 = `ALTER TABLE job_records ADD CONSTRAINT job_records_state CHECK (state IN ('pending','running','succeeded','failed','cancelled','expired','uncertain'));
+ALTER TABLE job_records ADD CONSTRAINT job_records_effect_safety CHECK (effect_safety IN ('repeatable','keyed','once-only'));
+ALTER TABLE job_records ADD CONSTRAINT job_records_counts CHECK (attempts >= 0 AND snoozes >= 0 AND refunds >= 0 AND fence >= 0 AND max_attempts >= 1 AND payload_version >= 1);
+ALTER TABLE job_records ADD CONSTRAINT job_records_running_leased CHECK (state <> 'running' OR lease_owner <> '');
+ALTER TABLE job_attempts ADD CONSTRAINT job_attempts_attempt CHECK (attempt >= 1);
+ALTER TABLE job_attempts ADD CONSTRAINT job_attempts_outcome CHECK (outcome IN ('succeeded','retried','failed','snoozed','cancelled','timed-out'));
+ALTER TABLE job_records SET (autovacuum_vacuum_scale_factor = 0.05, autovacuum_analyze_scale_factor = 0.02);`
+
+// ownerJobs is the migration owner identity of the background-execution
+// tree, the package path its tables belong to.
+const ownerJobs = "internal/jobs"
 
 // Enqueue stores a pending job. A record with the same (kind, idempotency
 // key) and an identical payload is absorbed as a no-op; the same key with a
@@ -491,6 +575,10 @@ func (s *Store) Requeue(ctx context.Context, id jobmodel.JobID, faultCode string
 // raising the fence and clearing the lease either way, judged by the
 // database clock. Both classes are decided in one transaction: the unsafe
 // pass runs first, so the safe pass never sees the rows it already moved.
+// Each pass locks its candidates with FOR UPDATE SKIP LOCKED inside its
+// candidate list and re-checks state and lease expiry in the outer update,
+// so a worker holding or having just committed a completion or renewal for
+// the same row can never have its write undone by the reaper.
 func (s *Store) RecoverLapsed(ctx context.Context, req jobmodel.RecoverRequest) (int, int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
@@ -828,10 +916,13 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == codePGUniqueViolation
 }
 
-// wrapStore passes the jobmodel sentinels and the caller's context
-// cancellation through verbatim, and wraps every other failure as a
-// dependency fault with a fixed technical detail; the underlying error
-// stays reachable through Unwrap only, never through the rendered text.
+// wrapStore passes the jobmodel sentinels, the caller's context
+// cancellation and every already-classified fault through verbatim,
+// translates database-named failures through the persistence table (the
+// one place SQLSTATEs become the shared fault model), and wraps every other
+// failure as a dependency fault with a fixed technical detail; the
+// underlying error stays reachable through Unwrap only, never through the
+// rendered text.
 func wrapStore(err error) error {
 	if err == nil {
 		return nil
@@ -842,8 +933,15 @@ func wrapStore(err error) error {
 		errors.Is(err, jobmodel.ErrAlreadyFinal) {
 		return err
 	}
+	var fault *faults.Fault
+	if errors.As(err, &fault) {
+		return err
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if translated := persistence.Translate(err); translated != err {
+		return translated
 	}
 	return faults.Wrap(err, faults.CategoryDependency, codeStoreFault, detailStoreFault)
 }

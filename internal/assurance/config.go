@@ -26,11 +26,12 @@ import (
 )
 
 // SchemaVersion is the assurance configuration schema this package reads.
-// Schema 4 (Stage 04) added the required internalDependencies policy map: a
+// Schema 4 (Stage 04) added the required internalDependencies policy map;
+// schema 5 (Stage 06) added the required tableOwnership contract: a
 // required field added to a live contract is an incompatible change, so the
 // version bumps and the ratchet's typed base-branch tolerance covers
-// exactly one case — a base branch still carrying schema 3.
-const SchemaVersion = 4
+// exactly one case — a base branch still carrying the previous schema.
+const SchemaVersion = 5
 
 // profileRegistry is a distinct named type: the declared technical
 // vocabulary of package classifications.
@@ -80,6 +81,11 @@ type Config struct {
 	// TransportPackages are packages allowed to reference the opaque
 	// ProviderRequest transport edge (the model gateway, Stage 09).
 	TransportPackages []string `json:"transportPackages"`
+	// TableOwnership maps every database table to the package tree that
+	// owns it — the ownership contract the Stage 06 migration gate enforces:
+	// SQL naming another owner's table fails the build. The keys are table
+	// names, the values are module-relative package paths.
+	TableOwnership map[string]string `json:"tableOwnership"`
 	// InternalDependencies is the explicit internal dependency policy: it
 	// maps every classified package directory to exactly the classified
 	// packages its production code is permitted to import directly. An
@@ -197,6 +203,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("embeds[%q]: package is not classified", dir)
 		}
 	}
+	if err := c.validateTableOwnership(); err != nil {
+		return err
+	}
 	if err := c.validateInternalDependencies(); err != nil {
 		return err
 	}
@@ -247,6 +256,31 @@ func (c *Config) Validate() error {
 // suiteCI is the suite name whose membership must mirror requiredChecks, so
 // the ordinary pull-request aggregate and the named suite cannot disagree.
 const suiteCI = "ci"
+
+// validateTableOwnership enforces the ownership contract's own shape:
+// every table names a classified owning package tree, and no entry is
+// blank. The migration gate enforces the policy against the repository's
+// SQL; this validates the declaration itself.
+func (c *Config) validateTableOwnership() error {
+	if c.TableOwnership == nil {
+		return errors.New("tableOwnership must not be empty: declare every table's owning package tree")
+	}
+	for table, owner := range c.TableOwnership {
+		if table == "" || owner == "" {
+			return errors.New("tableOwnership carries an entry with an empty table or owner")
+		}
+		if _, classified := c.Packages[owner]; !classified {
+			return fmt.Errorf("tableOwnership[%q]: owner %q is not a classified package", table, owner)
+		}
+	}
+	return nil
+}
+
+// TableOwnershipMap returns the table-to-owner contract for the migration
+// gate.
+func (c *Config) TableOwnershipMap() map[string]string {
+	return c.TableOwnership
+}
 
 // validateInternalDependencies enforces the internal dependency policy's
 // structural rules: every classified package carries one explicit

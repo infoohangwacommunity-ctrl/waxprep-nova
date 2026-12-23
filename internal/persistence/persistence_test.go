@@ -35,11 +35,16 @@ var dbCounter atomic.Int64
 // testSettings are pool settings tuned for tests: small, fast and bounded.
 func testSettings() Settings {
 	return Settings{
-		MinConns:        1,
-		MaxConns:        4,
-		ConnectTimeout:  3 * time.Second,
-		MaxConnLifetime: 30 * time.Minute,
-		MaxConnIdleTime: 5 * time.Minute,
+		MinConns:                  1,
+		MaxConns:                  4,
+		ConnectTimeout:            3 * time.Second,
+		MaxConnLifetime:           30 * time.Minute,
+		MaxConnIdleTime:           5 * time.Minute,
+		StatementTimeout:          10 * time.Second,
+		LockTimeout:               10 * time.Second,
+		IdleTxTimeout:             30 * time.Second,
+		MigrationStatementTimeout: 30 * time.Second,
+		MigrationLockTimeout:      10 * time.Second,
 	}
 }
 
@@ -158,11 +163,14 @@ func newTestPool(tb testing.TB, migrations []Migration) *Pool {
 	return pool
 }
 
+// ownerTests is the owner identity the runner tests' histories declare.
+const ownerTests = "internal/persistence-tests"
+
 // tinyMigrations is a two-step history used by the runner tests.
 func tinyMigrations() []Migration {
 	return []Migration{
-		{Version: 1, Name: "alpha", SQL: "CREATE TABLE alpha_step (id integer PRIMARY KEY)"},
-		{Version: 2, Name: "beta", SQL: "CREATE TABLE beta_step (id integer PRIMARY KEY)"},
+		{Version: 1, Name: "alpha", Owner: ownerTests, Compatibility: CompatibilityCompatible, SQL: "CREATE TABLE alpha_step (id integer PRIMARY KEY)"},
+		{Version: 2, Name: "beta", Owner: ownerTests, Compatibility: CompatibilityCompatible, SQL: "CREATE TABLE beta_step (id integer PRIMARY KEY)"},
 	}
 }
 
@@ -379,8 +387,8 @@ func TestMigrationRunnerIsIdempotentAndConflictsOnDivergence(t *testing.T) {
 
 	// A renamed applied migration is a conflict, never a silent divergence.
 	renamed := []Migration{
-		{Version: 1, Name: "renamed", SQL: tinyMigrations()[0].SQL},
-		{Version: 2, Name: "beta", SQL: tinyMigrations()[1].SQL},
+		{Version: 1, Name: "renamed", Owner: ownerTests, Compatibility: CompatibilityCompatible, SQL: tinyMigrations()[0].SQL},
+		{Version: 2, Name: "beta", Owner: ownerTests, Compatibility: CompatibilityCompatible, SQL: tinyMigrations()[1].SQL},
 	}
 	divergent, err := New(testSettings(), testScope(t, dsn), testLogger(t), renamed)
 	if err != nil {
@@ -396,8 +404,8 @@ func TestMigrationRunnerIsIdempotentAndConflictsOnDivergence(t *testing.T) {
 
 func TestFailedMigrationRollsBackAndStaysUnapplied(t *testing.T) {
 	broken := []Migration{
-		{Version: 1, Name: "good", SQL: "CREATE TABLE good_step (id integer PRIMARY KEY)"},
-		{Version: 2, Name: "broken", SQL: "THIS IS NOT SQL AT ALL"},
+		{Version: 1, Name: "good", Owner: ownerTests, Compatibility: CompatibilityCompatible, SQL: "CREATE TABLE good_step (id integer PRIMARY KEY)"},
+		{Version: 2, Name: "broken", Owner: ownerTests, Compatibility: CompatibilityCompatible, SQL: "THIS IS NOT SQL AT ALL"},
 	}
 	dsn := createTestDatabase(t)
 	pool, err := New(testSettings(), testScope(t, dsn), testLogger(t), broken)

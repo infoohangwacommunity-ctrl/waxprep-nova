@@ -5,6 +5,14 @@
 // the validated configuration. It does not own component responsibilities
 // and assembles nothing itself.
 //
+// One subcommand exists: `waxprep migrate` runs the Stage 06 migration
+// release step — the composition root's RunMigrations over the migrator
+// credential — instead of the application. In production the running
+// application never changes table design (it verifies the database's
+// history and compatibility at start); this step is the only thing that
+// applies migrations, run as its own release action with its own database
+// user. With no argument the executable runs the application.
+//
 // Startup sequence, five steps, and nothing else:
 //
 //  1. Bootstrap logger: a diagnostics channel at the fixed info level to
@@ -91,6 +99,9 @@ const (
 	codeUnclassifiedFailure   = "APP-UNCLASSIFIED-FAILURE"
 )
 
+// argMigrate is the migration release step's subcommand token.
+const argMigrate = "migrate"
+
 // main is the executable boundary: process entry and the exit code.
 func main() {
 	os.Exit(run())
@@ -99,8 +110,13 @@ func main() {
 // run executes the five-step startup sequence and returns the exit code.
 // It is the only place besides main that decides process behaviour; every
 // component below it communicates through returned faults and the parent
-// context.
+// context. The one argument the process boundary understands selects the
+// migration release step instead of the application.
 func run() int {
+	if len(os.Args) > 1 && os.Args[1] == argMigrate {
+		return runMigrate()
+	}
+
 	// 1. Bootstrap logger: the pre-configuration diagnostics channel.
 	bootstrap, err := logging.New(slog.LevelInfo, os.Stderr)
 	if err != nil {
@@ -109,15 +125,12 @@ func run() int {
 	}
 
 	// 2. Signal boundary: the parent context ends on the first signal; the
-	// second signal is the operator's override.
-	signalCtx, cancelSignalCtx := context.WithCancel(context.Background())
-	defer cancelSignalCtx()
-	signals := make(chan os.Signal, signalChanCapacity)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	defer signal.Stop(signals)
-	runDone := make(chan struct{})
-	defer close(runDone)
-	go watchSignals(signals, cancelSignalCtx, runDone)
+	// second signal is the operator's override. The watcher's done channel
+	// closes when run returns, so the watcher goroutine never outlives its
+	// owner.
+	signalCtx, cancelSignals, watchDone := signalBoundary()
+	defer close(watchDone)
+	defer cancelSignals()
 
 	// 3. Configuration.
 	cfg, err := config.Load(signalCtx, config.OS{})
@@ -187,4 +200,51 @@ func logFault(ctx context.Context, logger *logging.Logger, err error) {
 		code = codeUnclassifiedFailure
 	}
 	logger.Error(ctx, code, slog.Any(attrFault, err))
+}
+
+// signalBoundary installs the executable's signal decision for one run:
+// the parent context ends on the first signal, beginning a graceful
+// shutdown, and a second signal writes one fixed diagnostic line and
+// hard-exits with the forced exit code. It returns the parent context, its
+// cancel function, and the watcher's done channel, which the caller must
+// close (typically with defer) so the watcher goroutine always ends with
+// an owner.
+func signalBoundary() (context.Context, context.CancelFunc, chan struct{}) {
+	signalCtx, cancelSignalCtx := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, signalChanCapacity)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+	runDone := make(chan struct{})
+	go watchSignals(signals, cancelSignalCtx, runDone)
+	return signalCtx, cancelSignalCtx, runDone
+}
+
+// runMigrate is the migration release step's process boundary: bootstrap
+// logger, signal boundary, configuration, then the composition root's
+// RunMigrations, which resolves the migrator credential, applies the
+// approved migration list and closes its pool within the stop budget. The
+// step logs one event on success and the fault on failure, exactly the
+// application's own startup contract.
+func runMigrate() int {
+	bootstrap, err := logging.New(slog.LevelInfo, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, bootstrapLoggerDiagnostic)
+		return exitFailed
+	}
+	signalCtx, cancelSignals, watchDone := signalBoundary()
+	defer close(watchDone)
+	defer cancelSignals()
+
+	cfg, err := config.Load(signalCtx, config.OS{})
+	if err != nil {
+		logFault(signalCtx, bootstrap, err)
+		return exitFailed
+	}
+	if err := composition.RunMigrations(signalCtx, composition.MigrateSettings{
+		Config:    cfg,
+		LogWriter: os.Stderr,
+	}); err != nil {
+		logFault(signalCtx, bootstrap, err)
+		return exitFailed
+	}
+	return exitClean
 }

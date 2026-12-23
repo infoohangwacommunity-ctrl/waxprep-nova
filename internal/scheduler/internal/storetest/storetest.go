@@ -662,6 +662,36 @@ func pruneAndDelete(ctx context.Context, t TB, factory func(t TB) StorePair, now
 	if kept != 0 {
 		t.Fatalf("a second prune must remove nothing, got %d", kept)
 	}
+
+	// An aged recorded occurrence survives pruning on both stores: its
+	// handoff never happened, so cleanup must not delete it however old it
+	// is — that is the finished-only rule the Stage 06 direction set, and
+	// the memory store must hold the same contract as PostgreSQL.
+	aged := newOccurrence(t, now, schedule, revision.Number, schedule.NextDue.Add(time.Hour))
+	aged.CreatedAt = aged.CreatedAt.Add(-2 * dayWindow)
+	advancedDue := schedule.NextDue.Add(dayWindow)
+	if fired, err := pair.Primary.Fire(ctx, schedmodel.FireRequest{
+		ScheduleID:      schedule.ID,
+		ExpectedNextDue: advancedDue,
+		Occurrence:      aged,
+		NewNextDue:      schedule.NextDue.Add(2 * dayWindow),
+	}); err != nil || !fired {
+		t.Fatalf("fire aged recorded: fired=%v err=%v", fired, err)
+	}
+	removed, err = pair.Peer.PruneOccurrences(ctx, now().Add(-dayWindow), 0)
+	if err != nil {
+		t.Fatalf("prune with the aged recorded occurrence: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("the aged recorded occurrence must not be cleanup's to remove, got %d", removed)
+	}
+	states, err = pair.Peer.OccurrenceStates(ctx, schedule.ID)
+	if err != nil {
+		t.Fatalf("occurrence states with the survivor: %v", err)
+	}
+	if states[schedmodel.OccurrenceRecorded] != 1 {
+		t.Fatalf("the aged recorded occurrence must survive, got states %v", states)
+	}
 	if err := pair.Peer.Complete(ctx, schedule.ID); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
