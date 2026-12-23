@@ -8,7 +8,16 @@ package persistence
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -164,6 +173,119 @@ func TestStartAllowsVerifiedTransportPastTheRule(t *testing.T) {
 	if fault.Code() == codeTLSRequired {
 		t.Fatalf("verify-full must pass the transport rule, got the TLS refusal instead")
 	}
+}
+
+// TestStartRefusesAWeakFallbackHost proves the transport rule checks every
+// host a multi-host URL can open, not only the first: a verify-full primary
+// with a unix-socket fallback — whose TLS configuration is nil, no TLS at
+// all — refuses with the same TLS fault. Losing the fallback loop would
+// pass the primary check and let a comma-separated production URL silently
+// open its plaintext fallback, so this is the regression guard for the
+// loop itself. The refusal happens at configuration time; the socket path
+// never needs to exist.
+func TestStartRefusesAWeakFallbackHost(t *testing.T) {
+	settings := testSettings()
+	settings.RequireVerifiedTLS = true
+	uri := "postgres://waxprep@127.0.0.1:5432,/var/run/postgresql?sslmode=verify-full"
+	pool, err := New(settings, testScope(t, uri), testLogger(t), tinyMigrations())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	startErr := pool.Start(context.Background())
+	if startErr == nil {
+		_ = pool.Stop(context.Background())
+		t.Fatalf("start must refuse the unix-socket fallback")
+	}
+	var fault *faults.Fault
+	if !errors.As(startErr, &fault) {
+		t.Fatalf("the refusal must be a fault, got %T: %v", startErr, startErr)
+	}
+	if fault.Code() != codeTLSRequired {
+		t.Fatalf("refusal code: want %s, got %s", codeTLSRequired, fault.Code())
+	}
+}
+
+// TestStartAllowsTheSystemRootCertificateUpgrade proves sslmode=require
+// with sslrootcert=system passes the transport rule: the driver upgrades
+// that combination to full verification against the system store. The
+// start must still fail later — the local service speaks no TLS — but with
+// a connection fault, never the TLS refusal.
+func TestStartAllowsTheSystemRootCertificateUpgrade(t *testing.T) {
+	settings := testSettings()
+	settings.RequireVerifiedTLS = true
+	uri := "postgres://waxprep@127.0.0.1:5432/postgres?sslmode=require&sslrootcert=system"
+	pool, err := New(settings, testScope(t, uri), testLogger(t), tinyMigrations())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	startErr := pool.Start(context.Background())
+	if startErr == nil {
+		_ = pool.Stop(context.Background())
+		t.Fatalf("the system-root certificate URL must still fail: the local service speaks no TLS")
+	}
+	var fault *faults.Fault
+	if !errors.As(startErr, &fault) {
+		t.Fatalf("the later failure must be a fault, got %T: %v", startErr, startErr)
+	}
+	if fault.Code() == codeTLSRequired {
+		t.Fatalf("require with the system root store must pass the transport rule, got the TLS refusal instead")
+	}
+}
+
+// TestStartRefusesAFileRootCertificateWithoutHostnameVerification proves
+// sslmode=require with a root certificate file still refuses: the driver
+// treats that combination as verify-ca — the chain is checked but the
+// hostname is not — and only full identity verification passes the rule.
+// The certificate is minted in the test so no fixture file is trusted.
+func TestStartRefusesAFileRootCertificateWithoutHostnameVerification(t *testing.T) {
+	root := writeSelfSignedCertificate(t)
+	settings := testSettings()
+	settings.RequireVerifiedTLS = true
+	uri := "postgres://waxprep@127.0.0.1:5432/postgres?sslmode=require&sslrootcert=" + root
+	pool, err := New(settings, testScope(t, uri), testLogger(t), tinyMigrations())
+	if err != nil {
+		t.Fatalf("new: %v", err)
+	}
+	startErr := pool.Start(context.Background())
+	if startErr == nil {
+		_ = pool.Stop(context.Background())
+		t.Fatalf("start must refuse verify-ca: the hostname is not verified")
+	}
+	var fault *faults.Fault
+	if !errors.As(startErr, &fault) {
+		t.Fatalf("the refusal must be a fault, got %T: %v", startErr, startErr)
+	}
+	if fault.Code() != codeTLSRequired {
+		t.Fatalf("refusal code: want %s, got %s", codeTLSRequired, fault.Code())
+	}
+}
+
+// writeSelfSignedCertificate mints one self-signed certificate, PEM-encoded
+// into a temporary file, and returns its path: a parseable root-certificate
+// file the driver will accept at configuration time.
+func writeSelfSignedCertificate(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "waxprep-test-root"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		IsCA:         true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "root.pem")
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
+		t.Fatalf("write certificate: %v", err)
+	}
+	return path
 }
 
 // TestStopHonoursTheBudgetAndReportsStuckConnections proves Stop answers
