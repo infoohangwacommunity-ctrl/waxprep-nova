@@ -98,6 +98,33 @@ func guardTenant(sec identitymodel.SecurityContext, tenant identitymodel.TenantI
 	return nil
 }
 
+// guardService refuses a context whose principal is not a service: the
+// row-level security policies grant the insert surfaces to service actors
+// only, and the memory model mirrors the same clean denial so a green
+// memory-based test can never mask a production refusal.
+func guardService(sec identitymodel.SecurityContext) error {
+	if sec.Kind() != identitymodel.KindService {
+		return faults.New(faults.CategoryAuthorization, codeDenied, detailDenied)
+	}
+	return nil
+}
+
+// denyDenied mirrors the pgstore codes for the parity matrix.
+const (
+	codeDenied   = "IDENT-DENIED"
+	detailDenied = "the access decision denied the request"
+)
+
+// ownsRecord reports whether the context may see the principal's rows: a
+// service actor inside the record's tenant, or the principal itself — the
+// owner policies' SELECT shape.
+func ownsRecord(sec identitymodel.SecurityContext, principal identitymodel.PrincipalID, tenant identitymodel.TenantID) bool {
+	if tenant != sec.Tenant() {
+		return false
+	}
+	return sec.Kind() == identitymodel.KindService || principal == sec.Principal()
+}
+
 // Tenant loads one tenant record.
 func (s *Store) Tenant(ctx context.Context, id identitymodel.TenantID) (identitymodel.Tenant, error) {
 	if err := ctx.Err(); err != nil {
@@ -109,9 +136,10 @@ func (s *Store) Tenant(ctx context.Context, id identitymodel.TenantID) (identity
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// A foreign tenant's context cannot read the platform tenant: the read
-	// is scoped by the context's tenant, so the answer is not-found.
-	if id != s.tenant.ID || id != sec.Tenant() {
+	// The tenants table is platform configuration: a service actor reads it,
+	// anyone else is not-found — the memory mirror of the tenants policy's
+	// clean deny.
+	if sec.Kind() != identitymodel.KindService || id != s.tenant.ID || id != sec.Tenant() {
 		return identitymodel.Tenant{}, identitymodel.ErrTenantNotFound
 	}
 	return s.tenant, nil
@@ -163,11 +191,68 @@ func (s *Store) Principal(ctx context.Context, id identitymodel.PrincipalID) (id
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, exists := s.principals[id]
-	if !exists || rec.Tenant != sec.Tenant() {
+	if !exists || !ownsRecord(sec, rec.ID, rec.Tenant) {
 		return identitymodel.Principal{}, identitymodel.ErrPrincipalNotFound
 	}
 	return rec, nil
 }
+
+// RegisterPrincipal stores one principal record, its inhabitant membership
+// and its first sealed external identity atomically: the trio exists
+// together or not at all, so a first-contact resolution can never strand an
+// unreachable principal — the memory mirror of the store contract's atomic
+// registration.
+func (s *Store) RegisterPrincipal(ctx context.Context, principal identitymodel.Principal, external identitymodel.ExternalIdentity) (identitymodel.Principal, error) {
+	if err := ctx.Err(); err != nil {
+		return identitymodel.Principal{}, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return identitymodel.Principal{}, err
+	}
+	if err := guardService(sec); err != nil {
+		return identitymodel.Principal{}, err
+	}
+	if err := guardTenant(sec, principal.Tenant); err != nil {
+		return identitymodel.Principal{}, err
+	}
+	if external.Principal != principal.ID || external.Tenant != principal.Tenant {
+		return identitymodel.Principal{}, faults.New(faults.CategoryValidation, codeExternalMismatch, detailExternalMismatch)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.principals[principal.ID]; exists {
+		return identitymodel.Principal{}, identitymodel.ErrPrincipalExists
+	}
+	for _, existing := range s.external {
+		if existing.Authority == external.Authority && existing.KeyIndex == external.KeyIndex {
+			return identitymodel.Principal{}, identitymodel.ErrExternalIdentityExists
+		}
+	}
+	s.principals[principal.ID] = principal
+	membership := identitymodel.Membership{
+		ID:        identitymodel.NewMembershipID(),
+		Principal: principal.ID,
+		Tenant:    principal.Tenant,
+		ScopeKind: identitymodel.ScopeTenant,
+		ScopeID:   principal.Tenant,
+		Relation:  identitymodel.RelationInhabitant,
+		State:     identitymodel.MembershipActive,
+		GrantedAt: principal.CreatedAt,
+		Version:   1,
+	}
+	s.members[membership.ID] = membership
+	s.external[external.ID] = external
+	s.byIndex[external.KeyIndex] = external.ID
+	return principal, nil
+}
+
+// codeExternalMismatch and its detail guard the atomic registration's own
+// shape: the external identity must name the principal it arrives with.
+const (
+	codeExternalMismatch   = "IDENT-EXTERNAL-MISMATCH"
+	detailExternalMismatch = "the external identity does not name the principal it arrives with"
+)
 
 // RegisterExternalIdentity stores one sealed external identity record.
 func (s *Store) RegisterExternalIdentity(ctx context.Context, rec identitymodel.ExternalIdentity) (identitymodel.ExternalIdentity, error) {
@@ -213,7 +298,7 @@ func (s *Store) ResolveExternalIndex(ctx context.Context, authority identitymode
 		return identitymodel.ExternalIdentity{}, identitymodel.ErrExternalIdentityNotFound
 	}
 	rec := s.external[id]
-	if rec.Authority != authority || rec.Tenant != sec.Tenant() {
+	if rec.Authority != authority || !ownsRecord(sec, rec.Principal, rec.Tenant) {
 		return identitymodel.ExternalIdentity{}, identitymodel.ErrExternalIdentityNotFound
 	}
 	return rec, nil
@@ -233,7 +318,7 @@ func (s *Store) SetExternalIdentityState(ctx context.Context, id identitymodel.E
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, exists := s.external[id]
-	if !exists || rec.Tenant != sec.Tenant() {
+	if !exists || rec.Tenant != sec.Tenant() || sec.Kind() != identitymodel.KindService {
 		return identitymodel.ErrExternalIdentityNotFound
 	}
 	rec.State = state
@@ -259,7 +344,7 @@ func (s *Store) TouchExternalIdentity(ctx context.Context, id identitymodel.Exte
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, exists := s.external[id]
-	if !exists || rec.Tenant != sec.Tenant() {
+	if !exists || rec.Tenant != sec.Tenant() || sec.Kind() != identitymodel.KindService {
 		return identitymodel.ErrExternalIdentityNotFound
 	}
 	rec.LastSeenAt = at
@@ -275,6 +360,9 @@ func (s *Store) StartSession(ctx context.Context, rec identitymodel.Session) (id
 	}
 	sec, err := secured(ctx)
 	if err != nil {
+		return identitymodel.Session{}, err
+	}
+	if err := guardService(sec); err != nil {
 		return identitymodel.Session{}, err
 	}
 	if err := guardTenant(sec, rec.Tenant); err != nil {
@@ -325,7 +413,7 @@ func (s *Store) RevokeSession(ctx context.Context, id identitymodel.SessionID, a
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, exists := s.sessions[id]
-	if !exists || rec.Tenant != sec.Tenant() {
+	if !exists || rec.Tenant != sec.Tenant() || sec.Kind() != identitymodel.KindService {
 		return identitymodel.ErrSessionNotFound
 	}
 	if !rec.RevokedAt.IsZero() {
@@ -375,9 +463,16 @@ func (s *Store) Memberships(ctx context.Context, principal identitymodel.Princip
 	defer s.mu.Unlock()
 	var out []identitymodel.Membership
 	for _, rec := range s.members {
-		if rec.Principal == principal && rec.ScopeKind == scope && rec.Tenant == sec.Tenant() {
-			out = append(out, rec)
+		if rec.Principal != principal || rec.ScopeKind != scope || rec.Tenant != sec.Tenant() {
+			continue
 		}
+		// The owner policies' SELECT shape: a service actor sees the
+		// principal's memberships; the principal sees its own; anyone else
+		// sees nothing — the memory mirror of the RLS filter.
+		if sec.Kind() != identitymodel.KindService && rec.Principal != sec.Principal() {
+			continue
+		}
+		out = append(out, rec)
 	}
 	return out, nil
 }
@@ -395,7 +490,7 @@ func (s *Store) RevokeMembership(ctx context.Context, id identitymodel.Membershi
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, exists := s.members[id]
-	if !exists || rec.Tenant != sec.Tenant() {
+	if !exists || rec.Tenant != sec.Tenant() || sec.Kind() != identitymodel.KindService {
 		return identitymodel.ErrMembershipNotFound
 	}
 	if rec.State != identitymodel.MembershipActive {
@@ -418,6 +513,9 @@ func (s *Store) AppendGrant(ctx context.Context, rec identitymodel.AccessGrant) 
 	if err != nil {
 		return identitymodel.AccessGrant{}, err
 	}
+	if err := guardService(sec); err != nil {
+		return identitymodel.AccessGrant{}, err
+	}
 	if !rec.ResourceTenant.IsZero() && rec.ResourceTenant != sec.Tenant() {
 		return identitymodel.AccessGrant{}, faults.New(faults.CategoryAuthorization, codeWrongTenant, detailWrongTenant)
 	}
@@ -436,8 +534,15 @@ func (s *Store) Grants(ctx context.Context, tenant identitymodel.TenantID) ([]id
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := secured(ctx); err != nil {
+	sec, err := secured(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if err := guardTenant(sec, tenant); err != nil {
+		return nil, err
+	}
+	if sec.Kind() != identitymodel.KindService {
+		return nil, nil
 	}
 	now := s.now()
 	s.mu.Lock()
@@ -460,13 +565,14 @@ func (s *Store) RevokeGrant(ctx context.Context, id identitymodel.GrantID, at ti
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := secured(ctx); err != nil {
+	sec, err := secured(ctx)
+	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, exists := s.grants[id]
-	if !exists || !rec.RevokedAt.IsZero() {
+	if !exists || !rec.RevokedAt.IsZero() || sec.Kind() != identitymodel.KindService {
 		return identitymodel.ErrGrantNotFound
 	}
 	rec.RevokedAt = at
@@ -505,7 +611,7 @@ func (s *Store) SecurityEvents(ctx context.Context, tenant identitymodel.TenantI
 		return nil, err
 	}
 	if sec.Kind() != identitymodel.KindService {
-		return nil, faults.New(faults.CategoryAuthorization, codeNoContext, detailNoContext)
+		return nil, faults.New(faults.CategoryAuthorization, codeDenied, detailDenied)
 	}
 	if tenant != sec.Tenant() {
 		return nil, faults.New(faults.CategoryAuthorization, codeWrongTenant, detailWrongTenant)
@@ -513,9 +619,9 @@ func (s *Store) SecurityEvents(ctx context.Context, tenant identitymodel.TenantI
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []identitymodel.SecurityEvent
-	for _, rec := range s.events {
-		if rec.Tenant == tenant {
-			out = append(out, rec)
+	for i := len(s.events) - 1; i >= 0; i-- {
+		if s.events[i].Tenant == tenant {
+			out = append(out, s.events[i])
 		}
 	}
 	return out, nil

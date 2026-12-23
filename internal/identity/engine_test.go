@@ -52,6 +52,10 @@ func (f *fakeStore) Principal(ctx context.Context, id identitymodel.PrincipalID)
 	panic("the engine never reads principals")
 }
 
+func (f *fakeStore) RegisterPrincipal(ctx context.Context, principal identitymodel.Principal, external identitymodel.ExternalIdentity) (identitymodel.Principal, error) {
+	panic("the engine never registers principals")
+}
+
 func (f *fakeStore) RegisterExternalIdentity(ctx context.Context, rec identitymodel.ExternalIdentity) (identitymodel.ExternalIdentity, error) {
 	panic("the engine never writes external identities")
 }

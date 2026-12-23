@@ -60,6 +60,7 @@ func RunContract(tb TB, factory func(TB) StorePair, now func() time.Time) {
 	ctx := context.Background()
 	contractPlatformSeed(ctx, section(tb, "platform-seed"), factory, now)
 	contractPrincipalRoundTrip(ctx, section(tb, "principal-round-trip"), factory, now)
+	contractAtomicRegistration(ctx, section(tb, "atomic-registration"), factory, now)
 	contractIsolationProbes(ctx, section(tb, "isolation-probes"), factory, now)
 	contractExternalIdentity(ctx, section(tb, "external-identity"), factory, now)
 	contractSessions(ctx, section(tb, "sessions"), factory, now)
@@ -204,6 +205,66 @@ func contractPrincipalRoundTrip(ctx context.Context, tb TB, factory func(TB) Sto
 	}
 }
 
+// contractAtomicRegistration proves the find-or-create half of resolution is
+// one transaction: the principal, its inhabitant membership and its first
+// sealed external identity exist together, and the resolved principal is
+// reachable through its blind index immediately.
+func contractAtomicRegistration(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	tb.Helper()
+	pair := factory(tb)
+	service := withService(ctx, serviceContext(tb))
+	key, err := identitymodel.NewExternalKey("+2348000000001")
+	if err != nil {
+		tb.Fatalf("constructing the external key failed: %v", err)
+	}
+	index := blindIndex(tb, key)
+	principal := identitymodel.Principal{
+		ID:        identitymodel.NewPrincipalID(),
+		Kind:      identitymodel.KindStudent,
+		Tenant:    identitymodel.PlatformTenantID,
+		CreatedAt: stored(now()),
+		UpdatedAt: stored(now()),
+		Version:   1,
+	}
+	record := identitymodel.ExternalIdentity{
+		ID:            identitymodel.NewExternalID(),
+		Authority:     identitymodel.AuthorityWhatsApp,
+		Principal:     principal.ID,
+		Tenant:        identitymodel.PlatformTenantID,
+		State:         identitymodel.StateActive,
+		KeyCiphertext: []byte("sealed-material"),
+		KeyVersion:    1,
+		KeyIndex:      index,
+		FirstSeenAt:   stored(now()),
+		LastSeenAt:    stored(now()),
+		Version:       1,
+	}
+	created, err := pair.Primary.RegisterPrincipal(service, principal, record)
+	if err != nil {
+		tb.Fatalf("the atomic registration failed: %v", err)
+	}
+	if created != principal {
+		tb.Fatalf("the registered principal did not round-trip: %+v vs %+v", created, principal)
+	}
+	loaded, err := pair.Primary.Principal(service, principal.ID)
+	if err != nil || loaded.ID != principal.ID {
+		tb.Fatalf("the registered principal must be reachable: %v %+v", err, loaded)
+	}
+	resolved, err := pair.Primary.ResolveExternalIndex(service, identitymodel.AuthorityWhatsApp, index)
+	if err != nil || resolved.Principal != principal.ID {
+		tb.Fatalf("the registered external identity must resolve to its principal: %v %+v", err, resolved)
+	}
+	memberships, err := pair.Primary.Memberships(service, principal.ID, identitymodel.ScopeTenant)
+	if err != nil || len(memberships) != 1 || memberships[0].Relation != identitymodel.RelationInhabitant {
+		tb.Fatalf("the registered principal must hold exactly its inhabitant membership: %v %+v", err, memberships)
+	}
+	// The same registration again is the exists refusal on either half: no
+	// merge, no second principal.
+	if _, err := pair.Primary.RegisterPrincipal(service, principal, record); !errors.Is(err, identitymodel.ErrPrincipalExists) {
+		tb.Fatalf("registering the same principal twice must be the exists sentinel, got %v", err)
+	}
+}
+
 // contractIsolationProbes prove the one property that is a breach when
 // wrong: no context is a fault, a foreign tenant is a fault, and principal
 // A cannot see principal B's records through any path.
@@ -262,6 +323,20 @@ func contractIsolationProbes(ctx context.Context, tb TB, factory func(TB) StoreP
 		if membership.Principal != bob.ID {
 			tb.Fatalf("Bob's membership list carries another principal's membership")
 		}
+	}
+	// Bob cannot read Alice's principal record either: the owner policies
+	// are SELECT walls on both stores, and the memory model mirrors them.
+	if _, err := pair.Primary.Principal(bobCtx, alice.ID); !errors.Is(err, identitymodel.ErrPrincipalNotFound) {
+		tb.Fatalf("Bob must not find Alice's principal record, got %v", err)
+	}
+	// A subject context cannot write the service surfaces: the insert walls
+	// deny with the clean authorization fault on both stores.
+	if _, err := pair.Primary.StartSession(aliceCtx, identitymodel.Session{
+		ID: identitymodel.NewSessionID(), Principal: alice.ID, Tenant: identitymodel.PlatformTenantID,
+		Basis: identitymodel.BasisWebhookVerified, Trust: identitymodel.TrustChannelVerified,
+		StartedAt: now(), ExpiresAt: now().Add(time.Hour), Version: 1,
+	}); err == nil {
+		tb.Fatalf("a subject context must not start sessions")
 	}
 	// No context is a fault, never a fallback.
 	if _, err := pair.Primary.Principal(ctx, alice.ID); !isNoContextFault(err) {

@@ -35,6 +35,7 @@ const (
 	codeNoContext   = "IDENT-NO-CONTEXT"
 	codeWrongTenant = "IDENT-WRONG-TENANT"
 	codeStoreFault  = "IDENT-STORE-FAULT"
+	codeDenied      = "IDENT-DENIED"
 )
 
 // Fault details, fixed technical strings.
@@ -43,6 +44,7 @@ const (
 	detailNoContext   = "the request carries no security context; unauthenticated is denied, never defaulted"
 	detailWrongTenant = "the request's tenant does not match the record's tenant; the tenant is resolved by the system, never claimed by the caller"
 	detailStoreFault  = "the identity store operation failed"
+	detailDenied      = "the access decision denied the request"
 )
 
 // codePGUniqueViolation is PostgreSQL's unique-constraint SQLSTATE.
@@ -141,6 +143,7 @@ SELECT id, subject_shape, subject_principal, subject_principal_kind,
 UPDATE access_grants
     SET revoked_at = $2, version = version + 1
     WHERE id = $1 AND revoked_at IS NULL
+        AND (resource_tenant = $3 OR resource_tenant IS NULL)
 `
 	sqlInsertSecurityEvent = `
 INSERT INTO security_events (
@@ -149,7 +152,7 @@ INSERT INTO security_events (
 `
 	sqlSelectSecurityEvents = `
 SELECT id, occurred_at, kind, principal_id, tenant_id, decision_reason, details
-    FROM security_events WHERE tenant_id = $1 ORDER BY occurred_at, id
+    FROM security_events WHERE tenant_id = $1 ORDER BY occurred_at DESC, id DESC
 `
 )
 
@@ -182,6 +185,22 @@ func secured(ctx context.Context) (context.Context, identitymodel.SecurityContex
 		ActorKind:   string(sec.Kind()),
 	}
 	return persistence.WithStamp(ctx, stamp), sec, nil
+}
+
+// securedService is secured plus the write-surface guard: the row-level
+// security policies grant the insert surfaces to service actors only, and
+// the store refuses a non-service context with the clean authorization
+// fault before any SQL runs — the database's denial underneath stays the
+// second wall, not the caller's only answer.
+func securedService(ctx context.Context) (context.Context, identitymodel.SecurityContext, error) {
+	ctx, sec, err := secured(ctx)
+	if err != nil {
+		return ctx, sec, err
+	}
+	if sec.Kind() != identitymodel.KindService {
+		return ctx, sec, faults.New(faults.CategoryAuthorization, codeDenied, detailDenied)
+	}
+	return ctx, sec, nil
 }
 
 // Tenant loads one tenant record.
@@ -218,7 +237,7 @@ func (s *Store) CreatePrincipal(ctx context.Context, rec identitymodel.Principal
 	if err := ctx.Err(); err != nil {
 		return identitymodel.Principal{}, err
 	}
-	ctx, sec, err := secured(ctx)
+	ctx, sec, err := securedService(ctx)
 	if err != nil {
 		return identitymodel.Principal{}, err
 	}
@@ -288,12 +307,92 @@ func (s *Store) Principal(ctx context.Context, id identitymodel.PrincipalID) (id
 	return out, nil
 }
 
+// RegisterPrincipal stores one principal record, its inhabitant membership
+// and its first sealed external identity in one transaction: the trio exists
+// together or not at all, so a first-contact resolution can never strand an
+// unreachable principal. The identity service's find-or-create calls this;
+// the separate CreatePrincipal and RegisterExternalIdentity operations
+// remain for flows that own only one half.
+func (s *Store) RegisterPrincipal(ctx context.Context, principal identitymodel.Principal, external identitymodel.ExternalIdentity) (identitymodel.Principal, error) {
+	if err := ctx.Err(); err != nil {
+		return identitymodel.Principal{}, err
+	}
+	ctx, sec, err := securedService(ctx)
+	if err != nil {
+		return identitymodel.Principal{}, err
+	}
+	if principal.Tenant != sec.Tenant() || external.Tenant != sec.Tenant() {
+		return identitymodel.Principal{}, wrongTenant()
+	}
+	if external.Principal != principal.ID {
+		return identitymodel.Principal{}, faults.New(faults.CategoryValidation, codeExternalMismatch, detailExternalMismatch)
+	}
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		if _, err := r.Exec(ctx, sqlInsertPrincipal,
+			uuidArg(principal.ID), string(principal.Kind), uuidArg(principal.Tenant),
+			principal.CreatedAt, principal.UpdatedAt, principal.Version); err != nil {
+			if isUniqueViolation(err) {
+				return identitymodel.ErrPrincipalExists
+			}
+			return err
+		}
+		membership := identitymodel.Membership{
+			ID:        identitymodel.NewMembershipID(),
+			Principal: principal.ID,
+			Tenant:    principal.Tenant,
+			ScopeKind: identitymodel.ScopeTenant,
+			ScopeID:   principal.Tenant,
+			Relation:  identitymodel.RelationInhabitant,
+			State:     identitymodel.MembershipActive,
+			GrantedAt: principal.CreatedAt,
+			Version:   1,
+		}
+		if _, err := r.Exec(ctx, sqlInsertMembership,
+			uuidArg(membership.ID), uuidArg(membership.Principal),
+			uuidArg(membership.Tenant), string(membership.ScopeKind),
+			uuidArg(membership.ScopeID), string(membership.Relation),
+			string(membership.State), membership.GrantedAt,
+			nullableUUID(membership.GrantedBy), membership.Version); err != nil {
+			if isUniqueViolation(err) {
+				return identitymodel.ErrMembershipExists
+			}
+			return err
+		}
+		if _, err := r.Exec(ctx, sqlInsertExternalIdentity,
+			uuidArg(external.ID), string(external.Authority), uuidArg(external.Principal),
+			uuidArg(external.Tenant), string(external.State), external.KeyCiphertext,
+			external.KeyVersion, external.KeyIndex[:], nullableBytes(external.IdentityHash),
+			external.FirstSeenAt, external.LastSeenAt, external.Version); err != nil {
+			if isUniqueOn(err, constraintExternalIndex) {
+				return identitymodel.ErrExternalIdentityExists
+			}
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return identitymodel.Principal{}, wrapStore(err)
+	}
+	return principal, nil
+}
+
+// codeExternalMismatch and its detail guard the atomic registration's own
+// shape: the external identity must name the principal it arrives with.
+const (
+	codeExternalMismatch   = "IDENT-EXTERNAL-MISMATCH"
+	detailExternalMismatch = "the external identity does not name the principal it arrives with"
+)
+
+// constraintExternalIndex is the external identities' (authority, blind
+// index) uniqueness constraint, pinned so the exists sentinel maps exactly.
+const constraintExternalIndex = "external_identities_authority_index"
+
 // RegisterExternalIdentity stores one sealed external identity record.
 func (s *Store) RegisterExternalIdentity(ctx context.Context, rec identitymodel.ExternalIdentity) (identitymodel.ExternalIdentity, error) {
 	if err := ctx.Err(); err != nil {
 		return identitymodel.ExternalIdentity{}, err
 	}
-	ctx, sec, err := secured(ctx)
+	ctx, sec, err := securedService(ctx)
 	if err != nil {
 		return identitymodel.ExternalIdentity{}, err
 	}
@@ -404,7 +503,7 @@ func (s *Store) StartSession(ctx context.Context, rec identitymodel.Session) (id
 	if err := ctx.Err(); err != nil {
 		return identitymodel.Session{}, err
 	}
-	ctx, sec, err := secured(ctx)
+	ctx, sec, err := securedService(ctx)
 	if err != nil {
 		return identitymodel.Session{}, err
 	}
@@ -580,7 +679,7 @@ func (s *Store) AppendGrant(ctx context.Context, rec identitymodel.AccessGrant) 
 	if err := ctx.Err(); err != nil {
 		return identitymodel.AccessGrant{}, err
 	}
-	ctx, sec, err := secured(ctx)
+	ctx, sec, err := securedService(ctx)
 	if err != nil {
 		return identitymodel.AccessGrant{}, err
 	}
@@ -631,9 +730,12 @@ func (s *Store) Grants(ctx context.Context, tenant identitymodel.TenantID) ([]id
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ctx, _, err := secured(ctx)
+	ctx, sec, err := secured(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if tenant != sec.Tenant() {
+		return nil, wrongTenant()
 	}
 	var out []identitymodel.AccessGrant
 	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
@@ -663,12 +765,12 @@ func (s *Store) RevokeGrant(ctx context.Context, id identitymodel.GrantID, at ti
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	ctx, _, err := secured(ctx)
+	ctx, sec, err := secured(ctx)
 	if err != nil {
 		return err
 	}
 	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
-		affected, err := r.Exec(ctx, sqlRevokeGrant, uuidArg(id), at)
+		affected, err := r.Exec(ctx, sqlRevokeGrant, uuidArg(id), at, uuidArg(sec.Tenant()))
 		if err != nil {
 			return err
 		}
@@ -722,7 +824,7 @@ func (s *Store) SecurityEvents(ctx context.Context, tenant identitymodel.TenantI
 		return nil, err
 	}
 	if sec.Kind() != identitymodel.KindService {
-		return nil, faults.New(faults.CategoryAuthorization, codeNoContext, "the audit trail is readable by service principals only")
+		return nil, faults.New(faults.CategoryAuthorization, codeDenied, detailDenied)
 	}
 	if tenant != sec.Tenant() {
 		return nil, wrongTenant()
@@ -1021,6 +1123,14 @@ func wrongTenant() error {
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == codePGUniqueViolation
+}
+
+// isUniqueOn reports whether the error is PostgreSQL's unique-constraint
+// violation for the named constraint anywhere in its chain, so the exists
+// sentinels map exactly the constraint they mean.
+func isUniqueOn(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == codePGUniqueViolation && pgErr.ConstraintName == constraint
 }
 
 // wrapStore passes the identitymodel sentinels, the caller's context

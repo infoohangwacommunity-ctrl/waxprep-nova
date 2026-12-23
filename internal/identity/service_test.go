@@ -136,31 +136,49 @@ func TestServiceConstructionGates(t *testing.T) {
 	}
 }
 
-// TestServiceStartRefusesWithoutKeyMaterial proves Start fails closed when
-// the vault scope cannot grant the keys: a missing grant is a configuration
-// fault, and the service never starts half-alive.
-func TestServiceStartRefusesWithoutKeyMaterial(t *testing.T) {
+// TestServiceStartRefusesUnusableKeyMaterial proves Start fails closed when
+// the vault resolves the keys but the material is not usable: the service
+// never starts half-alive, and the fault names the key resolution.
+func TestServiceStartRefusesUnusableKeyMaterial(t *testing.T) {
 	logger, err := logging.New(slog.LevelInfo, io.Discard)
 	if err != nil {
 		t.Fatalf("logger: %v", err)
 	}
 	source := secrets.NewEnvSource(func() []string {
-		return []string{"WAXPREP_SECRET_DATABASE_URL=postgres://fixture@127.0.0.1:5432/fixture?sslmode=disable"}
+		// The key material resolves, but it is the wrong length for the
+		// AES-256/HMAC key set: Start must refuse, not degrade.
+		return []string{
+			"WAXPREP_SECRET_IDENTITY_KEK=" + "too-short",
+			"WAXPREP_SECRET_IDENTITY_INDEX_PEPPER=" + "pepper-material-32-bytes-ok!!!",
+		}
 	})
-	// The vault carries no identity keys: the service's scope cannot be
-	// granted, so New itself refuses.
 	policy := secrets.Policy{AllowEnvironmentSource: true}
-	vault, err := secrets.Resolve(context.Background(), source, policy, persistence.Requirement())
+	vault, err := secrets.Resolve(context.Background(), source, policy, KERequirement(), PepperRequirement())
 	if err != nil {
 		t.Fatalf("resolve vault: %v", err)
 	}
 	t.Cleanup(func() { _ = vault.Close() })
 	scope, err := vault.For(Consumer)
-	if scope != nil || err == nil {
-		t.Skip("the vault granted an identity scope without requirements; skip")
+	if err != nil {
+		t.Fatalf("identity scope: %v", err)
 	}
-	if _, err := New(Settings{SessionTTL: time.Hour, EventRetention: time.Hour}, nil, logger, nil, NewPrincipalID()); err == nil {
-		t.Error("a nil scope must be refused at construction")
+	pool, err := persistence.New(persistence.Settings{
+		MinConns: 1, MaxConns: 2,
+		ConnectTimeout: time.Second, MaxConnLifetime: time.Minute, MaxConnIdleTime: time.Minute,
+		StatementTimeout: time.Second, LockTimeout: time.Second, IdleTxTimeout: time.Second,
+		MigrationStatementTimeout: time.Second, MigrationLockTimeout: time.Second,
+	}, scope, logger, []persistence.Migration{})
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	service, err := New(Settings{SessionTTL: time.Hour, EventRetention: time.Hour}, scope, logger, pool, NewPrincipalID())
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+	if err := service.Start(context.Background()); err == nil {
+		t.Fatal("unusable key material must refuse Start")
+	} else if code, ok := faults.CodeOf(err); !ok || (code != codeKeyUnusable && code != codeKeyResolution && code != "IDENT-KEY-SHORT") {
+		t.Fatalf("unusable key material must name the key resolution, got %v", err)
 	}
 }
 

@@ -289,14 +289,13 @@ const codeNilStamp = "SCHED-NIL-STAMP"
 // detailNilStamp is its fixed technical detail.
 const detailNilStamp = "the schedule store requires the scheduler service principal's security stamp; row-level-security statements cannot run without one"
 
-// stampCtx returns the context with the store's service stamp attached, or
-// the context itself when it already carries a stamp: a subject context
-// overrides the maintenance identity, and the override is the caller's to
-// make, never the store's to strip.
+// stampCtx returns the context with the store's service stamp attached. The
+// store stamps as its own service principal, always: a stamp the caller
+// carried is overwritten, never trusted, because stamps are transport the
+// caller cannot be allowed to choose — the rehydrated subject path Stage 14
+// will wire arrives through the identity package's constructors, which will
+// extend this method deliberately, not through a caller's arbitrary ctx.
 func (s *Store) stampCtx(ctx context.Context) context.Context {
-	if _, ok := persistence.StampFrom(ctx); ok {
-		return ctx
-	}
 	return persistence.WithStamp(ctx, s.stamp)
 }
 
@@ -382,31 +381,28 @@ CREATE INDEX schedule_revisions_tenant ON schedule_revisions (tenant_id);
 CREATE INDEX schedule_occurrences_tenant ON schedule_occurrences (tenant_id);
 CREATE POLICY schedule_records_service ON schedule_records FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
-CREATE POLICY schedule_records_owner ON schedule_records FOR ALL TO PUBLIC USING (
+CREATE POLICY schedule_records_owner ON schedule_records FOR SELECT TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND owner = current_setting('wax.principal_id', true)
-) WITH CHECK (
-    tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND owner = current_setting('wax.principal_id', true)
+    AND owner = (select NULLIF(current_setting('wax.principal_id', true), ''))
 );
 CREATE POLICY schedule_revisions_service ON schedule_revisions FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 CREATE POLICY schedule_occurrences_service ON schedule_occurrences FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 ALTER TABLE schedule_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE schedule_records FORCE ROW LEVEL SECURITY;

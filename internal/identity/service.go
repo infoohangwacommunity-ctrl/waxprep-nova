@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -209,12 +210,33 @@ func (s *Service) Engine() (*Engine, error) {
 }
 
 // Decide answers one authorization question through the service's engine.
+// Denials are audited: every "no" appends the denied security event with
+// its reason, so a probing attacker leaves a trail and the audit trail can
+// be read, not only stored.
 func (s *Service) Decide(ctx context.Context, req Request) (Decision, error) {
 	engine, err := s.Engine()
 	if err != nil {
 		return Decision{}, err
 	}
-	return engine.Decide(ctx, req)
+	decision, err := engine.Decide(ctx, req)
+	if err != nil {
+		return decision, err
+	}
+	if !decision.Allow {
+		if store, storeErr := s.Store(); storeErr == nil {
+			principal := req.Principal
+			stamped := s.attach(ctx)
+			s.recordEvent(stamped, store, identitymodel.SecurityEvent{
+				ID:         identitymodel.NewEventID(),
+				OccurredAt: s.now(),
+				Kind:       identitymodel.EventDenied,
+				Principal:  principal,
+				Tenant:     req.Tenant,
+				Reason:     decision.Reason,
+			})
+		}
+	}
+	return decision, nil
 }
 
 // Resolve turns one external identity into a principal: exact-match lookup
@@ -251,19 +273,26 @@ func (s *Service) Resolve(ctx context.Context, authority identitymodel.ExternalA
 	if len(record.IdentityHash) > 0 {
 		if len(continuity) == 0 || !bytes.Equal(record.IdentityHash, continuity) {
 			// The channel's identity signal changed underneath a stable
-			// external key: the stranger-in-the-room defense. The record
+			// external key: the stranger-in-the-room defence. The record
 			// suspends and resolution refuses; re-verification is a future
 			// edge's flow, and pretending to know what was not established
-			// is exactly what this platform refuses to do.
-			_ = store.SetExternalIdentityState(ctx, record.ID, identitymodel.StateSuspended, record.IdentityHash, s.now())
-			_ = store.AppendSecurityEvent(ctx, identitymodel.SecurityEvent{
+			// is exactly what this platform refuses to do. Both writes
+			// propagate: a defence whose state change silently failed is a
+			// costume, and a swap attempt that leaves no audit record is a
+			// breach nobody can see.
+			if err := store.SetExternalIdentityState(ctx, record.ID, identitymodel.StateSuspended, record.IdentityHash, s.now()); err != nil {
+				return identitymodel.Principal{}, err
+			}
+			if err := store.AppendSecurityEvent(ctx, identitymodel.SecurityEvent{
 				ID:         identitymodel.NewEventID(),
 				OccurredAt: s.now(),
 				Kind:       identitymodel.EventResolutionSuspended,
 				Principal:  record.Principal,
 				Tenant:     record.Tenant,
 				Reason:     identitymodel.ReasonNoGrant,
-			})
+			}); err != nil {
+				return identitymodel.Principal{}, err
+			}
 			return identitymodel.Principal{}, faults.New(authenticationCategory, codeContinuityMismatch, detailContinuityMismatch)
 		}
 	}
@@ -322,7 +351,7 @@ func (s *Service) StartSession(ctx context.Context, principal PrincipalID, basis
 	if err != nil {
 		return identitymodel.Session{}, err
 	}
-	_ = store.AppendSecurityEvent(ctx, identitymodel.SecurityEvent{
+	s.recordEvent(ctx, store, identitymodel.SecurityEvent{
 		ID:         identitymodel.NewEventID(),
 		OccurredAt: now,
 		Kind:       identitymodel.EventSessionStarted,
@@ -454,21 +483,34 @@ func (s *Service) register(ctx context.Context, store identitymodel.Store, keys 
 	if err := record.Validate(); err != nil {
 		return identitymodel.Principal{}, faults.Wrap(err, faults.CategoryValidation, codeInvalidSettings, detailInvalidSettings)
 	}
-	created, err := store.CreatePrincipal(ctx, principal)
+	// The atomic registration: principal, inhabitant membership and first
+	// external identity commit together, so a first-contact resolution can
+	// never strand an unreachable principal — the two-transaction shape the
+	// review round found, closed by the store contract's own method.
+	created, err := store.RegisterPrincipal(ctx, principal, record)
 	if err != nil {
+		if errors.Is(err, identitymodel.ErrExternalIdentityExists) {
+			// Two first-contact resolutions of the same external identity
+			// raced; the winner registered it. Re-resolve and return the
+			// registered principal: the answer is the same fact either way,
+			// and a benign race is not a caller's error.
+			if resolved, resolveErr := store.ResolveExternalIndex(ctx, authority, index); resolveErr == nil {
+				return store.Principal(ctx, resolved.Principal)
+			}
+		}
 		return identitymodel.Principal{}, err
 	}
-	if _, err := store.RegisterExternalIdentity(ctx, record); err != nil {
-		return identitymodel.Principal{}, err
-	}
-	_ = store.AppendSecurityEvent(ctx, identitymodel.SecurityEvent{
+	// The registration is committed; the observation events are best-effort
+	// with a loud log, because failing the caller now would claim a
+	// registration did not happen when it did.
+	s.recordEvent(ctx, store, identitymodel.SecurityEvent{
 		ID:         identitymodel.NewEventID(),
 		OccurredAt: now,
 		Kind:       identitymodel.EventPrincipalRegistered,
 		Principal:  created.ID,
 		Tenant:     s.tenant,
 	})
-	_ = store.AppendSecurityEvent(ctx, identitymodel.SecurityEvent{
+	s.recordEvent(ctx, store, identitymodel.SecurityEvent{
 		ID:         identitymodel.NewEventID(),
 		OccurredAt: now,
 		Kind:       identitymodel.EventExternalRegistered,
@@ -476,6 +518,17 @@ func (s *Service) register(ctx context.Context, store identitymodel.Store, keys 
 		Tenant:     s.tenant,
 	})
 	return created, nil
+}
+
+// recordEvent appends one observation event best-effort: the state it
+// observes is already committed, so a failed event write is logged loudly
+// and the caller's answer stands. State-change events — suspensions,
+// revocations, break-glass construction — propagate instead, because those
+// events are the record of a security decision.
+func (s *Service) recordEvent(ctx context.Context, store identitymodel.Store, rec identitymodel.SecurityEvent) {
+	if err := store.AppendSecurityEvent(ctx, rec); err != nil {
+		s.logger.Warn(ctx, "security event append failed", slog.Any("kind", string(rec.Kind)))
+	}
 }
 
 // errStateForeign and errForeignTenant are internal sentinels for wrap

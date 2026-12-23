@@ -118,7 +118,10 @@ func (a *TokenAuthority) Verify(token string, subject PrincipalID, audience stri
 	}
 	issuedAt := time.Unix(int64(binary.BigEndian.Uint64(payload[17:25])), 0).UTC()
 	expiresAt := time.Unix(int64(binary.BigEndian.Uint64(payload[25:33])), 0).UTC()
-	if a.now().After(expiresAt) || a.now().Before(issuedAt) {
+	// One clock reading for both bounds, so a step between two samples
+	// cannot straddle the boundary and flip the verdict.
+	now := a.now()
+	if now.After(expiresAt) || now.Before(issuedAt) {
 		return faults.New(faults.CategoryAuthentication, codeTokenExpired, detailTokenExpired)
 	}
 	audienceLength := int(binary.BigEndian.Uint16(payload[33:35]))

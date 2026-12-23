@@ -74,6 +74,13 @@ type Store interface {
 	// security context's tenant.
 	Principal(ctx context.Context, id PrincipalID) (Principal, error)
 
+	// RegisterPrincipal stores one principal record, its inhabitant
+	// membership and its first sealed external identity in one transaction:
+	// the trio exists together or not at all, so a first-contact resolution
+	// can never strand an unreachable principal — the atomic half of
+	// resolution's find-or-create.
+	RegisterPrincipal(ctx context.Context, principal Principal, external ExternalIdentity) (Principal, error)
+
 	// RegisterExternalIdentity stores one sealed external identity record. A
 	// new external identity resolves to exactly one principal; linking is a
 	// deliberate future operation that no code path here performs.

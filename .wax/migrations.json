@@ -41,49 +41,49 @@
       "name": "identity-v1-tenants",
       "owner": "internal/identity",
       "compatibility": "compatible",
-      "fingerprint": "2b8a08960a9344c2f01f7333dfbcd8b7b73746bb124e1f55d4560115b6126452"
+      "fingerprint": "2e4dc221a9a5d6d49af317b4aac12c87176164fd2fb8880763e1a2fa6f6e0b37"
     },
     {
       "version": 7,
       "name": "identity-v2-principals",
       "owner": "internal/identity",
       "compatibility": "compatible",
-      "fingerprint": "c5104d1ff73b8db051b36e191c40226f05516385131330c2cda27b884310f8f8"
+      "fingerprint": "8a400cec8cfaa8e68fe0fd6502a58849152cd79ae68f6bdb0dc3c844cf6adf3c"
     },
     {
       "version": 8,
       "name": "identity-v3-external-identities",
       "owner": "internal/identity",
       "compatibility": "compatible",
-      "fingerprint": "59124a0829c14ecac91e4b76dfa3f86425ee3985148e043d765df877129f4511"
+      "fingerprint": "bb8352049335c9a77aa7462d97194c028a1c1494de6cb90dac1ed15c860ee437"
     },
     {
       "version": 9,
       "name": "identity-v4-sessions",
       "owner": "internal/identity",
       "compatibility": "compatible",
-      "fingerprint": "36f11961556e2819e8aa3354ae8d186152c64da0db0db0416716240aee5a27cb"
+      "fingerprint": "a15686070b0875c8b86d2c3b462acbf20f9eaa15c10f3850b824ae88a820336e"
     },
     {
       "version": 10,
       "name": "identity-v5-memberships-grants",
       "owner": "internal/identity",
       "compatibility": "compatible",
-      "fingerprint": "6a57f094effdf3d79342982fb7f1f2764e9cb259e22c9b92b8de3dc3fe0a0112"
+      "fingerprint": "35404c1297712211ac8bf90c97eccc614d4ae7701c2bdbb59552db363d3fa0d5"
     },
     {
       "version": 11,
       "name": "identity-v6-security-events",
       "owner": "internal/identity",
       "compatibility": "compatible",
-      "fingerprint": "f0cefa353a240ce4ec7ce5271f629f33b12a9210801520e16fb51fafeda7233f"
+      "fingerprint": "431057128cbe7c59990d3695e68595d644791d50700734598e8d97daac4035ae"
     },
     {
       "version": 12,
       "name": "scheduler-v3-tenant-isolation",
       "owner": "internal/scheduler",
       "compatibility": "compatible",
-      "fingerprint": "38c4984f2d606a1948c0920c7b27e8c72ee83e3dae6f2a73e989d66e87a198c9"
+      "fingerprint": "c90d99959fe48802a3f8e39c01aca4d920dce25dd8877aa81e8d700250c91fb9"
     }
   ]
 }

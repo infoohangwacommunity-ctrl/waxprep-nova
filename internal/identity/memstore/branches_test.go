@@ -139,14 +139,26 @@ func TestGrantsCarryPlatformLevelResources(t *testing.T) {
 	if len(all) != len(identitymodel.DayOneGrantRecords())+2 {
 		t.Fatalf("the platform tenant sees its scoped grant and the platform-level grant, got %d", len(all))
 	}
-	// A platform-level grant with no tenant naming is refused as a
-	// wrong-tenant write guard does not apply: the read list only.
-	other, err := store.Grants(ctx, identitymodel.TenantID{0x44})
-	if err != nil {
-		t.Fatalf("grants: %v", err)
+	// A foreign tenant's grant list is refused outright: the store-level
+	// tenant guard the review round asked for, mirrored on both stores.
+	if _, err := store.Grants(ctx, identitymodel.TenantID{0x44}); !isWrongTenant(t, err) {
+		t.Fatalf("a foreign tenant's grant read must be the wrong-tenant fault, got %v", err)
 	}
-	if len(other) != 1 {
-		t.Fatalf("a foreign tenant sees only the platform-level grant, got %d", len(other))
+	// A subject context sees the empty list: the access-grants policy's
+	// clean deny, mirrored.
+	subject, err := identitymodel.NewSecurityContext(
+		identitymodel.NewPrincipalID(), identitymodel.KindStudent,
+		identitymodel.PlatformTenantID, identitymodel.SessionID{},
+		identitymodel.TrustResolved, identitymodel.BasisWebhookVerified)
+	if err != nil {
+		t.Fatalf("subject context: %v", err)
+	}
+	subjectList, err := store.Grants(identitymodel.WithContext(context.Background(), subject), identitymodel.PlatformTenantID)
+	if err != nil {
+		t.Fatalf("subject grants: %v", err)
+	}
+	if len(subjectList) != 0 {
+		t.Fatalf("a subject context must see no grants, got %d", len(subjectList))
 	}
 }
 

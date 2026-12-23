@@ -37,9 +37,9 @@ CREATE TABLE tenants (
 INSERT INTO tenants (id, created_at, version)
     VALUES ('0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c', '2026-12-01T00:00:00Z', 1);
 CREATE POLICY tenants_service ON tenants FOR ALL TO PUBLIC USING (
-    current_setting('wax.actor_kind', true) = 'service'
+    (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
-    current_setting('wax.actor_kind', true) = 'service'
+    (select current_setting('wax.actor_kind', true)) = 'service'
 );
 ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
@@ -59,10 +59,10 @@ CREATE TABLE principals (
 CREATE INDEX principals_tenant ON principals (tenant_id);
 CREATE POLICY principals_service ON principals FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 CREATE POLICY principals_self ON principals FOR SELECT TO PUBLIC USING (
     id = (select NULLIF(current_setting('wax.principal_id', true), '')::uuid)
@@ -93,10 +93,10 @@ CREATE UNIQUE INDEX external_identities_authority_index
 CREATE INDEX external_identities_principal ON external_identities (principal_id);
 CREATE POLICY external_identities_service ON external_identities FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 CREATE POLICY external_identities_owner ON external_identities FOR SELECT TO PUBLIC USING (
     principal_id = (select NULLIF(current_setting('wax.principal_id', true), '')::uuid)
@@ -123,10 +123,10 @@ CREATE INDEX sessions_principal ON sessions (principal_id);
 CREATE INDEX sessions_expiry ON sessions (expires_at);
 CREATE POLICY sessions_service ON sessions FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 CREATE POLICY sessions_owner ON sessions FOR SELECT TO PUBLIC USING (
     principal_id = (select NULLIF(current_setting('wax.principal_id', true), '')::uuid)
@@ -160,10 +160,10 @@ CREATE TABLE memberships (
 CREATE INDEX memberships_principal_scope ON memberships (principal_id, scope_kind);
 CREATE POLICY memberships_service ON memberships FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 CREATE POLICY memberships_owner ON memberships FOR SELECT TO PUBLIC USING (
     principal_id = (select NULLIF(current_setting('wax.principal_id', true), '')::uuid)
@@ -197,9 +197,9 @@ INSERT INTO access_grants (
     ('0193d2c6-0000-7000-8000-000000000003', 'principal-kind', 'service', 'maintenance-run', 'tenant', '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c', 'additive', '2026-12-01T00:00:00Z', 1),
     ('0193d2c6-0000-7000-8000-000000000004', 'principal-kind', 'service', 'identity-manage', 'tenant', '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c', 'additive', '2026-12-01T00:00:00Z', 1);
 CREATE POLICY access_grants_service ON access_grants FOR ALL TO PUBLIC USING (
-    current_setting('wax.actor_kind', true) = 'service'
+    (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
-    current_setting('wax.actor_kind', true) = 'service'
+    (select current_setting('wax.actor_kind', true)) = 'service'
 );
 ALTER TABLE access_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE access_grants FORCE ROW LEVEL SECURITY;
@@ -226,12 +226,13 @@ CREATE TABLE security_events (
 );
 CREATE INDEX security_events_time ON security_events (occurred_at);
 CREATE INDEX security_events_principal ON security_events (principal_id);
+CREATE INDEX security_events_tenant ON security_events (tenant_id, occurred_at);
 CREATE POLICY security_events_service ON security_events FOR ALL TO PUBLIC USING (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 ) WITH CHECK (
     tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid)
-    AND current_setting('wax.actor_kind', true) = 'service'
+    AND (select current_setting('wax.actor_kind', true)) = 'service'
 );
 ALTER TABLE security_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE security_events FORCE ROW LEVEL SECURITY;
