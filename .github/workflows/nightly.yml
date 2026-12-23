@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: waxprep
           POSTGRES_PASSWORD: waxprep
@@ -86,7 +86,7 @@ jobs:
     timeout-minutes: 120
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: waxprep
           POSTGRES_PASSWORD: waxprep
