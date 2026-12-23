@@ -257,7 +257,9 @@ func (p *Pool) Stop(ctx context.Context) error {
 	return nil
 }
 
-// Exec runs one statement outside an explicit transaction.
+// Exec runs one statement outside an explicit transaction. A database
+// error is translated into the shared fault model here, once, so callers
+// never classify driver errors by inspecting them.
 func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
 	pool, err := p.current()
 	if err != nil {
@@ -265,7 +267,7 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (int64, error)
 	}
 	tag, err := pool.Exec(ctx, sql, args...)
 	if err != nil {
-		return 0, err
+		return 0, Translate(err)
 	}
 	return tag.RowsAffected(), nil
 }
@@ -280,19 +282,25 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 }
 
 // Query runs a multi-row statement outside an explicit transaction. The
-// caller closes the rows.
+// caller closes the rows; a database error is translated once here, while
+// row-scan errors stay the caller's own.
 func (p *Pool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	pool, err := p.current()
 	if err != nil {
 		return nil, err
 	}
-	return pool.Query(ctx, sql, args...)
+	rows, err := pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, Translate(err)
+	}
+	return rows, nil
 }
 
 // WithTx runs fn inside one transaction: the transaction is begun, rolled
 // back on any error or panic, and committed when fn succeeds. The callback's
-// own error is returned unwrapped, so its fault classification survives; only
-// the begin and commit mechanics are classified here.
+// own error is returned unwrapped, so its fault classification survives; the
+// begin and commit mechanics are translated when the database named the
+// failure and classified as transaction faults otherwise.
 func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
 	pool, err := p.current()
 	if err != nil {
@@ -300,7 +308,7 @@ func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.T
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return faults.Wrap(err, faults.CategoryDependency, codeTxFailed, detailTxFailed)
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
 	}
 	committed := false
 	defer func() {
@@ -312,7 +320,7 @@ func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.T
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return faults.Wrap(err, faults.CategoryDependency, codeTxFailed, detailTxFailed)
+		return wrapMechanics(err, codeTxFailed, detailTxFailed)
 	}
 	committed = true
 	return nil

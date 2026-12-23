@@ -1074,10 +1074,11 @@ func isUniqueOn(err error, constraint string) bool {
 }
 
 // wrapStore passes the schedmodel sentinels, the caller's cancellation and
-// every already-classified fault through verbatim, and wraps every other
-// failure as a dependency fault with a fixed technical detail; the
-// underlying error stays reachable through Unwrap only, never through the
-// rendered text.
+// every already-classified fault through verbatim, translates
+// database-named failures through the persistence table (the one place
+// SQLSTATEs become the shared fault model), and wraps every other failure
+// as a dependency fault with a fixed technical detail; the underlying error
+// stays reachable through Unwrap only, never through the rendered text.
 func wrapStore(err error) error {
 	if err == nil {
 		return nil
@@ -1094,6 +1095,9 @@ func wrapStore(err error) error {
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if translated := persistence.Translate(err); translated != err {
+		return translated
 	}
 	return faults.Wrap(err, faults.CategoryDependency, codeStoreFault, detailStoreFault)
 }

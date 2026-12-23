@@ -840,10 +840,13 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == codePGUniqueViolation
 }
 
-// wrapStore passes the jobmodel sentinels and the caller's context
-// cancellation through verbatim, and wraps every other failure as a
-// dependency fault with a fixed technical detail; the underlying error
-// stays reachable through Unwrap only, never through the rendered text.
+// wrapStore passes the jobmodel sentinels, the caller's context
+// cancellation and every already-classified fault through verbatim,
+// translates database-named failures through the persistence table (the
+// one place SQLSTATEs become the shared fault model), and wraps every other
+// failure as a dependency fault with a fixed technical detail; the
+// underlying error stays reachable through Unwrap only, never through the
+// rendered text.
 func wrapStore(err error) error {
 	if err == nil {
 		return nil
@@ -854,8 +857,15 @@ func wrapStore(err error) error {
 		errors.Is(err, jobmodel.ErrAlreadyFinal) {
 		return err
 	}
+	var fault *faults.Fault
+	if errors.As(err, &fault) {
+		return err
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if translated := persistence.Translate(err); translated != err {
+		return translated
 	}
 	return faults.Wrap(err, faults.CategoryDependency, codeStoreFault, detailStoreFault)
 }
