@@ -96,10 +96,12 @@ const (
 // caller's generic wrapping still applies and nothing is mislabelled.
 //
 // The connection-loss distinction is the one the design insists on: a
-// failure that is provably from before the statement was sent
-// (pgconn.SafeToRetry) is unavailability and safe to retry, while a loss
-// during the statement leaves the outcome genuinely unknown and carries the
-// unknown retry advice, so only an idempotent operation may repeat it.
+// failure that is provably from before the statement was sent — the
+// driver's safe-to-retry errors, a failed connect attempt, or the
+// closed-connection sentinel — is unavailability and safe to retry, while a
+// loss during the statement leaves the outcome genuinely unknown and
+// carries the unknown retry advice, so only an idempotent operation may
+// repeat it.
 func Translate(err error) error {
 	if err == nil {
 		return nil
@@ -119,7 +121,14 @@ func Translate(err error) error {
 		return translateSQLState(err, pgErr.Code)
 	}
 	if isConnectionLoss(err) {
-		if pgconn.SafeToRetry(err) {
+		// A failure while the connection was still being opened is
+		// provably from before any statement was sent: connect
+		// errors never carry an in-flight statement, so they are
+		// unavailability, the same as the driver's own
+		// safe-to-retry errors (including the closed-connection
+		// sentinel, whose operations never left the client).
+		var connectErr *pgconn.ConnectError
+		if pgconn.SafeToRetry(err) || errors.As(err, &connectErr) {
 			return faults.Wrap(err, faults.CategoryDependency, codeUnavailable, detailUnavailable)
 		}
 		return faults.Wrap(err, faults.CategoryDependency, codeUnknownEffect, detailUnknownEffect,
@@ -199,10 +208,16 @@ func wrapMechanics(err error, code, detail string) error {
 
 // isConnectionLoss reports whether err is a client-side connection failure
 // — the transport broke, or the connection was closed under the statement —
-// as opposed to an answer the server gave.
+// as opposed to an answer the server gave. The driver's own
+// closed-connection sentinel is matched because a statement attempted on a
+// connection the driver already closed never left the client: the loss is
+// provably client-side even though the wrapped error shapes vary.
 func isConnectionLoss(err error) bool {
 	var connectErr *pgconn.ConnectError
 	if errors.As(err, &connectErr) {
+		return true
+	}
+	if errors.Is(err, pgconn.ErrConnClosed) {
 		return true
 	}
 	var netErr net.Error
