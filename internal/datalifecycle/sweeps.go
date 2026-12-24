@@ -87,7 +87,9 @@ func (s *Service) RunRestoreDrill(ctx context.Context, tenant identity.TenantID,
 		if err != nil {
 			continue
 		}
-		stream.Close()
+		if err := stream.Close(); err != nil {
+			continue
+		}
 		verified++
 		manifest = append(manifest, []byte(summary.Ref.Object.String()+"\n")...)
 	}
