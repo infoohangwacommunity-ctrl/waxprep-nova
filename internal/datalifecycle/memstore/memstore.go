@@ -509,6 +509,15 @@ func (s *Store) AppendEvent(ctx context.Context, r persistence.Runner, rec lifec
 	// sequence value and advances no object's sequence — the mirror of the
 	// unique pair's NULL-object semantics.
 	key := seqKey{tenant: rec.Tenant, object: rec.Object}
+	// The store assigns the sequence, mirroring the PostgreSQL store: a
+	// caller presenting zero asks for the next number.
+	if rec.Seq == 0 {
+		if rec.Object.IsZero() {
+			rec.Seq = 1
+		} else {
+			rec.Seq = s.lastSeq[key] + 1
+		}
+	}
 	if rec.Object.IsZero() {
 		if rec.Seq != 1 {
 			return lifecyclemodel.ErrSeqConflict

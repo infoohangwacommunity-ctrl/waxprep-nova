@@ -130,8 +130,9 @@ func (s *Service) RunReconcilePass(ctx context.Context, tenant identity.TenantID
 	now := s.now()
 	reaped := 0
 	// Invariant (a): expired staging sessions. The bytes were never data:
-	// reaping them is housekeeping, and the reaper is one of exactly two
-	// call sites of the destructive SPI.
+	// reaping them is housekeeping, and the reaper is one of exactly three
+	// sanctioned call sites of the destructive SPI — all three on
+	// session-scoped staging keys, never a content-addressed key.
 	expired, err := store.ExpiredStagingTransfers(ctx, tenant, now, limit)
 	if err != nil {
 		return 0, err
@@ -143,9 +144,9 @@ func (s *Service) RunReconcilePass(ctx context.Context, tenant identity.TenantID
 				return reaped, err
 			}
 		}
-		// The session's staged bytes never became an object: the reaper is
-		// one of exactly the sanctioned destructive call sites, and the
-		// session's own staging key is the only key its bytes ever occupied.
+		// The session's staged bytes never became an object, and the
+		// session's own staging key is the only key its bytes ever
+		// occupied — the reaper never touches a content-addressed key.
 		if err := provider.DeleteIfUnreferenced(ctx, stagingKeyOf(transfer.Tenant, transfer.ID)); err != nil {
 			return reaped, err
 		}

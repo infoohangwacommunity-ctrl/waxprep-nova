@@ -140,7 +140,7 @@ func (s *Service) Stop(ctx context.Context) error {
 // object.committed and attachment.bound events — on the commit's own
 // Runner, so the facts and their records commit together or not at all.
 func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objectstore.CommitFact) error {
-	policy, err := s.policyFor(ctx, fact.Tenant, fact.Kind, fact.Object)
+	policy, err := s.policyFor(ctx, fact.Tenant, fact.Kind, fact.Object, fact.Anchors)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objec
 	}); err != nil {
 		return err
 	}
-	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
 		Type: lifecyclemodel.EventObjectCommitted, PayloadVersion: 1,
 		Payload: commitPayload(fact), OccurredAt: now, RecordedAt: now,
@@ -167,7 +167,7 @@ func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objec
 		return err
 	}
 	for _, anchor := range fact.Anchors {
-		if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+		if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 			ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
 			Type: lifecyclemodel.EventAttachmentBound, PayloadVersion: 1,
 			Payload: anchorPayload(anchor), OccurredAt: now, RecordedAt: now,
@@ -189,7 +189,7 @@ func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objec
 // capability handed out is a fact on the record.
 func (s *Service) OnPresignIssued(ctx context.Context, r persistence.Runner, fact objectstore.PresignFact) error {
 	now := s.now()
-	return s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+	return s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
 		Type: lifecyclemodel.EventObjectPresignIssued, PayloadVersion: 1,
 		Payload: presignPayload(fact), OccurredAt: fact.IssuedAt, RecordedAt: now,
@@ -199,7 +199,7 @@ func (s *Service) OnPresignIssued(ctx context.Context, r persistence.Runner, fac
 // OnQuotaRefused records one quota refusal on the audit log.
 func (s *Service) OnQuotaRefused(ctx context.Context, fact objectstore.QuotaFact) error {
 	return s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
-		return s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+		return s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 			ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
 			Type: lifecyclemodel.EventQuotaExceeded, PayloadVersion: 1,
 			Payload: quotaPayload(fact), OccurredAt: fact.RefusedAt, RecordedAt: s.now(),
@@ -213,7 +213,7 @@ func (s *Service) OnQuotaRefused(ctx context.Context, fact objectstore.QuotaFact
 // corrupted inputs (research Part 13's propagation contract).
 func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact objectstore.IntegrityFact) error {
 	now := s.now()
-	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
 		Type: integrityEventType(fact.Outcome), PayloadVersion: 1,
 		Payload: integrityPayload(fact), OccurredAt: fact.CheckedAt, RecordedAt: now,
@@ -223,7 +223,7 @@ func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact ob
 	if fact.Outcome == objectstore.OutcomePassed {
 		return nil
 	}
-	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
 		Type: lifecyclemodel.EventObjectQuarantined, PayloadVersion: 1,
 		Payload: quarantinePayload(fact), OccurredAt: fact.CheckedAt, RecordedAt: now,
@@ -238,45 +238,80 @@ func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact ob
 // contract's mechanical fan-out, in the same transaction as the
 // quarantine.
 func (s *Service) invalidateInputs(ctx context.Context, r persistence.Runner, tenant identity.TenantID, blob objectstore.BlobRef, at time.Time) error {
-	// The versions citing the blob are the objectstore's rows; the edges are
-	// this package's. The fan-out walks the edges of every citing object.
-	edges, err := s.store.LiveEdgesByInput(ctx, tenant, invalidationObject)
+	// The versions citing the blob are the objectstore's rows; the edges
+	// are this package's. The citing set is the fan-out's seed — a
+	// decision-input read on its own transaction, so a concurrent version
+	// either makes it into this fan-out or waits for the next integrity
+	// fact: the propagation contract's at-least-once shape.
+	citing, err := s.objects.ObjectsCitingBlob(ctx, blob)
 	if err != nil {
 		return err
 	}
-	for _, edge := range edges {
-		if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
-			ID: lifecyclemodel.NewEventID(), Tenant: tenant, Object: edge.DerivedObject,
-			Type: lifecyclemodel.EventDerivationInvalidated, PayloadVersion: 1,
-			Payload: invalidationPayload(edge), OccurredAt: at, RecordedAt: at,
-		}); err != nil {
+	return s.fanOutInvalidations(ctx, r, tenant, citing, at)
+}
+
+// fanOutInvalidations is the fan-out's loop, seeded with the citing
+// objects: one query per citing object walks that object's live input
+// edges, and every edge carries one invalidation event for the derivation
+// it names. The split keeps the loop's mechanics provable on their own:
+// the citing set is the objectstore's answer, contract-proved in its own
+// suite; this loop is this package's.
+func (s *Service) fanOutInvalidations(ctx context.Context, r persistence.Runner, tenant identity.TenantID, citing []objectstore.ObjectID, at time.Time) error {
+	for _, object := range citing {
+		edges, err := s.store.LiveEdgesByInput(ctx, tenant, object)
+		if err != nil {
 			return err
+		}
+		for _, edge := range edges {
+			if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
+				ID: lifecyclemodel.NewEventID(), Tenant: tenant, Object: edge.DerivedObject,
+				Type: lifecyclemodel.EventDerivationInvalidated, PayloadVersion: 1,
+				Payload: invalidationPayload(edge), OccurredAt: at, RecordedAt: at,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
-// invalidationObject is the fan-out's edge-query sentinel: the edges whose
-// inputs include the quarantined blob's citing objects are found by
-// querying per citing object; the sentinel keeps the helper's signature
-// simple and the per-object loop at the caller.
-var invalidationObject = objectstore.ObjectID{}
-
 // policyFor resolves the governing policy by the research's order: object,
 // then anchor role, then kind, then tenant, then the system default. The
 // resolution is data; this function is the only code that walks it.
-func (s *Service) policyFor(ctx context.Context, tenant identity.TenantID, kind objectstore.KindSlug, object objectstore.ObjectID) (lifecyclemodel.PolicyRecord, error) {
+func (s *Service) policyFor(ctx context.Context, tenant identity.TenantID, kind objectstore.KindSlug, object objectstore.ObjectID, anchors []objectstore.Attachment) (lifecyclemodel.PolicyRecord, error) {
 	active, err := s.store.ActivePolicies(ctx, s.now())
 	if err != nil {
 		return lifecyclemodel.PolicyRecord{}, err
 	}
+	roles := make([]string, 0, len(anchors))
+	for _, anchor := range anchors {
+		// Only live bindings govern: a detached anchor is history, and
+		// the resolution order consults the anchors that bind now.
+		if anchor.IsDetached {
+			continue
+		}
+		roles = append(roles, string(anchor.Role))
+	}
+	// The consultation order is the construction order: object, then
+	// one stage per live anchor role, then kind, tenant, system — the
+	// research's resolution ladder walked exactly once, in order, with
+	// no reordering step to get right.
 	resolution := policyResolution{
 		{shape: lifecyclemodel.AppliesObject, value: object.String()},
-		{shape: lifecyclemodel.AppliesAnchorRole, value: string(kind)},
-		{shape: lifecyclemodel.AppliesKind, value: string(kind)},
-		{shape: lifecyclemodel.AppliesTenant, value: tenant.String()},
-		{shape: lifecyclemodel.AppliesSystem, value: ""},
 	}
+	// The anchor-role stage matches when any live anchor carries the
+	// policy's role; an anchorless object has no anchor-role stage to
+	// consult, exactly as the resolution order requires.
+	for _, role := range roles {
+		resolution = append(resolution, policyResolutionStage{
+			shape: lifecyclemodel.AppliesAnchorRole, value: role,
+		})
+	}
+	resolution = append(resolution,
+		policyResolutionStage{shape: lifecyclemodel.AppliesKind, value: string(kind)},
+		policyResolutionStage{shape: lifecyclemodel.AppliesTenant, value: tenant.String()},
+		policyResolutionStage{shape: lifecyclemodel.AppliesSystem, value: ""},
+	)
 	for _, stage := range resolution {
 		for _, policy := range active {
 			if policy.AppliesShape != stage.shape {
@@ -295,6 +330,19 @@ func (s *Service) policyFor(ctx context.Context, tenant identity.TenantID, kind 
 		}
 	}
 	return lifecyclemodel.PolicyRecord{}, faults.New(faults.CategoryValidation, codePolicyInactive, detailPolicyInactive)
+}
+
+// appendEvent appends one event through the store presenting the zero
+// sequence: the store assigns the per-object number inside the append's
+// own transaction — the one place the log's latest sequence and the
+// insert share a transaction, so a same-transaction second event for the
+// object continues the count and two racing writers collide on the
+// unique fence as the retryable sequence conflict. The sequence is the
+// log's assigned, concurrency-controlled concern — no caller presents
+// it, and a stale read from outside the transaction never shapes it.
+func (s *Service) appendEvent(ctx context.Context, r persistence.Runner, rec lifecyclemodel.EventRecord) error {
+	rec.Seq = 0
+	return s.store.AppendEvent(ctx, r, rec)
 }
 
 // systemDefaultRule is the seeded system-default policy's rule name.

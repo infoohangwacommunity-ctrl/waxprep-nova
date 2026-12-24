@@ -137,6 +137,29 @@ func (d PolicyDocument) Validate() error {
 		if transition.When.State == transition.To {
 			return faults.New(faults.CategoryValidation, codePolicyInvalid, detailPolicyInvalid)
 		}
+		// Floors bind everyone (research Part 8): a transition that
+		// expires an object (moves it to the detached state, where reads
+		// refuse) may not fire below the retention floor the document
+		// itself declares for its class.
+		if transition.To == objectstore.ObjectDetached {
+			days := 0
+			if transition.When.AgeDays != nil {
+				days = *transition.When.AgeDays
+			}
+			if transition.When.LastReadBeforeDays != nil && *transition.When.LastReadBeforeDays > days {
+				days = *transition.When.LastReadBeforeDays
+			}
+			if days < d.Retention.FloorDays {
+				return faults.New(faults.CategoryValidation, codeRetentionFloor, detailRetentionFloor)
+			}
+		}
+		// Policies never restore: backward transitions into the active
+		// state are explicit, authorization-gated, audited service
+		// operations (research Part 7's monotonicity rule); a policy
+		// document that tries to encode one is refused.
+		if transition.To == objectstore.ObjectActive {
+			return faults.New(faults.CategoryValidation, codePolicyInvalid, detailPolicyInvalid)
+		}
 	}
 	return nil
 }

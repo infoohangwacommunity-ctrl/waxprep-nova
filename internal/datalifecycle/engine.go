@@ -34,7 +34,16 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 			return err
 		}
 		for _, record := range due {
-			policy, err := s.policyFor(ctx, tenant, kindOfObject(ctx, s.objects, record), record.Object)
+			// The sweep resolves the same policy the commit resolved:
+			// the object's live anchor set feeds the anchor-role stage
+			// here exactly as the commit fact carries it there — a
+			// decision-input read, and a record whose read fails stays
+			// due for the next pass.
+			anchors, err := s.objects.Attachments(ctx, objectstore.ObjectRef{Tenant: tenant, Object: record.Object})
+			if err != nil {
+				continue
+			}
+			policy, err := s.policyFor(ctx, tenant, kindOfObject(ctx, s.objects, record), record.Object, anchors)
 			if err != nil {
 				continue
 			}
@@ -62,7 +71,7 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 			}); err != nil {
 				return err
 			}
-			if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+			if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 				ID: lifecyclemodel.NewEventID(), Tenant: tenant, Object: record.Object,
 				Type: transitionEventType(record.State, target), PayloadVersion: 1,
 				Payload:    statePayload(record.Object, record.State, target, policy.PolicyID),
@@ -105,7 +114,7 @@ func (s *Service) RecordLineage(ctx context.Context, r persistence.Runner, rec l
 	if err != nil {
 		return lifecyclemodel.LineageRecord{}, err
 	}
-	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: rec.Tenant, Object: rec.DerivedObject,
 		Type: lifecyclemodel.EventLineageRecorded, PayloadVersion: 1,
 		Payload: invalidationPayload(inserted), OccurredAt: s.now(), RecordedAt: s.now(),

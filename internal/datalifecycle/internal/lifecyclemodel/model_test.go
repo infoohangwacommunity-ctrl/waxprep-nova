@@ -307,6 +307,14 @@ func TestEventRecordValidate(t *testing.T) {
 	if err := tenantLevel.Validate(); err != nil {
 		t.Fatalf("a tenant-level event must validate on the single sequence value: %v", err)
 	}
+	// The assignment presentation: the zero sequence is the caller asking
+	// the store to assign the next number inside the append's own
+	// transaction — a well-formed shape, not a malformed one.
+	assignment := validEvent()
+	assignment.Seq = 0
+	if err := assignment.Validate(); err != nil {
+		t.Fatalf("the zero sequence is the store-assigns presentation and must validate: %v", err)
+	}
 
 	cases := []struct {
 		name   string
@@ -318,11 +326,7 @@ func TestEventRecordValidate(t *testing.T) {
 		{"reserved erasure type", func(rec *EventRecord) { rec.Type = EventSubjectErasureRequested }},
 		{"reserved recompute type", func(rec *EventRecord) { rec.Type = EventDerivationRecomputed }},
 		{"invented type", func(rec *EventRecord) { rec.Type = EventType("object.deleted") }},
-		{"zero sequence", func(rec *EventRecord) { rec.Seq = 0 }},
-		{"tenant-level event off the single sequence", func(rec *EventRecord) {
-			rec.Object = objectstore.ObjectID{}
-			rec.Seq = 2
-		}},
+		{"negative sequence", func(rec *EventRecord) { rec.Seq = -1 }},
 		{"missing payload version", func(rec *EventRecord) { rec.PayloadVersion = 0 }},
 		{"empty payload", func(rec *EventRecord) { rec.Payload = nil }},
 		{"malformed payload", func(rec *EventRecord) { rec.Payload = []byte(`{"v`) }},

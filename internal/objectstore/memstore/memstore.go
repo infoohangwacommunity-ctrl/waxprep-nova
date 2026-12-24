@@ -601,6 +601,36 @@ func (s *Store) CountBlobReferences(ctx context.Context, tenant identity.TenantI
 	return count, nil
 }
 
+// ObjectsCitingBlob lists the distinct objects whose versions cite one
+// blob — the integrity fan-out's seed set, in identifier order for a
+// deterministic walk. The walls answer exactly what the PostgreSQL
+// policies answer: a service actor of the tenant sees its citing objects,
+// and any other actor sees nothing.
+func (s *Store) ObjectsCitingBlob(ctx context.Context, tenant identity.TenantID, ref objectmodel.BlobRef) ([]objectmodel.ObjectID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sec.Kind() != identity.KindService || tenant != sec.Tenant() || ref.Tenant != tenant {
+		return nil, nil
+	}
+	seen := make(map[objectmodel.ObjectID]bool)
+	var out []objectmodel.ObjectID
+	for _, rec := range s.versions {
+		if rec.Tenant == tenant && rec.BlobHash == ref.Hash && !seen[rec.Object] {
+			seen[rec.Object] = true
+			out = append(out, rec.Object)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i][:], out[j][:]) < 0 })
+	return out, nil
+}
+
 // TenantUsage counts one tenant's footprint from the blob and record tables
 // for the quota checks: every byte the tenant's blob rows declare — the
 // committed footprint, with orphans as transient housekeeping and never a

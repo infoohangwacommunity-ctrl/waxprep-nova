@@ -353,6 +353,20 @@ func contractBlobs(ctx context.Context, tb TB, factory Factory, now func() time.
 	if err != nil || cited != 2 {
 		tb.Fatalf("the recount must agree with the citing version rows, got %d err=%v", cited, err)
 	}
+	// The citing objects are the integrity fan-out's seed set: the distinct
+	// objects whose versions cite the content address, one identity however
+	// many versions cite it.
+	citing, err := pair.Primary.ObjectsCitingBlob(service, platform, ref)
+	if err != nil || len(citing) != 1 || citing[0] != object.ID {
+		tb.Fatalf("the citing objects must be the one object exactly once, got %+v err=%v", citing, err)
+	}
+	// A blob no version cites seeds an empty fan-out.
+	uncited := objectmodel.BlobRef{
+		Tenant: identity.PlatformTenantID, Algorithm: objectmodel.AlgorithmSHA256, Hash: suiteHash("uncited"),
+	}
+	if empty, err := pair.Primary.ObjectsCitingBlob(service, platform, uncited); err != nil || len(empty) != 0 {
+		tb.Fatalf("an uncited blob must answer the empty seed set, got %+v err=%v", empty, err)
+	}
 
 	// Two releases bring the count to zero — the orphan class, a
 	// classification, never a deletion.
@@ -993,6 +1007,9 @@ func contractIsolationProbes(ctx context.Context, tb TB, factory Factory, now fu
 	if _, err := pair.Primary.CountBlobReferences(plain, platform, ref); !isNoContextFault(err) {
 		tb.Fatalf("CountBlobReferences without a security context must be the no-context fault, got %v", err)
 	}
+	if _, err := pair.Primary.ObjectsCitingBlob(plain, platform, ref); !isNoContextFault(err) {
+		tb.Fatalf("ObjectsCitingBlob without a security context must be the no-context fault, got %v", err)
+	}
 	if _, err := pair.Primary.TenantUsage(plain, platform); !isNoContextFault(err) {
 		tb.Fatalf("TenantUsage without a security context must be the no-context fault, got %v", err)
 	}
@@ -1079,6 +1096,9 @@ func contractIsolationProbes(ctx context.Context, tb TB, factory Factory, now fu
 	}
 	if count, err := pair.Primary.CountBlobReferences(foreign, foreignTenant, objectmodel.BlobRef{Tenant: foreignTenant, Algorithm: ref.Algorithm, Hash: ref.Hash}); err != nil || count != 0 {
 		tb.Fatalf("a foreign tenant's recount must count nothing, got %d err=%v", count, err)
+	}
+	if citing, err := pair.Primary.ObjectsCitingBlob(foreign, foreignTenant, objectmodel.BlobRef{Tenant: foreignTenant, Algorithm: ref.Algorithm, Hash: ref.Hash}); err != nil || len(citing) != 0 {
+		tb.Fatalf("a foreign tenant's citing set must be empty, got %+v err=%v", citing, err)
 	}
 	if usage, err := pair.Primary.TenantUsage(foreign, foreignTenant); err != nil || usage.Bytes != 0 || usage.Objects != 0 || usage.Versions != 0 {
 		tb.Fatalf("a foreign tenant's usage must be zero, got %+v err=%v", usage, err)
@@ -1194,6 +1214,9 @@ func contractIsolationProbes(ctx context.Context, tb TB, factory Factory, now fu
 	}
 	if count, err := pair.Primary.CountBlobReferences(subject, platform, ref); err != nil || count != 0 {
 		tb.Fatalf("the recount must answer the subject nothing, got %d err=%v", count, err)
+	}
+	if citing, err := pair.Primary.ObjectsCitingBlob(subject, platform, ref); err != nil || len(citing) != 0 {
+		tb.Fatalf("the citing set must answer the subject nothing, got %+v err=%v", citing, err)
 	}
 	// The usage shape under the owner policies: no bytes, no versions, and
 	// exactly the subject's own object records.

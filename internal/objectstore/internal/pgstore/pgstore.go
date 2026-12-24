@@ -158,6 +158,14 @@ SELECT algorithm, hash FROM object_blobs
 SELECT count(*) FROM object_versions
     WHERE tenant_id = $1 AND blob_algorithm = $2 AND blob_hash = $3
 `
+	// sqlObjectsCitingBlob lists the distinct objects whose versions cite
+	// one blob — the integrity fan-out's seed set, ordered so the walk is
+	// deterministic.
+	sqlObjectsCitingBlob = `
+SELECT DISTINCT object_id FROM object_versions
+    WHERE tenant_id = $1 AND blob_algorithm = $2 AND blob_hash = $3
+    ORDER BY object_id
+`
 	// sqlTenantUsage counts the committed footprint: bytes over every blob
 	// row of the tenant regardless of state, because quarantined and orphaned
 	// bytes still occupy storage and the orphan class is transient
@@ -658,6 +666,44 @@ func (s *Store) CountBlobReferences(ctx context.Context, tenant identity.TenantI
 		return 0, wrapStore(err)
 	}
 	return count, nil
+}
+
+// ObjectsCitingBlob lists the distinct objects whose versions cite one
+// blob — the integrity fan-out's seed set: the lifecycle seam walks the
+// citing objects' live lineage edges to append one derivation.invalidated
+// event per downstream derivation.
+func (s *Store) ObjectsCitingBlob(ctx context.Context, tenant identity.TenantID, ref objectmodel.BlobRef) ([]objectmodel.ObjectID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tenant != sec.Tenant() || ref.Tenant != tenant {
+		return nil, wrongTenant()
+	}
+	var out []objectmodel.ObjectID
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		rows, err := r.Query(ctx, sqlObjectsCitingBlob,
+			uuidArg(tenant), string(ref.Algorithm), ref.Hash.String())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id pgtype.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, objectmodel.ObjectID(id.Bytes))
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, wrapStore(err)
+	}
+	return out, nil
 }
 
 // TenantUsage counts one tenant's footprint from the blob and record

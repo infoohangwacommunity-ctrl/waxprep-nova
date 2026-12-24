@@ -517,6 +517,24 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 		if err != nil && !errors.Is(err, objectmodel.ErrObjectNotFound) {
 			return err
 		}
+		// The object's committed live bindings, read BEFORE this
+		// transaction writes its own: the memory store has no
+		// transaction isolation, so a later read would already see
+		// this commit's inserts and the union with this commit's own
+		// bindings would duplicate them. Reading first gives both
+		// stores the same committed-only answer, and the union
+		// completes the set. The read's error keeps its own name:
+		// the branch below decides on the object read's error.
+		committedAnchors, anchorsErr := store.AttachmentsByObject(ctx, sec.Tenant(), transfer.Object)
+		if anchorsErr != nil {
+			return anchorsErr
+		}
+		committedLive := make([]objectmodel.Attachment, 0, len(committedAnchors))
+		for _, one := range committedAnchors {
+			if !one.IsDetached {
+				committedLive = append(committedLive, one)
+			}
+		}
 		reason := opts.Reason
 		var version objectmodel.ObjectVersion
 		var object objectmodel.ObjectRecord
@@ -578,11 +596,19 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 			return err
 		}
 		if sink := s.sinkOf(); sink != nil {
+			// The fact carries the object's live anchor set as this
+			// commit leaves it: the committed bindings read before
+			// this transaction's writes, plus the bindings this
+			// commit adds — detached history never reaches the
+			// fact, because the fact is the anchors that bind
+			// now.
+			live := append(append([]objectmodel.Attachment(nil), committedLive...), bindings...)
 			if err := sink.OnCommit(ctx, r, CommitFact{
 				Tenant: transfer.Tenant, Object: object.ID, Version: version.Version, Kind: transfer.Kind,
 				Owner: transfer.Owner, Reason: reason, Corrects: opts.CorrectsVersion,
 				Blob: ref, Size: transfer.DeclaredSize, Actor: sec.Principal(),
 				Basis: identity.ReasonOwnerRule, Correlation: opts.Correlation, CommittedAt: now,
+				Anchors: live,
 			}); err != nil {
 				return err
 			}
@@ -594,10 +620,12 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 		return ObjectRef{}, err
 	}
 	// The staging copy is dead bytes the moment the content address holds the
-	// canonical stream: reap it here — the bytes never became an object's
-	// canonical form — and a crash between the commit and the reap leaves a
-	// session-keyed orphan no metadata row names, the same accepted
-	// orphan-on-crash the reference arithmetic allows.
+	// canonical stream: reap it here — one of exactly three sanctioned call
+	// sites of the destructive SPI, all three on session-scoped staging keys,
+	// bytes that never became an object's canonical form — and a crash
+	// between the commit and the reap leaves a session-keyed orphan no
+	// metadata row names, the same accepted orphan-on-crash the reference
+	// arithmetic allows.
 	if err := provider.DeleteIfUnreferenced(ctx, stagingKeyOf(transfer.Tenant, session)); err != nil {
 		s.logger.Warn(ctx, "objectstore_staging_reap_failed", slog.Any("fault", err))
 	}
@@ -652,10 +680,11 @@ func (t *Transfers) AbortUpload(ctx context.Context, session objectmodel.Transfe
 			}
 		}
 	}
-	// The abort path is one of the sanctioned destructive call sites: the
-	// session's staged bytes never became an object, so the abort reaps them
-	// itself — an absent staging key is the no-op of a session that never
-	// streamed.
+	// The abort path is one of exactly three sanctioned call sites of the
+	// destructive SPI, all three on session-scoped staging keys: the
+	// session's staged bytes never became an object, so the abort reaps
+	// them itself — an absent staging key is the no-op of a session that
+	// never streamed.
 	if err := provider.DeleteIfUnreferenced(ctx, stagingKeyOf(transfer.Tenant, session)); err != nil {
 		return err
 	}

@@ -31,13 +31,16 @@ func TestPolicyDocumentGoldenFormat(t *testing.T) {
 
 func TestPolicyDocumentRefusesMalformed(t *testing.T) {
 	for name, raw := range map[string]string{
-		"wrong version":     `{"v":2,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"standard","floor_days":90}}`,
-		"unknown field":     `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"standard","floor_days":90},"surprise":1}`,
-		"trailing data":     `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"standard","floor_days":90}} {}`,
-		"reserved state":    `{"v":1,"policy":"x","states":{"on_commit":"purged"},"transitions":[],"retention":{"class":"standard","floor_days":90}}`,
-		"floor below class": `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"durable","floor_days":1}}`,
-		"both conditions":   `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"active","age_days":1,"last_read_before_days":1},"to":"dormant"}],"retention":{"class":"standard","floor_days":90}}`,
-		"self transition":   `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"active","age_days":1},"to":"active"}],"retention":{"class":"standard","floor_days":90}}`,
+		"wrong version":          `{"v":2,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"standard","floor_days":90}}`,
+		"unknown field":          `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"standard","floor_days":90},"surprise":1}`,
+		"trailing data":          `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"standard","floor_days":90}} {}`,
+		"reserved state":         `{"v":1,"policy":"x","states":{"on_commit":"purged"},"transitions":[],"retention":{"class":"standard","floor_days":90}}`,
+		"floor below class":      `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[],"retention":{"class":"durable","floor_days":1}}`,
+		"both conditions":        `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"active","age_days":1,"last_read_before_days":1},"to":"dormant"}],"retention":{"class":"standard","floor_days":90}}`,
+		"self transition":        `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"active","age_days":1},"to":"active"}],"retention":{"class":"standard","floor_days":90}}`,
+		"detach below the floor": `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"dormant","age_days":30},"to":"detached"}],"retention":{"class":"standard","floor_days":90}}`,
+		"detach below the floor on the read condition": `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"active","last_read_before_days":30},"to":"detached"}],"retention":{"class":"standard","floor_days":90}}`,
+		"a policy may not restore":                     `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"archived","age_days":365},"to":"active"}],"retention":{"class":"durable","floor_days":365}}`,
 	} {
 		if _, err := decodePolicyDocument([]byte(raw)); err == nil {
 			t.Fatalf("%s must be refused", name)
@@ -49,6 +52,14 @@ func TestPolicyDocumentRefusesMalformed(t *testing.T) {
 	}
 	if _, err := decodePolicyDocument([]byte("not json at all")); err == nil {
 		t.Fatal("garbage must be refused")
+	}
+	// The boundary: a detach that fires exactly at the floor is the
+	// floor's own meaning — the refusal begins one day below it, and
+	// the restore path stays the explicit, authorization-gated service
+	// operation's business, never a policy document's.
+	atFloor := `{"v":1,"policy":"x","states":{"on_commit":"active"},"transitions":[{"when":{"state":"dormant","age_days":90},"to":"detached"}],"retention":{"class":"standard","floor_days":90}}`
+	if _, err := decodePolicyDocument([]byte(atFloor)); err != nil {
+		t.Fatalf("a detach at the floor is the floor's own meaning and must decode: %v", err)
 	}
 }
 

@@ -1102,3 +1102,110 @@ func TestPostgresServiceAuditPassRecordsRows(t *testing.T) {
 	_, _, err = fx.service.Read(ctx, ref, objectmodel.RangeSpec{}, VerifyFull)
 	faultCode(t, err, codeObjectUnknown)
 }
+
+// recordingSink captures the commit facts the lifecycle seam receives, so
+// the suite can prove what the objectstore hands its sink: the objectstore
+// owns the fact's construction, the data lifecycle owns its meaning.
+type recordingSink struct {
+	mu       sync.Mutex
+	commits  []CommitFact
+	presigns int
+	quotas   int
+}
+
+// OnCommit records one commit fact.
+func (s *recordingSink) OnCommit(_ context.Context, _ persistence.Runner, fact CommitFact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commits = append(s.commits, fact)
+	return nil
+}
+
+// OnPresignIssued counts one presign fact.
+func (s *recordingSink) OnPresignIssued(_ context.Context, _ persistence.Runner, _ PresignFact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.presigns++
+	return nil
+}
+
+// OnQuotaRefused counts one quota fact.
+func (s *recordingSink) OnQuotaRefused(_ context.Context, _ QuotaFact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.quotas++
+	return nil
+}
+
+// OnIntegrity counts nothing: the integrity fact's own suite covers it.
+func (s *recordingSink) OnIntegrity(_ context.Context, _ persistence.Runner, _ IntegrityFact) error {
+	return nil
+}
+
+// snapshot returns the recorded commit facts.
+func (s *recordingSink) snapshot() []CommitFact {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]CommitFact(nil), s.commits...)
+}
+
+// TestCommitFactCarriesTheLiveAnchorSet proves the lifecycle seam's commit
+// fact: a fresh commit's anchor set is the binding the commit itself made,
+// and a later version append on the anchored object still carries the
+// object's live anchor set — the set the policy resolution's anchor-role
+// stage consults, never the detached history.
+func TestCommitFactCarriesTheLiveAnchorSet(t *testing.T) {
+	f := newTestService(t)
+	sink := &recordingSink{}
+	f.service.SetSink(sink)
+	anchorRef := [16]byte{9, 8, 7, 6}
+	_, ref := f.uploadObject(t, []byte("anchored content"), func(req *OpenUploadRequest) {
+		req.Anchors = []AnchorBinding{{
+			AnchorKind: objectmodel.AnchorPrincipal, AnchorRef: anchorRef, Role: "note.primary",
+		}}
+	})
+	facts := sink.snapshot()
+	if len(facts) != 1 {
+		t.Fatalf("one commit must deliver exactly one fact, got %d", len(facts))
+	}
+	fact := facts[0]
+	if fact.Tenant != identity.PlatformTenantID || fact.Object != ref.Object || fact.Version != 1 {
+		t.Fatalf("the fact must name the committed identity: %+v", fact)
+	}
+	if fact.Kind != testKindSlug || fact.Owner != f.student || fact.Reason != objectmodel.ReasonInitial {
+		t.Fatalf("the fact must carry the object's meaning: %+v", fact)
+	}
+	if len(fact.Anchors) != 1 || fact.Anchors[0].Role != "note.primary" || fact.Anchors[0].IsDetached {
+		t.Fatalf("the fact must carry the commit's one live binding: %+v", fact.Anchors)
+	}
+	if fact.Anchors[0].AnchorRef != anchorRef || fact.Anchors[0].Object != ref.Object {
+		t.Fatalf("the fact's binding must be the object's own: %+v", fact.Anchors[0])
+	}
+
+	// A later version append carries the object's live anchor set: the
+	// store's committed answer, the decision-input read the seam resolves
+	// its anchor-role stage from.
+	hash := contentHash([]byte("anchored content"))
+	blobRef := objectmodel.BlobRef{Tenant: identity.PlatformTenantID, Algorithm: objectmodel.AlgorithmSHA256, Hash: hash}
+	if err := f.pool.WithRunnerTx(f.serviceCtx(), func(ctx context.Context, r persistence.Runner) error {
+		_, err := f.service.AppendVersion(ctx, r, VersionRequest{
+			Tenant: identity.PlatformTenantID, Object: ref.Object, Kind: testKindSlug,
+			Owner: f.student, Blob: blobRef, Size: int64(len("anchored content")),
+			Reason: objectmodel.ReasonRevision, Basis: identity.ReasonOwnerRule, Correlation: "sink-test",
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("append the second version: %v", err)
+	}
+	facts = sink.snapshot()
+	if len(facts) != 2 {
+		t.Fatalf("the version append must deliver its own fact, got %d", len(facts))
+	}
+	appended := facts[1]
+	if appended.Version != 2 || appended.Reason != objectmodel.ReasonRevision {
+		t.Fatalf("the append's fact must name the appended version: %+v", appended)
+	}
+	if len(appended.Anchors) != 1 || appended.Anchors[0].Role != "note.primary" || appended.Anchors[0].IsDetached {
+		t.Fatalf("the append's fact must still carry the object's live anchor set: %+v", appended.Anchors)
+	}
+}

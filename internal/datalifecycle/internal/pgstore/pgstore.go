@@ -572,6 +572,13 @@ func (s *Store) AppendEvent(ctx context.Context, r persistence.Runner, rec lifec
 	if err := r.QueryRow(ctx, sqlLatestSeq, uuidArg(rec.Tenant), nullableObject(rec.Object)).Scan(&last); err != nil {
 		return wrapStore(err)
 	}
+	// The store assigns the sequence: a caller presenting the zero value
+	// asks for the next number; a caller presenting a number (the replay
+	// path) is checked against the log's own latest, and a collision is the
+	// retryable sequence conflict.
+	if rec.Seq == 0 {
+		rec.Seq = last + 1
+	}
 	if rec.Seq != last+1 {
 		return lifecyclemodel.ErrSeqConflict
 	}

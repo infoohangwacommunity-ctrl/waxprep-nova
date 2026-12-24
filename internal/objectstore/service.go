@@ -451,6 +451,55 @@ func (s *Service) Stat(ctx context.Context, ref ObjectRef) (ObjectStat, error) {
 	return stat, nil
 }
 
+// Attachments lists one object's bindings, the live ones ahead of the
+// detached history — the anchor roles the lifecycle seam resolves
+// policies from, and the surface its sweep consults when no commit fact
+// carries the set. The authorization decision runs first; a foreign
+// tenant's object is indistinguishable from a missing one.
+func (s *Service) Attachments(ctx context.Context, ref ObjectRef) ([]Attachment, error) {
+	sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireTenant(sec, ref.Tenant); err != nil {
+		return nil, err
+	}
+	_, _, store, _, err := s.live()
+	if err != nil {
+		return nil, err
+	}
+	object, err := store.Object(ctx, sec.Tenant(), ref.Object)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.decide(ctx, sec, identity.ActionObjectRead, identity.Resource{
+		Shape: identity.ResourceOwnerClass, Tenant: sec.Tenant(), Owner: object.Owner, Value: string(object.Kind),
+	}); err != nil {
+		return nil, err
+	}
+	return store.AttachmentsByObject(ctx, sec.Tenant(), ref.Object)
+}
+
+// ObjectsCitingBlob lists the distinct objects whose versions cite one
+// blob — the integrity fan-out's seed set the lifecycle seam walks the
+// downstream derivations from. The list walls answer exactly what the
+// store's policies answer: the tenant's own citing objects, nothing
+// cross-tenant.
+func (s *Service) ObjectsCitingBlob(ctx context.Context, ref BlobRef) ([]ObjectID, error) {
+	sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireTenant(sec, ref.Tenant); err != nil {
+		return nil, err
+	}
+	_, _, store, _, err := s.live()
+	if err != nil {
+		return nil, err
+	}
+	return store.ObjectsCitingBlob(ctx, sec.Tenant(), ref)
+}
+
 // ListByKind returns one kind's objects for the caller's tenant, oldest
 // first, keyset-paginated by the time-ordered object identifier.
 func (s *Service) ListByKind(ctx context.Context, query KindQuery) ([]ObjectSummary, error) {
@@ -562,11 +611,27 @@ func (s *Service) AppendVersion(ctx context.Context, r persistence.Runner, req V
 		return ObjectRef{}, err
 	}
 	if sink := s.sinkOf(); sink != nil {
+		// The fact's anchor set is the object's live bindings — the
+		// decision-input read the lifecycle seam resolves its anchor-role
+		// policy stage from, with detached history filtered out because
+		// the fact is the anchors that bind now. AppendVersion binds
+		// nothing, so the store's live answer is the complete set.
+		stored, err := store.AttachmentsByObject(ctx, sec.Tenant(), updated.ID)
+		if err != nil {
+			return ObjectRef{}, err
+		}
+		live := make([]objectmodel.Attachment, 0, len(stored))
+		for _, anchor := range stored {
+			if !anchor.IsDetached {
+				live = append(live, anchor)
+			}
+		}
 		fact := CommitFact{
 			Tenant: req.Tenant, Object: updated.ID, Version: version.Version, Kind: req.Kind,
 			Owner: updated.Owner, Reason: req.Reason, Corrects: req.CorrectsVersion,
 			Blob: req.Blob, Size: req.Size, Actor: sec.Principal(), Basis: req.Basis,
 			Correlation: req.Correlation, CommittedAt: version.CreatedAt,
+			Anchors: live,
 		}
 		if err := sink.OnCommit(ctx, r, fact); err != nil {
 			return ObjectRef{}, err

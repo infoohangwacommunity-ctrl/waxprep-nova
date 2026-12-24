@@ -118,6 +118,12 @@ type Store interface {
 	// AttachmentsByAnchor lists one anchor's live bindings.
 	AttachmentsByAnchor(ctx context.Context, tenant identity.TenantID, anchor AnchorKind, ref [16]byte) ([]Attachment, error)
 
+	// ObjectsCitingBlob lists the objects whose versions cite one blob —
+	// the integrity fan-out's seed set: the derivations downstream of a
+	// quarantined blob are found through the citing objects' live edges,
+	// and the distinct object identities are all the fan-out needs.
+	ObjectsCitingBlob(ctx context.Context, tenant identity.TenantID, ref BlobRef) ([]ObjectID, error)
+
 	// InsertTransfer opens one transfer session row.
 	InsertTransfer(ctx context.Context, r persistence.Runner, rec TransferRecord) (TransferRecord, error)
 

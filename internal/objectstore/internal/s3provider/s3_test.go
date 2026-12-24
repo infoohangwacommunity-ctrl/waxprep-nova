@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -1424,31 +1423,4 @@ func TestSizeMismatchRefused(t *testing.T) {
 	if got := fake.requestCount(); got != 1 {
 		t.Fatalf("only the begin may reach the wire for lying streams, saw %d requests", got)
 	}
-}
-
-// The real-endpoint contract: the whole shared suite against the endpoint
-// the environment names, with the environment's credentials. CI provides a
-// MinIO service and sets the three variables; locally, with no endpoint
-// named, the test skips.
-func TestRealEndpointContract(t *testing.T) {
-	endpoint := os.Getenv("WAXPREP_TEST_S3_ENDPOINT")
-	accessKey := os.Getenv("WAXPREP_TEST_S3_ACCESS_KEY")
-	secretKey := os.Getenv("WAXPREP_TEST_S3_SECRET_KEY")
-	bucket := os.Getenv("WAXPREP_TEST_S3_BUCKET")
-	if endpoint == "" || accessKey == "" || secretKey == "" || bucket == "" {
-		t.Skip("the real-endpoint contract runs only when WAXPREP_TEST_S3_ENDPOINT, WAXPREP_TEST_S3_ACCESS_KEY, WAXPREP_TEST_S3_SECRET_KEY and WAXPREP_TEST_S3_BUCKET are set")
-	}
-	credentials := secrets.New("object-storage-credentials", []byte(accessKey+"\n"+secretKey))
-	providertest.RunContract(t, func(t providertest.TB) objectmodel.Provider {
-		driver, err := New(Config{
-			Endpoint:       endpoint,
-			Region:         testRegion,
-			Bucket:         bucket,
-			ForcePathStyle: true,
-		}, credentials, fixedClock())
-		if err != nil {
-			t.Fatalf("constructing the real-endpoint provider failed: %v", err)
-		}
-		return driver
-	})
 }

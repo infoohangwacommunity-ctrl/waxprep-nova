@@ -158,12 +158,12 @@ func (r EventRecord) Validate() error {
 	if r.ID.IsZero() || r.Tenant.IsZero() {
 		return fmt.Errorf("lifecyclemodel: event record is missing its identity")
 	}
-	if r.Object.IsZero() {
-		if r.Seq != 1 {
-			return fmt.Errorf("lifecyclemodel: a tenant-level event rides the single sequence value")
-		}
-	} else if r.Seq < 1 {
-		return fmt.Errorf("lifecyclemodel: an object event carries its per-object sequence number")
+	// The per-object sequence is the log's own assigned, concurrency-
+	// controlled concern: callers present the zero value and the store fills
+	// it inside the append's transaction, so validation judges everything
+	// except the number the store owns.
+	if r.Seq < 0 {
+		return fmt.Errorf("lifecyclemodel: an event sequence cannot be negative")
 	}
 	if !r.Type.Shipped() {
 		return fmt.Errorf("lifecyclemodel: event record carries a type no shipped code path may emit")

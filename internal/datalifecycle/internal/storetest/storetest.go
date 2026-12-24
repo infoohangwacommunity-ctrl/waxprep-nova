@@ -699,6 +699,31 @@ func contractEvents(ctx context.Context, tb TB, factory Factory, now func() time
 		tb.Fatalf("the retry must land on the next sequence: %v %d", err, last)
 	}
 
+	// The assignment seam the shipped callers ride: presenting the zero
+	// sequence asks the store for the next number, and the store resolves
+	// it inside the append's own transaction — so two zero-presenting
+	// events for the same object inside one transaction continue the
+	// count, in both stores, with no outside read shaping the number.
+	assigned := newObjectEvent(tb, object, 0, lifecyclemodel.EventObjectArchived, now())
+	assignedNext := newObjectEvent(tb, object, 0, lifecyclemodel.EventObjectRepaired, now())
+	write(service, tb, pair, func(ctx context.Context, r persistence.Runner) error {
+		if err := pair.Primary.AppendEvent(ctx, r, assigned); err != nil {
+			return err
+		}
+		return pair.Primary.AppendEvent(ctx, r, assignedNext)
+	})
+	last, err = pair.Primary.LatestSeq(service, platform, object)
+	if err != nil || last != 7 {
+		tb.Fatalf("two zero-presenting appends in one transaction must continue the count to seven: %v %d", err, last)
+	}
+	assignedReplay, err := pair.Primary.EventsByObject(service, platform, object, 5, 2)
+	if err != nil || len(assignedReplay) != 2 {
+		tb.Fatalf("the assigned pair must replay after the fifth sequence: %v %+v", err, assignedReplay)
+	}
+	if assignedReplay[0].Seq != 6 || assignedReplay[0].ID != assigned.ID || assignedReplay[1].Seq != 7 || assignedReplay[1].ID != assignedNext.ID {
+		tb.Fatalf("the store must have assigned six then seven in transaction order: %+v", assignedReplay)
+	}
+
 	// The per-type poll: the three state-change events page by the
 	// identifier cursor, ascending, covering the set exactly once.
 	firstPage, err := pair.Primary.EventsByType(service, platform, lifecyclemodel.EventObjectStateChanged, lifecyclemodel.EventID{}, 2)
@@ -748,6 +773,40 @@ func contractEvents(ctx context.Context, tb TB, factory Factory, now func() time
 		if !rec.Object.IsZero() || rec.Seq != 1 {
 			tb.Fatalf("a tenant-level fact carries no object and the single sequence value: %+v", rec)
 		}
+	}
+	// A tenant-level fact presenting a number off the single sequence is
+	// the store's sequence fence to refuse, in both stores — the shape
+	// validation admits the number; the log's own ground truth rejects it.
+	offSequence := newTenantEvent(tb, lifecyclemodel.EventQuotaExceeded, now())
+	offSequence.Seq = 2
+	err = attempt(service, pair, func(ctx context.Context, r persistence.Runner) error {
+		return pair.Primary.AppendEvent(ctx, r, offSequence)
+	})
+	if !errors.Is(err, lifecyclemodel.ErrSeqConflict) {
+		tb.Fatalf("a tenant-level fact off the single sequence must be the conflict sentinel, got %v", err)
+	}
+	// A tenant-level fact presenting zero asks for the single sequence
+	// value, the assignment seam's tenant-level answer.
+	assignedTenant := newTenantEvent(tb, lifecyclemodel.EventQuotaExceeded, now())
+	assignedTenant.Seq = 0
+	write(service, tb, pair, func(ctx context.Context, r persistence.Runner) error {
+		return pair.Primary.AppendEvent(ctx, r, assignedTenant)
+	})
+	assignedQuotas, err := pair.Primary.EventsByType(service, platform, lifecyclemodel.EventQuotaExceeded, lifecyclemodel.EventID{}, 10)
+	if err != nil || len(assignedQuotas) != 3 {
+		tb.Fatalf("the zero-presenting tenant-level fact must land: %v %+v", err, assignedQuotas)
+	}
+	assignedSeen := false
+	for _, rec := range assignedQuotas {
+		if rec.ID == assignedTenant.ID {
+			assignedSeen = true
+			if rec.Seq != 1 {
+				tb.Fatalf("the assigned tenant-level fact must ride the single sequence value: %+v", rec)
+			}
+		}
+	}
+	if !assignedSeen {
+		tb.Fatalf("the assigned tenant-level fact must be replayable: %+v", assignedQuotas)
 	}
 }
 
