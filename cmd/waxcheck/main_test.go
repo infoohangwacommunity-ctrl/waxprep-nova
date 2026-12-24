@@ -167,7 +167,7 @@ func TestSBOMCommandOnRepository(t *testing.T) {
 }
 
 const minimalConfig = `{
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -177,7 +177,7 @@ const minimalConfig = `{
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
-  "tableOwnership": {"probe_records": "internal/a"},
+  "tableOwnership": {"probe_records": "internal/a"}, "studentTables": {},
   "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
@@ -248,7 +248,7 @@ func TestCoverageRatchetToleratesOlderBaseSchema(t *testing.T) {
 	}
 
 	olderBase := filepath.Join(dir, "base-old.json")
-	olderSchema := strings.Replace(minimalConfig, `"schemaVersion": 5`, `"schemaVersion": 3`, 1)
+	olderSchema := strings.Replace(minimalConfig, `"schemaVersion": 6`, `"schemaVersion": 3`, 1)
 	if err := os.WriteFile(olderBase, []byte(olderSchema), 0o644); err != nil {
 		t.Fatal(err)
 	}

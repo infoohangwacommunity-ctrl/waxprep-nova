@@ -146,8 +146,8 @@ const (
 // package. The governed reveal access is handed down unchanged: the store
 // persists a revision's instruction only through it, and fails closed when
 // the reveal is denied.
-func NewPostgresStore(pool *persistence.Pool, access *provenance.Access) (Store, error) {
-	return pgstore.New(pool, access)
+func NewPostgresStore(pool *persistence.Pool, access *provenance.Access, stamp persistence.Stamp) (Store, error) {
+	return pgstore.New(pool, access, stamp)
 }
 
 // Migrations re-exports the PostgreSQL store's schema steps, so the

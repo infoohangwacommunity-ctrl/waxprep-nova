@@ -125,15 +125,102 @@ func TestCheckPassesTheRealRepository(t *testing.T) {
 		"schedule_revisions":   "internal/scheduler",
 		"schedule_occurrences": "internal/scheduler",
 		"waxprep_migrations":   "internal/persistence",
+		"tenants":              "internal/identity",
+		"principals":           "internal/identity",
+		"external_identities":  "internal/identity",
+		"sessions":             "internal/identity",
+		"memberships":          "internal/identity",
+		"access_grants":        "internal/identity",
+		"security_events":      "internal/identity",
 	}
 	res := Check(context.Background(), Options{
 		Root:           root,
 		List:           composition.Migrations(),
 		TableOwnership: ownership,
+		// The student-table contract mirrors the repository's own: the
+		// scheduler's owner-linked tables and the identity domain's
+		// principal-keyed tables, each with its owner column or none.
+		StudentTables: map[string]string{
+			"schedule_records":     "owner",
+			"schedule_revisions":   "",
+			"schedule_occurrences": "",
+			"principals":           "id",
+			"external_identities":  "principal_id",
+			"sessions":             "principal_id",
+			"memberships":          "principal_id",
+		},
 	})
 	if res.Status != gate.StatusPass {
 		t.Fatalf("the real repository must pass the gate, got %s with %d findings: %v", res.Status, len(res.Findings), res.Findings)
 	}
+}
+
+// TestStudentTableRuleCatchesMissingWalls proves the Stage 07 sibling rule:
+// a student-related table whose migrations miss the tenant column, the
+// owner column, row-level security or its policy fails with the
+// student-table rule, and a table born with all its walls passes.
+func TestStudentTableRuleCatchesMissingWalls(t *testing.T) {
+	root := cleanRoot(t)
+	base := fixtureMigration(nil)
+	missingTenant := base
+	missingTenant.SQL = "CREATE TABLE probe_records (id integer PRIMARY KEY, owner text NOT NULL); " +
+		"ALTER TABLE probe_records ENABLE ROW LEVEL SECURITY; " +
+		"CREATE POLICY probe_records_service ON probe_records USING (current_setting('wax.actor_kind', true) = 'service');"
+	res := Check(context.Background(), Options{
+		Root:           root,
+		List:           []persistence.Migration{missingTenant},
+		TableOwnership: fixtureOwnership(),
+		StudentTables:  map[string]string{"probe_records": "owner"},
+	})
+	if finding := findRule(res, RuleTableStudent); finding == nil {
+		t.Fatalf("a student table missing its tenant column must fail with %s, got %v", RuleTableStudent, res.Findings)
+	}
+	// The scheduler's real shape — columns in an early step, walls in a
+	// later one — must pass: the rule reads the combination, not one step.
+	steps := []persistence.Migration{
+		{
+			Version: 1, Name: "probe-v1", Owner: "internal/jobs",
+			SQL:           "CREATE TABLE probe_records (id integer PRIMARY KEY, owner text NOT NULL)",
+			Compatibility: persistence.CompatibilityCompatible,
+		},
+		{
+			Version: 2, Name: "probe-v2", Owner: "internal/jobs",
+			SQL: "ALTER TABLE probe_records ADD COLUMN tenant_id uuid NOT NULL; " +
+				"ALTER TABLE probe_records ENABLE ROW LEVEL SECURITY; " +
+				"ALTER TABLE probe_records FORCE ROW LEVEL SECURITY; " +
+				"CREATE POLICY probe_records_service ON probe_records USING (tenant_id = (select NULLIF(current_setting('wax.tenant_id', true), '')::uuid))",
+			Compatibility: persistence.CompatibilityCompatible,
+		},
+	}
+	res = Check(context.Background(), Options{
+		Root:           root,
+		List:           steps,
+		TableOwnership: fixtureOwnership(),
+		StudentTables:  map[string]string{"probe_records": "owner"},
+	})
+	if finding := findRule(res, RuleTableStudent); finding != nil {
+		t.Fatalf("a student table born with all its walls must pass, got %v", finding)
+	}
+	// A table that names no owner column skips only that wall.
+	res = Check(context.Background(), Options{
+		Root:           root,
+		List:           steps,
+		TableOwnership: fixtureOwnership(),
+		StudentTables:  map[string]string{"probe_records": ""},
+	})
+	if finding := findRule(res, RuleTableStudent); finding != nil {
+		t.Fatalf("a student table with no owner column must pass on the other walls, got %v", finding)
+	}
+}
+
+// findRule returns the first finding carrying the rule, or nil.
+func findRule(res gate.CheckResult, rule string) *gate.Finding {
+	for i := range res.Findings {
+		if res.Findings[i].Rule == rule {
+			return &res.Findings[i]
+		}
+	}
+	return nil
 }
 
 // TestCheckCatchesAnEditedMigration proves a registry fingerprint that no

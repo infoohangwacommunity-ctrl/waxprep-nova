@@ -117,6 +117,7 @@ func CheckMigrations(ctx context.Context, root string, cfg *Config) gate.CheckRe
 		Root:           root,
 		List:           composition.Migrations(),
 		TableOwnership: cfg.TableOwnershipMap(),
+		StudentTables:  cfg.StudentTablesMap(),
 	})
 }
 

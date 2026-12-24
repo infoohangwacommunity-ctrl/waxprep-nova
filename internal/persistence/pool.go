@@ -3,7 +3,11 @@
 // docs/ARCHITECTURE.md: the connection pool, the transaction runner and the
 // migration runner for the tables each stage brings. Stage 05 builds it for
 // the job and schedule stores; Stage 06 owns the wider database design
-// (schema strategy, integrity, performance and recovery as one system).
+// (schema strategy, integrity, performance and recovery as one system); and
+// Stage 07 adds the security stamp — the transaction-local session variables
+// the row-level security policies read, written by the Runner into every
+// business transaction whose context carries one, so no store can forget
+// them and no later stage can bypass them.
 //
 // It does not own: what the tables mean (the owning stages define their own
 // migrations), job execution or scheduling, configuration (it receives a
@@ -519,6 +523,14 @@ func (p *Pool) WithTx(ctx context.Context, fn func(ctx context.Context, tx pgx.T
 			_ = tx.Rollback(ctx)
 		}
 	}()
+	// The Stage 07 security stamp: when the context carries one, the
+	// transaction opens with the row-level security variables set, in one
+	// round trip, transaction-local. A context without a stamp runs
+	// unstamped — the system tables' path — and row-level-security tables
+	// answer an unstamped query with no rows: a clean deny, never an error.
+	if err := stampContextTransaction(ctx, tx); err != nil {
+		return err
+	}
 	if err := fn(ctx, tx); err != nil {
 		return err
 	}
@@ -572,6 +584,9 @@ func (p *Pool) WithRunnerTx(ctx context.Context, fn func(ctx context.Context, r 
 			_ = tx.Rollback(ctx)
 		}
 	}()
+	if err := stampContextTransaction(ctx, tx); err != nil {
+		return err
+	}
 	if err := fn(ctx, txRunner{tx: tx}); err != nil {
 		return err
 	}

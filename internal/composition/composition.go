@@ -39,6 +39,7 @@ import (
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/provenance"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
@@ -62,6 +63,7 @@ const (
 	codeNilPersistence   = "COMPOSITION-NIL-PERSISTENCE"
 	codeNilJobsStore     = "COMPOSITION-NIL-JOBS-STORE"
 	codeNilScheduler     = "COMPOSITION-NIL-SCHEDULER-STORE"
+	codeNilIdentity      = "COMPOSITION-NIL-IDENTITY"
 	codeNilJobs          = "COMPOSITION-NIL-JOBS"
 	codeNilService       = "COMPOSITION-NIL-SCHEDULER"
 	codeMissingLogger    = "COMPOSITION-MISSING-LOGGER"
@@ -71,6 +73,7 @@ const (
 	codeMissingVault     = "COMPOSITION-MISSING-VAULT"
 	codeMissingPool      = "COMPOSITION-MISSING-PERSISTENCE"
 	codeMissingSchedStr  = "COMPOSITION-MISSING-SCHEDULER-STORE"
+	codeMissingIdentity  = "COMPOSITION-MISSING-IDENTITY"
 	codeMissingJobsStr   = "COMPOSITION-MISSING-JOBS-STORE"
 	codeMissingJobs      = "COMPOSITION-MISSING-JOBS"
 	codeMissingService   = "COMPOSITION-MISSING-SCHEDULER"
@@ -252,8 +255,9 @@ type builders struct {
 	newHealth         func(string) (*runtime.HealthService, error)
 	newVault          func(context.Context, secrets.Source, secrets.Policy, ...secrets.Requirement) (*secrets.Vault, error)
 	newPersistence    func(persistence.Settings, *secrets.Scope, *logging.Logger, []persistence.Migration) (*persistence.Pool, error)
-	newSchedulerStore func(*persistence.Pool, *provenance.Access) (scheduler.Store, error)
+	newSchedulerStore func(*persistence.Pool, *provenance.Access, persistence.Stamp) (scheduler.Store, error)
 	newJobsStore      func(*persistence.Pool) (jobs.Store, error)
+	newIdentity       func(identity.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, identity.PrincipalID) (*identity.Service, error)
 	newJobs           func(jobs.Settings, jobs.Store, *jobs.Registry, *logging.Logger, otelmetric.Meter, ...jobs.Option) (*jobs.Engine, error)
 	newScheduler      func(scheduler.Settings, scheduler.Store, scheduler.Dispatcher, *logging.Logger, otelmetric.Meter, ...scheduler.Option) (*scheduler.Service, error)
 }
@@ -270,6 +274,7 @@ func defaultBuilders() builders {
 		newPersistence:    persistence.New,
 		newSchedulerStore: scheduler.NewPostgresStore,
 		newJobsStore:      jobs.NewPostgresStore,
+		newIdentity:       identity.New,
 		newJobs:           jobs.New,
 		newScheduler:      scheduler.NewService,
 	}
@@ -301,6 +306,8 @@ func (b builders) validate() error {
 		return faults.New(faults.CategoryInternal, codeMissingPool, detailMissingPool)
 	case b.newSchedulerStore == nil:
 		return faults.New(faults.CategoryInternal, codeMissingSchedStr, detailMissingSchedStr)
+	case b.newIdentity == nil:
+		return faults.New(faults.CategoryInternal, codeMissingIdentity, detailNilPart)
 	case b.newJobsStore == nil:
 		return faults.New(faults.CategoryInternal, codeMissingJobsStr, detailMissingJobsStr)
 	case b.newJobs == nil:
@@ -484,7 +491,7 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// constructor also reported an error.
 	acquisitionPolicy := secrets.PolicyFor(cfg.Env())
 	vault, err := b.newVault(ctx, secretsSource(cfg.SecretFileRoot(), acquisitionPolicy),
-		acquisitionPolicy, databaseRequirement())
+		acquisitionPolicy, databaseRequirement(), identityKERequirement(), identityPepperRequirement())
 	if vault != nil {
 		releases.push("vault", func(context.Context) error { return vault.Close() })
 	}
@@ -530,6 +537,35 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// behind.
 	releases.pop()
 
+	// 5b-bis. Identity: the Stage 07 component that resolves the identity
+	// key material at Start, constructs the identity store and exposes
+	// resolution, the owner bridge, sessions, decisions and the break-glass
+	// context. The composition mints the identity service's principal — a
+	// construction-time identity, exactly the way the migrator credential
+	// is a deployment identity — and the identity scope holds exactly the
+	// two key requirements the vault resolved with the pool's credential.
+	// The service is registered before the error is inspected; Stop of a
+	// never-started service is defined to succeed.
+	identityScope, err := vault.For(identity.Consumer)
+	if err != nil {
+		return fail(err)
+	}
+	identityService, err := b.newIdentity(identitySettings(cfg), identityScope, logger, pool,
+		identity.NewPrincipalID())
+	if identityService != nil {
+		releases.push("identity", identityService.Stop)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if identityService == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilIdentity, detailNilPart))
+	}
+	if err := rt.Attach(identityService); err != nil {
+		return fail(err)
+	}
+	releases.pop()
+
 	// 5c. Provenance access: the schedule store persists a revision's
 	// instruction only behind the owner-governed reveal, so the allow
 	// list loads before the store is built and a failed load fails the
@@ -546,7 +582,17 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// register with the release stack; the ownership rule still
 	// governs the handed-over value: it is never used after an error,
 	// and releasing the pool releases the store.
-	scheduleStore, err := b.newSchedulerStore(pool, access)
+	// The scheduler's service stamp: the schedule store's row-level-security
+	// identity. The principal is minted at composition — construction-time
+	// identity, the pattern the migrator credential established — and the
+	// grants that authorize it key on the principal kind, never on a
+	// per-boot identifier.
+	schedulerStamp := persistence.Stamp{
+		TenantID:    identity.PlatformTenantID.String(),
+		PrincipalID: identity.NewPrincipalID().String(),
+		ActorKind:   string(identity.KindService),
+	}
+	scheduleStore, err := b.newSchedulerStore(pool, access, schedulerStamp)
 	if err != nil {
 		return fail(err)
 	}
@@ -776,6 +822,35 @@ func persistenceSettings(bg config.Background, db config.Database, env config.En
 	}
 }
 
+// identityKERequirement completes the identity service's key-encryption-key
+// requirement with its file location, mirroring the application pool's
+// requirement: the production file source resolves it under the configured
+// secrets root by the credential's own name, and the development environment
+// source ignores the location, so one requirement value serves both policies.
+func identityKERequirement() secrets.Requirement {
+	requirement := identity.KERequirement()
+	requirement.File = identity.KERequirementName
+	return requirement
+}
+
+// identityPepperRequirement completes the blind-index pepper requirement the
+// same way.
+func identityPepperRequirement() secrets.Requirement {
+	requirement := identity.PepperRequirement()
+	requirement.File = identity.PepperRequirementName
+	return requirement
+}
+
+// identitySettings maps the identity configuration onto the identity
+// service's settings. The two budgets are the whole section; the key
+// material never passes through the configuration, only through the vault.
+func identitySettings(cfg *config.Config) identity.Settings {
+	return identity.Settings{
+		SessionTTL:     cfg.Identity().SessionTTL,
+		EventRetention: cfg.Identity().EventRetention,
+	}
+}
+
 // migratorRequirement completes the release step's credential requirement
 // with its file location, mirroring the application pool's requirement: the
 // production file source resolves it under the configured secrets root by
@@ -796,6 +871,7 @@ func migratorRequirement() secrets.Requirement {
 // what the database should look like.
 func Migrations() []persistence.Migration {
 	merged := append(jobs.Migrations(), scheduler.Migrations()...)
+	merged = append(merged, identity.Migrations()...)
 	slices.SortFunc(merged, func(a, b persistence.Migration) int {
 		return cmp.Compare(a.Version, b.Version)
 	})

@@ -205,6 +205,13 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 	if database.Migrations != "auto" {
 		t.Errorf("Database().Migrations = %q, want the development-resolved auto", database.Migrations)
 	}
+	identity := cfg.Identity()
+	if identity.SessionTTL != 24*time.Hour {
+		t.Errorf("Identity().SessionTTL = %v, want the 24h default", identity.SessionTTL)
+	}
+	if identity.EventRetention != 30*24*time.Hour {
+		t.Errorf("Identity().EventRetention = %v, want the 30d default", identity.EventRetention)
+	}
 	if got := cfg.ProvenanceAccessFile(); got != ".wax/provenance-access.json" {
 		t.Errorf("ProvenanceAccessFile() = %q, want the default access file path", got)
 	}
@@ -240,6 +247,24 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 			verify: func(t *testing.T, cfg *Config) {
 				if cfg.Env() != EnvironmentProduction {
 					t.Errorf("Env() = %q, want production", cfg.Env())
+				}
+			},
+		},
+		{
+			name: "identity session ttl",
+			src:  Map{"WAXPREP_IDENTITY_SESSION_TTL": "4h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if cfg.Identity().SessionTTL != 4*time.Hour {
+					t.Errorf("Identity().SessionTTL = %v, want 4h", cfg.Identity().SessionTTL)
+				}
+			},
+		},
+		{
+			name: "identity event retention",
+			src:  Map{"WAXPREP_IDENTITY_SECURITY_EVENT_RETENTION": "48h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if cfg.Identity().EventRetention != 48*time.Hour {
+					t.Errorf("Identity().EventRetention = %v, want 48h", cfg.Identity().EventRetention)
 				}
 			},
 		},

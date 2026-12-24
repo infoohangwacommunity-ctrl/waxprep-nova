@@ -419,7 +419,7 @@ func Name() string { return "provider/" + denied.Name() }
 func TestConfigInternalDependenciesValidation(t *testing.T) {
 	base := func(deps string) string {
 		doc := `{
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -429,7 +429,7 @@ func TestConfigInternalDependenciesValidation(t *testing.T) {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
-  "tableOwnership": {"probe_records": "internal/a"},
+  "tableOwnership": {"probe_records": "internal/a"}, "studentTables": {},
   "internalDependencies": __DEPS__,
   "dependencies": {},
   "exceptions": [],
@@ -496,7 +496,7 @@ func coverageConfig() *Config {
 func plainContentConfig(t *testing.T, profile string) *Config {
 	t.Helper()
 	cfg, err := DecodeConfig(strings.NewReader(fmt.Sprintf(`{
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -507,6 +507,7 @@ func plainContentConfig(t *testing.T, profile string) *Config {
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
   "tableOwnership": {"probe_records": "internal/app"},
+  "studentTables": {},
   "internalDependencies": {"internal/app": []},
   "dependencies": {},
   "exceptions": [],
@@ -982,7 +983,7 @@ func TestAssetDiscoveryFindsUnregisteredLocations(t *testing.T) {
 
 func validConfigJSON() string {
 	return `{
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race", "fuzz"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -992,7 +993,7 @@ func validConfigJSON() string {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
-  "tableOwnership": {"probe_records": "internal/a"},
+  "tableOwnership": {"probe_records": "internal/a"}, "studentTables": {},
   "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
@@ -1005,7 +1006,7 @@ func TestConfigValidationCanaries(t *testing.T) {
 		name string
 		json string
 	}{
-		{"wrong schema", strings.Replace(validConfigJSON(), `"schemaVersion": 5`, `"schemaVersion": 1`, 1)},
+		{"wrong schema", strings.Replace(validConfigJSON(), `"schemaVersion": 6`, `"schemaVersion": 1`, 1)},
 		{"unknown profile", strings.Replace(validConfigJSON(), `"internal/a": "tooling"`, `"internal/a": "mystery"`, 1)},
 		{"unknown field", strings.Replace(validConfigJSON(), `"maxExceptions": 4`, `"maxExceptions": 4, "extra": true`, 1)},
 		{"coverage for unclassified", strings.Replace(validConfigJSON(), `"coverage": {"internal/a": 50}`, `"coverage": {"internal/b": 50}`, 1)},
@@ -1402,10 +1403,10 @@ func FuzzDecodeConfig(f *testing.F) {
 	f.Add(validConfigJSON())
 	f.Add(strings.Replace(validConfigJSON(), `"internal/a": []`, `"internal/a": ["internal/a"]`, 1))
 	f.Add(strings.Replace(validConfigJSON(), `"internalDependencies": {"internal/a": []},\n  `, "", 1))
-	f.Add(`{"schemaVersion": 5, "trailing`)
+	f.Add(`{"schemaVersion": 6, "trailing`)
 	f.Add("")
 	f.Add("\x00\x01binary")
-	f.Add(`{"schemaVersion": 5, "packages": {"internal/a": "tooling"}, "internalDependencies": {"internal/a": ["cmd/x"]}}`)
+	f.Add(`{"schemaVersion": 6, "packages": {"internal/a": "tooling"}, "internalDependencies": {"internal/a": ["cmd/x"]}}`)
 	f.Fuzz(func(t *testing.T, data string) {
 		cfg, err := DecodeConfig(strings.NewReader(data))
 		if err != nil {
@@ -1495,7 +1496,7 @@ func TestWorkflowJobPermissionCanaries(t *testing.T) {
 
 func suiteConfigJSON(suites string) string {
 	return `{
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": ["format", "hygiene"],
   "suites": ` + suites + `,
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -1505,7 +1506,7 @@ func suiteConfigJSON(suites string) string {
   "embeds": {},
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
-  "tableOwnership": {"probe_records": "internal/a"},
+  "tableOwnership": {"probe_records": "internal/a"}, "studentTables": {},
   "internalDependencies": {"internal/a": []},
   "dependencies": {},
   "exceptions": [],
@@ -1554,7 +1555,7 @@ func TestSuiteValidationCanaries(t *testing.T) {
 
 func TestApprovedImportsPassArchitecture(t *testing.T) {
 	cfg, err := DecodeConfig(strings.NewReader(`{
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "requiredChecks": ["format", "hygiene"],
   "suites": {"ci": ["format", "hygiene"], "nightly": ["race"]},
   "protectedPaths": [{"path": ".wax/**", "reason": "governed"}],
@@ -1565,6 +1566,7 @@ func TestApprovedImportsPassArchitecture(t *testing.T) {
   "provenanceAccessFile": ".wax/provenance-access.json",
   "transportPackages": [],
   "tableOwnership": {"probe_records": "internal/app"},
+  "studentTables": {},
   "internalDependencies": {"internal/app": []},
   "dependencies": {"example.org/lib": "MIT"},
   "exceptions": [],

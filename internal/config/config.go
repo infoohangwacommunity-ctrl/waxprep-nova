@@ -274,6 +274,26 @@ type Database struct {
 	Migrations string
 }
 
+// Identity holds the identity service's budgets. Stage 07 introduces it:
+// the session lifetime the server-side session records carry, and the
+// security-event audit trail's retention window. Every field parses and
+// validates even when background execution is disabled, so a bad value can
+// never hide behind a disabled section. The credential material this
+// section's consumer resolves never passes through this package: the keys
+// arrive through the reserved WAXPREP_SECRET_ namespace.
+type Identity struct {
+	// SessionTTL bounds one session's lifetime, from its start to its
+	// expiry. Sessions are server-side records: revocation is one write,
+	// expiry is a read of truth, never token arithmetic.
+	SessionTTL time.Duration
+	// EventRetention bounds how long the security-event audit records are
+	// retained before the data lifecycle stage prunes them: a recorded,
+	// tier-validated decision rather than an ambient habit. The events
+	// carry technical identifiers and fixed vocabularies only, so a long
+	// window is safe by construction.
+	EventRetention time.Duration
+}
+
 // Provenance holds the provenance boundary configuration, following the
 // small single-field section precedent of Health.
 type Provenance struct {
@@ -316,6 +336,7 @@ type Config struct {
 	background Background
 	scheduler  Scheduler
 	database   Database
+	identity   Identity
 	provenance Provenance
 	secrets    Secrets
 
@@ -413,6 +434,9 @@ func (c *Config) Scheduler() Scheduler { return c.scheduler }
 
 // Database returns the validated database budget configuration.
 func (c *Config) Database() Database { return c.database }
+
+// Identity returns the identity section.
+func (c *Config) Identity() Identity { return c.identity }
 
 // ProvenanceAccessFile returns the owner-governed reveal allow list's path,
 // cleaned to a relative path below the process working directory.
