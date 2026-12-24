@@ -95,7 +95,9 @@
     "internal/identity/internal/crypt": "application",
     "internal/identity/internal/pgstore": "application",
     "internal/identity/internal/storetest": "application",
-    "internal/identity/memstore": "application"
+    "internal/identity/memstore": "application",
+    "internal/objectstore/internal/objectmodel": "application",
+    "internal/objectstore/internal/crypt": "application"
   },
   "coverage": {
     "internal/assurance": 65,
@@ -129,7 +131,9 @@
     "internal/identity/internal/crypt": 90,
     "internal/identity/internal/pgstore": 55,
     "internal/identity/internal/storetest": 70,
-    "internal/identity/memstore": 80
+    "internal/identity/memstore": 80,
+    "internal/objectstore/internal/objectmodel": 60,
+    "internal/objectstore/internal/crypt": 85
   },
   "mutation": {
     "internal/assurance/gate": 65,
@@ -309,6 +313,15 @@
     "internal/identity/memstore": [
       "internal/faults",
       "internal/identity/internal/identitymodel"
+    ],
+    "internal/objectstore/internal/objectmodel": [
+      "internal/faults",
+      "internal/identity",
+      "internal/persistence"
+    ],
+    "internal/objectstore/internal/crypt": [
+      "internal/faults",
+      "internal/identity"
     ]
   },
   "dependencies": {
