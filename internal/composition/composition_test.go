@@ -31,6 +31,7 @@ import (
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
 	jobsMemstore "github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs/memstore"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/runtime"
@@ -91,6 +92,7 @@ const (
 	codeHostileSchedStore = "TEST-SCHEDULER-STORE-BUILD"
 	codeHostileJobs       = "TEST-JOBS-BUILD"
 	codeHostileScheduler  = "TEST-SCHEDULER-BUILD"
+	codeHostileObjectStr  = "TEST-OBJECTSTORE-BUILD"
 
 	// Stable runtime fault codes the composition path must surface.
 	codeDuplicateComponent = "RUNTIME-DUPLICATE-COMPONENT"
@@ -116,9 +118,26 @@ const (
 	testSecretIdentityPepper   = "WAXPREP_SECRET_IDENTITY_INDEX_PEPPER"
 	testIdentityKeyMaterial    = "comp-test-kek-xxxxxxxxxxxxxxxxxx"
 	testIdentityPepperMaterial = "comp-test-pepper-xxxxxxxxxxxxxxx"
-	testDatabaseURLUnused      = "postgres://composition-test-unused@127.0.0.1:1/unused?sslmode=disable"
-	testOwnerFixture           = "composition-owner-fixture"
-	testMeterScope             = "waxprep-composition-test"
+
+	// The storage section's keys and fixtures, Stage 08: the enabled path
+	// selects the memory provider — development's legitimate shape — and the
+	// vault double serves the objectstore's two requirements. The KEK
+	// fixture is exactly the 32 bytes the envelope key set requires, and the
+	// credential fixture is the driver's fixed two-line form, even though
+	// the memory provider never reads it: the vault resolves what the
+	// composition asks for, not what the provider will use.
+	testEnvStorageProvider             = "WAXPREP_STORAGE_PROVIDER"
+	testStorageProviderMemory          = "memory"
+	testStorageProviderFilesystem      = "filesystem"
+	testEnvStorageFilesystemRoot       = "WAXPREP_STORAGE_FILESYSTEM_ROOT"
+	testStorageFilesystemRoot          = "/var/tmp/waxprep-composition-objects"
+	testSecretObjectstoreCredentials   = "WAXPREP_SECRET_OBJECT_STORAGE_CREDENTIALS"
+	testSecretObjectstoreKEK           = "WAXPREP_SECRET_OBJECTSTORE_KEK"
+	testObjectstoreCredentialsMaterial = "comp-test-access\ncomp-test-secret"
+	testObjectstoreKEKMaterial         = "comp-test-objectstore-kek-xxxxxx"
+	testDatabaseURLUnused              = "postgres://composition-test-unused@127.0.0.1:1/unused?sslmode=disable"
+	testOwnerFixture                   = "composition-owner-fixture"
+	testMeterScope                     = "waxprep-composition-test"
 
 	// Seeded-schedule vocabulary: the zone the seeded grammar runs in,
 	// the technical owner and the opaque instruction's seed text.
@@ -149,6 +168,7 @@ const (
 	stepPersistence    = "persistence"
 	stepSchedulerStore = "scheduler-store"
 	stepIdentity       = "identity"
+	stepObjectStore    = "objectstore"
 	stepJobsStore      = "jobs-store"
 	stepJobs           = "jobs"
 	stepScheduler      = "scheduler"
@@ -653,6 +673,17 @@ func TestComposeRejectsSilentPartialConstruction(t *testing.T) {
 			code: codeNilIdentity,
 		},
 		{
+			name:       "objectstore",
+			background: true,
+			base:       backgroundBuilders,
+			mutate: func(b *builders) {
+				b.newObjectStore = func(objectstore.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, objectstore.Decider, otelmetric.Meter, func() time.Time) (*objectstore.Service, error) {
+					return nil, nil
+				}
+			},
+			code: codeNilObjectStore,
+		},
+		{
 			name:       "scheduler store",
 			background: true,
 			base:       backgroundBuilders,
@@ -814,6 +845,9 @@ func TestComposeConstructionPlanIsComplete(t *testing.T) {
 		b.newJobsStore == nil || b.newJobs == nil || b.newScheduler == nil {
 		t.Fatal("the approved construction plan must name every background constructor; the plan is checked even when the background block is skipped")
 	}
+	if b.newObjectStore == nil {
+		t.Fatal("the approved construction plan must name the objectstore constructor; the plan is checked even when the background block is skipped")
+	}
 }
 
 // TestComposeRejectsIncompleteConstructionPlan proves the fail-closed
@@ -874,6 +908,12 @@ func TestComposeRejectsIncompleteConstructionPlan(t *testing.T) {
 			name:   "identity",
 			clear:  func(b *builders) { b.newIdentity = nil },
 			code:   codeMissingIdentity,
+			detail: detailNilPart,
+		},
+		{
+			name:   "objectstore",
+			clear:  func(b *builders) { b.newObjectStore = nil },
+			code:   codeMissingObjectStr,
 			detail: detailNilPart,
 		},
 		{
@@ -957,6 +997,12 @@ func TestComposeRejectsIncompleteConstructionPlan(t *testing.T) {
 				b.newJobsStore = func(pool *persistence.Pool) (jobs.Store, error) {
 					count("jobs-store")
 					return store(pool)
+				}
+			}
+			if constructor := b.newObjectStore; constructor != nil {
+				b.newObjectStore = func(s objectstore.Settings, scope *secrets.Scope, logger *logging.Logger, pool *persistence.Pool, decider objectstore.Decider, meter otelmetric.Meter, now func() time.Time) (*objectstore.Service, error) {
+					count("objectstore")
+					return constructor(s, scope, logger, pool, decider, meter, now)
 				}
 			}
 			if engine := b.newJobs; engine != nil {
@@ -1240,6 +1286,26 @@ func TestComposeReleasesResourcesReturnedAlongsideErrors(t *testing.T) {
 		assertPrimaryFault(t, err, hostile, codeNilIdentity)
 	})
 
+	t.Run("objectstore handed over with an error is stopped once", func(t *testing.T) {
+		cfg := backgroundConfig(t)
+		hostile := hostileFault(codeHostileObjectStr)
+		b := backgroundBuilders(t)
+		constructor := b.newObjectStore
+		b.newObjectStore = func(s objectstore.Settings, scope *secrets.Scope, logger *logging.Logger, pool *persistence.Pool, decider objectstore.Decider, meter otelmetric.Meter, now func() time.Time) (*objectstore.Service, error) {
+			service, _ := constructor(s, scope, logger, pool, decider, meter, now)
+			return service, hostile
+		}
+
+		app, err := compose(context.Background(), Settings{Config: cfg, LogWriter: io.Discard}, b)
+		if app != nil || err == nil {
+			t.Fatalf("an objectstore service handed over with an error must fail construction, got app=%v err=%v", app, err)
+		}
+		assertPrimaryFault(t, err, hostile, codeHostileObjectStr)
+		if joinedCount(err) != 1 {
+			t.Fatalf("the objectstore, vault and telemetry releases succeed, so no cleanup error may be joined, got %v", err)
+		}
+	})
+
 	t.Run("schedule store handed over with an error owns nothing to release", func(t *testing.T) {
 		cfg := backgroundConfig(t)
 		hostile := hostileFault(codeHostileSchedStore)
@@ -1343,6 +1409,7 @@ func backgroundConfig(t *testing.T) *config.Config {
 	return developmentConfig(t, map[string]string{
 		testEnvBackgroundEnabled: testBackgroundOn,
 		testEnvProvenanceAccess:  testAccessFile,
+		testEnvStorageProvider:   testStorageProviderMemory,
 	})
 }
 
@@ -1360,7 +1427,9 @@ func backgroundBuilders(t *testing.T) builders {
 		environ := func() []string {
 			return []string{testSecretDatabaseURL + "=" + testDatabaseURLUnused,
 				testSecretIdentityKEK + "=" + testIdentityKeyMaterial,
-				testSecretIdentityPepper + "=" + testIdentityPepperMaterial}
+				testSecretIdentityPepper + "=" + testIdentityPepperMaterial,
+				testSecretObjectstoreCredentials + "=" + testObjectstoreCredentialsMaterial,
+				testSecretObjectstoreKEK + "=" + testObjectstoreKEKMaterial}
 		}
 		return secrets.Resolve(ctx, secrets.NewEnvSource(environ), policy, reqs...)
 	}
@@ -1442,6 +1511,12 @@ func (r *orderRecorder) wrap(b builders) builders {
 			return constructor(s, scope, logger, pool, principal)
 		}
 	}
+	if constructor := b.newObjectStore; constructor != nil {
+		b.newObjectStore = func(s objectstore.Settings, scope *secrets.Scope, logger *logging.Logger, pool *persistence.Pool, decider objectstore.Decider, meter otelmetric.Meter, now func() time.Time) (*objectstore.Service, error) {
+			r.record(stepObjectStore)
+			return constructor(s, scope, logger, pool, decider, meter, now)
+		}
+	}
 	if constructor := b.newJobsStore; constructor != nil {
 		b.newJobsStore = func(pool *persistence.Pool) (jobs.Store, error) {
 			r.record(stepJobsStore)
@@ -1494,14 +1569,16 @@ func TestComposeKeepsTheStage04GraphWhenBackgroundIsDisabled(t *testing.T) {
 
 // TestComposeBuildsTheBackgroundGraphInConstructionOrder proves the enabled
 // path constructs the whole background subsystem through the production
-// constructors, in the approved construction order — vault, pool, schedule
-// store, job store, registry, engine, adapter, scheduler — the sequence the
-// attach calls sit inside, so the runtime receives the components in Start
-// order: health, persistence, jobs, scheduler. Only the vault resolves
-// through the fixed test environment; the pool, both stores, the registry
-// with its two kinds, the engine, the adapter and the scheduler are the
-// production constructions, none of them started. The end-to-end proof of
-// the Start order and the reverse drain is the PostgreSQL full-path test.
+// constructors, in the approved construction order — vault, pool, identity,
+// objectstore, schedule store, job store, registry, engine, adapter,
+// scheduler — the sequence the attach calls sit inside, so the runtime
+// receives the components in Start order: health, persistence, identity,
+// objectstore, jobs, scheduler. Only the vault resolves through the fixed
+// test environment; the pool, the identity service, the objectstore, both
+// stores, the registry with its two kinds, the engine, the adapter and the
+// scheduler are the production constructions, none of them started. The
+// end-to-end proof of the Start order and the reverse drain is the
+// PostgreSQL full-path test.
 func TestComposeBuildsTheBackgroundGraphInConstructionOrder(t *testing.T) {
 	cfg := backgroundConfig(t)
 	recorder := &orderRecorder{}
@@ -1513,7 +1590,7 @@ func TestComposeBuildsTheBackgroundGraphInConstructionOrder(t *testing.T) {
 	}
 	want := []string{
 		stepLogger, stepTelemetry, stepRuntime, stepHealth,
-		stepVault, stepPersistence, stepIdentity, stepSchedulerStore, stepJobsStore, stepJobs, stepScheduler,
+		stepVault, stepPersistence, stepIdentity, stepObjectStore, stepSchedulerStore, stepJobsStore, stepJobs, stepScheduler,
 	}
 	if got := recorder.steps(); !slices.Equal(got, want) {
 		t.Fatalf("the enabled construction order = %v, want %v", got, want)
@@ -1522,8 +1599,8 @@ func TestComposeBuildsTheBackgroundGraphInConstructionOrder(t *testing.T) {
 	// names sorted; the registration sequence itself is carried by the
 	// construction order above and proven end to end — Start order and
 	// reverse drain — by the PostgreSQL run in the full-path test below.
-	if got := app.Components(); !slices.Equal(got, []string{"health", "identity", "jobs", "persistence", "scheduler"}) {
-		t.Fatalf("the enabled graph must register exactly health, identity, jobs, persistence and scheduler, got %v", got)
+	if got := app.Components(); !slices.Equal(got, []string{"health", "identity", "jobs", "objectstore", "persistence", "scheduler"}) {
+		t.Fatalf("the enabled graph must register exactly health, identity, jobs, objectstore, persistence and scheduler, got %v", got)
 	}
 	if app.vault == nil {
 		t.Fatal("the enabled graph must own the resolved vault so Shutdown can wipe it")
@@ -1594,6 +1671,7 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 	cfg := developmentConfig(t, map[string]string{
 		testEnvBackgroundEnabled: testBackgroundOn,
 		testEnvProvenanceAccess:  testAccessFile,
+		testEnvStorageProvider:   testStorageProviderMemory,
 		testEnvBackgroundPoll:    "200ms",
 		testEnvBgMaintenance:     "2s",
 		testEnvStartupTimeout:    "10s",
@@ -1605,7 +1683,9 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 		environ := func() []string {
 			return []string{testSecretDatabaseURL + "=" + dsn,
 				testSecretIdentityKEK + "=" + testIdentityKeyMaterial,
-				testSecretIdentityPepper + "=" + testIdentityPepperMaterial}
+				testSecretIdentityPepper + "=" + testIdentityPepperMaterial,
+				testSecretObjectstoreCredentials + "=" + testObjectstoreCredentialsMaterial,
+				testSecretObjectstoreKEK + "=" + testObjectstoreKEKMaterial}
 		}
 		return secrets.Resolve(ctx, secrets.NewEnvSource(environ), policy, reqs...)
 	}
@@ -1859,6 +1939,7 @@ func TestComposeFailsClosedWhenTheRevealAllowListIsMissing(t *testing.T) {
 	cfg := developmentConfig(t, map[string]string{
 		testEnvBackgroundEnabled: testBackgroundOn,
 		testEnvProvenanceAccess:  "assurance/missing-access-list.json",
+		testEnvStorageProvider:   testStorageProviderMemory,
 	})
 	b := backgroundBuilders(t)
 
@@ -1886,10 +1967,15 @@ func TestComposeFailsClosedWhenTheRevealAllowListIsMissing(t *testing.T) {
 // never consulted in production.
 func TestComposeProductionPolicyResolvesThroughTheConfiguredFileSource(t *testing.T) {
 	cfg := developmentConfig(t, map[string]string{
-		testEnvEnvironment:       testEnvironmentProduction,
-		testEnvBackgroundEnabled: testBackgroundOn,
-		testEnvProvenanceAccess:  testAccessFile,
+		testEnvEnvironment:           testEnvironmentProduction,
+		testEnvBackgroundEnabled:     testBackgroundOn,
+		testEnvProvenanceAccess:      testAccessFile,
+		testEnvStorageProvider:       testStorageProviderFilesystem,
+		testEnvStorageFilesystemRoot: testStorageFilesystemRoot,
 	})
+	// The filesystem root is never touched: the production policy fails the
+	// compose at the vault resolution, strictly before the objectstore step
+	// that would open the root.
 	accessErr := os.MkdirAll(filepath.Dir(testAccessFile), 0o755)
 	if accessErr == nil {
 		accessErr = os.WriteFile(testAccessFile, []byte(testAccessContent), 0o600)

@@ -139,6 +139,11 @@ func TestCheckPassesTheRealRepository(t *testing.T) {
 		"object_attachments":      "internal/objectstore",
 		"object_transfers":        "internal/objectstore",
 		"object_integrity_checks": "internal/objectstore",
+		"lifecycle_policies":      "internal/datalifecycle",
+		"lifecycle_records":       "internal/datalifecycle",
+		"lifecycle_events":        "internal/datalifecycle",
+		"lineage_edges":           "internal/datalifecycle",
+		"recovery_records":        "internal/datalifecycle",
 	}
 	res := Check(context.Background(), Options{
 		Root:           root,
@@ -160,6 +165,9 @@ func TestCheckPassesTheRealRepository(t *testing.T) {
 			"object_records":       "owner_principal",
 			"object_versions":      "",
 			"object_attachments":   "",
+			"lifecycle_records":    "",
+			"lifecycle_events":     "",
+			"lineage_edges":        "",
 		},
 	})
 	if res.Status != gate.StatusPass {

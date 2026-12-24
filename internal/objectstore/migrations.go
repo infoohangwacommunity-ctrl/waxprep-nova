@@ -1,6 +1,7 @@
 package objectstore
 
 import (
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/objectmodel"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/pgstore"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
 )
@@ -15,4 +16,10 @@ import (
 // should look like.
 func Migrations() []persistence.Migration {
 	return pgstore.Migrations()
+}
+
+// postgresStore builds the metadata store over the pool (the re-export
+// wall's constructor behind NewPostgresStore).
+func postgresStore(pool *persistence.Pool) (objectmodel.Store, error) {
+	return pgstore.New(pool)
 }

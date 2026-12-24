@@ -182,8 +182,8 @@ INSERT INTO object_records (
 	sqlInsertObjectVersion = `
 INSERT INTO object_versions (
     object_id, version_number, tenant_id, blob_algorithm, blob_hash,
-    metadata, reason, corrects_version, actor, basis, correlation, created_at)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+    size_bytes, metadata, reason, corrects_version, actor, basis, correlation, created_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 `
 	sqlSelectObject = `
 SELECT id, tenant_id, kind, owner_principal, current_state, current_version,
@@ -1216,6 +1216,31 @@ func (s *Store) ExpiredStagingTransfers(ctx context.Context, tenant identity.Ten
 // transaction: the blob row is resolved by its dedup identity first, so a
 // check against a blob that does not exist is ErrBlobNotFound and never a
 // trail row with a dangling reference.
+// sqlLockTenant takes the tenant's quota-serialization advisory lock for
+// the caller's transaction: transaction-scoped, so it releases at commit or
+// rollback without anyone remembering to free it, and keyed by the tenant so
+// concurrent commits of one tenant count and insert under one order while
+// other tenants proceed unhindered.
+const sqlLockTenant = `
+SELECT pg_advisory_xact_lock(hashtextextended($1, 0))
+`
+
+// LockTenant takes the tenant's quota-serialization lock for the caller's
+// transaction.
+func (s *Store) LockTenant(ctx context.Context, r persistence.Runner, tenant identity.TenantID) error {
+	_, sec, err := secured(ctx)
+	if err != nil {
+		return err
+	}
+	if sec.Tenant() != tenant {
+		return faults.New(faults.CategoryAuthorization, codeWrongTenant, detailWrongTenant)
+	}
+	if _, err := r.Exec(ctx, sqlLockTenant, tenant.String()); err != nil {
+		return wrapStore(err)
+	}
+	return nil
+}
+
 func (s *Store) InsertIntegrityCheck(ctx context.Context, r persistence.Runner, rec objectmodel.IntegrityCheck) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1400,6 +1425,7 @@ func scanVersion(row pgx.Row) (objectmodel.ObjectVersion, error) {
 		Object:      objectmodel.ObjectID(objectID.Bytes),
 		Version:     number,
 		Tenant:      identity.TenantID(tenant.Bytes),
+		Size:        sizeBytes,
 		Metadata:    metadata,
 		Reason:      objectmodel.VersionReason(reason),
 		Actor:       identity.PrincipalID(actor.Bytes),
@@ -1521,10 +1547,21 @@ func versionArgs(version objectmodel.ObjectVersion) []any {
 	}
 	return []any{
 		uuidArg(version.Object), version.Version, uuidArg(version.Tenant),
-		blobAlgorithm, blobHash, version.Metadata, string(version.Reason),
+		blobAlgorithm, blobHash, version.Size, jsonbDocument(version.Metadata), string(version.Reason),
 		corrects, uuidArg(version.Actor), string(version.Basis),
 		version.Correlation, version.CreatedAt,
 	}
+}
+
+// jsonbDocument maps one version's metadata document onto the metadata
+// column's NOT NULL jsonb: an absent document is the empty JSON object,
+// because the version model's zero value carries no document while the
+// column refuses SQL NULL — the model-to-schema mapping the store owns.
+func jsonbDocument(document []byte) []byte {
+	if len(document) == 0 {
+		return []byte("{}")
+	}
+	return document
 }
 
 // attachmentArgs renders one attachment row's arguments.

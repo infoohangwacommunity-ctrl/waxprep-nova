@@ -209,6 +209,7 @@ type ObjectVersion struct {
 	Version         int
 	Tenant          identity.TenantID
 	BlobHash        ContentHash
+	Size            int64
 	Metadata        []byte
 	Reason          VersionReason
 	CorrectsVersion int
@@ -223,6 +224,9 @@ type ObjectVersion struct {
 func (r ObjectVersion) Validate() error {
 	if r.Object.IsZero() || r.Tenant.IsZero() || r.Version < 1 {
 		return fmt.Errorf("objectmodel: object version is missing its identity")
+	}
+	if r.Size < 0 {
+		return fmt.Errorf("objectmodel: object version carries an impossible size")
 	}
 	if !r.Reason.Shipped() {
 		return fmt.Errorf("objectmodel: object version carries a reason no shipped code path may set")

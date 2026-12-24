@@ -1195,6 +1195,17 @@ func (s *Store) ExpiredStagingTransfers(ctx context.Context, tenant identity.Ten
 
 // InsertIntegrityCheck appends one integrity-check row; the integrity table
 // answers service actors only, on the write surface as everywhere else.
+// LockTenant is the quota-serialization no-op: the memory store's own mutex
+// already serializes every writer, so the advisory lock the PostgreSQL store
+// takes has nothing left to order here.
+func (s *Store) LockTenant(ctx context.Context, r persistence.Runner, tenant identity.TenantID) error {
+	sec, err := secured(ctx)
+	if err != nil {
+		return err
+	}
+	return guardTenant(sec, tenant)
+}
+
 func (s *Store) InsertIntegrityCheck(ctx context.Context, r persistence.Runner, rec objectmodel.IntegrityCheck) error {
 	if err := ctx.Err(); err != nil {
 		return err

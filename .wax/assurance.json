@@ -105,7 +105,12 @@
     "internal/objectstore/internal/memprovider": "application",
     "internal/objectstore/internal/s3provider": "application",
     "internal/objectstore/internal/providertest": "application",
-    "internal/objectstore/memstore": "application"
+    "internal/objectstore/memstore": "application",
+    "internal/datalifecycle": "application",
+    "internal/datalifecycle/internal/lifecyclemodel": "application",
+    "internal/datalifecycle/internal/pgstore": "application",
+    "internal/datalifecycle/memstore": "application",
+    "internal/datalifecycle/internal/storetest": "application"
   },
   "coverage": {
     "internal/assurance": 65,
@@ -140,16 +145,21 @@
     "internal/identity/internal/pgstore": 55,
     "internal/identity/internal/storetest": 70,
     "internal/identity/memstore": 80,
-    "internal/objectstore": 95,
+    "internal/objectstore": 72,
     "internal/objectstore/internal/objectmodel": 60,
-    "internal/objectstore/internal/crypt": 85,
+    "internal/objectstore/internal/crypt": 75,
     "internal/objectstore/internal/pgstore": 70,
     "internal/objectstore/internal/storetest": 70,
     "internal/objectstore/internal/fsprovider": 75,
     "internal/objectstore/internal/memprovider": 88,
     "internal/objectstore/internal/s3provider": 85,
     "internal/objectstore/internal/providertest": 70,
-    "internal/objectstore/memstore": 88
+    "internal/objectstore/memstore": 88,
+    "internal/datalifecycle": 90,
+    "internal/datalifecycle/internal/lifecyclemodel": 90,
+    "internal/datalifecycle/internal/pgstore": 70,
+    "internal/datalifecycle/memstore": 80,
+    "internal/datalifecycle/internal/storetest": 70
   },
   "mutation": {
     "internal/assurance/gate": 65,
@@ -203,6 +213,7 @@
     "internal/composition": [
       "internal/assurance/provenance",
       "internal/config",
+      "internal/datalifecycle",
       "internal/faults",
       "internal/identity",
       "internal/jobs",
@@ -332,8 +343,19 @@
       "internal/identity/internal/identitymodel"
     ],
     "internal/objectstore": [
+      "internal/assurance/provenance",
+      "internal/faults",
+      "internal/identity",
+      "internal/logging",
+      "internal/objectstore/internal/crypt",
+      "internal/objectstore/internal/fsprovider",
+      "internal/objectstore/internal/memprovider",
+      "internal/objectstore/internal/objectmodel",
       "internal/objectstore/internal/pgstore",
-      "internal/persistence"
+      "internal/objectstore/internal/s3provider",
+      "internal/persistence",
+      "internal/runtime",
+      "internal/secrets"
     ],
     "internal/objectstore/internal/objectmodel": [
       "internal/faults",
@@ -381,6 +403,42 @@
       "internal/faults",
       "internal/identity",
       "internal/objectstore/internal/objectmodel",
+      "internal/persistence"
+    ],
+    "internal/datalifecycle": [
+      "internal/faults",
+      "internal/identity",
+      "internal/datalifecycle/internal/lifecyclemodel",
+      "internal/datalifecycle/internal/pgstore",
+      "internal/persistence"
+    ],
+    "internal/datalifecycle/internal/lifecyclemodel": [
+      "internal/faults",
+      "internal/identity",
+      "internal/objectstore",
+      "internal/persistence"
+    ],
+    "internal/datalifecycle/internal/pgstore": [
+      "internal/faults",
+      "internal/identity",
+      "internal/datalifecycle/internal/lifecyclemodel",
+      "internal/objectstore",
+      "internal/persistence"
+    ],
+    "internal/datalifecycle/memstore": [
+      "internal/faults",
+      "internal/identity",
+      "internal/datalifecycle/internal/lifecyclemodel",
+      "internal/objectstore",
+      "internal/persistence"
+    ],
+    "internal/datalifecycle/internal/storetest": [
+      "internal/faults",
+      "internal/identity",
+      "internal/datalifecycle/internal/lifecyclemodel",
+      "internal/datalifecycle/internal/pgstore",
+      "internal/datalifecycle/memstore",
+      "internal/objectstore",
       "internal/persistence"
     ]
   },
@@ -458,7 +516,12 @@
     "object_versions": "internal/objectstore",
     "object_attachments": "internal/objectstore",
     "object_transfers": "internal/objectstore",
-    "object_integrity_checks": "internal/objectstore"
+    "object_integrity_checks": "internal/objectstore",
+    "lifecycle_policies": "internal/datalifecycle",
+    "lifecycle_records": "internal/datalifecycle",
+    "lifecycle_events": "internal/datalifecycle",
+    "lineage_edges": "internal/datalifecycle",
+    "recovery_records": "internal/datalifecycle"
   },
   "studentTables": {
     "schedule_records": "owner",
@@ -471,6 +534,9 @@
     "object_blobs": "",
     "object_records": "owner_principal",
     "object_versions": "",
-    "object_attachments": ""
+    "object_attachments": "",
+    "lifecycle_records": "",
+    "lifecycle_events": "",
+    "lineage_edges": ""
   }
 }

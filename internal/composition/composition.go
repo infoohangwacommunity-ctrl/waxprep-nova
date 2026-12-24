@@ -38,6 +38,7 @@ import (
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/provenance"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
@@ -65,6 +66,7 @@ const (
 	codeNilJobsStore     = "COMPOSITION-NIL-JOBS-STORE"
 	codeNilScheduler     = "COMPOSITION-NIL-SCHEDULER-STORE"
 	codeNilIdentity      = "COMPOSITION-NIL-IDENTITY"
+	codeNilObjectStore   = "COMPOSITION-NILOBJECTSTORE"
 	codeNilJobs          = "COMPOSITION-NIL-JOBS"
 	codeNilService       = "COMPOSITION-NIL-SCHEDULER"
 	codeMissingLogger    = "COMPOSITION-MISSING-LOGGER"
@@ -75,6 +77,7 @@ const (
 	codeMissingPool      = "COMPOSITION-MISSING-PERSISTENCE"
 	codeMissingSchedStr  = "COMPOSITION-MISSING-SCHEDULER-STORE"
 	codeMissingIdentity  = "COMPOSITION-MISSING-IDENTITY"
+	codeMissingObjectStr = "COMPOSITION-MISSING-OBJECTSTORE"
 	codeMissingJobsStr   = "COMPOSITION-MISSING-JOBS-STORE"
 	codeMissingJobs      = "COMPOSITION-MISSING-JOBS"
 	codeMissingService   = "COMPOSITION-MISSING-SCHEDULER"
@@ -126,9 +129,10 @@ const (
 // survives the move, and the two background components each own their own
 // scope the same way.
 const (
-	scopeRuntime   = "waxprep/runtime"
-	scopeJobs      = "waxprep/jobs"
-	scopeScheduler = "waxprep/scheduler"
+	scopeRuntime     = "waxprep/runtime"
+	scopeJobs        = "waxprep/jobs"
+	scopeScheduler   = "waxprep/scheduler"
+	scopeObjectStore = "waxprep/objectstore"
 )
 
 // The background subsystem's fixed wiring vocabulary: the shared queue both
@@ -259,6 +263,7 @@ type builders struct {
 	newSchedulerStore func(*persistence.Pool, *provenance.Access, persistence.Stamp) (scheduler.Store, error)
 	newJobsStore      func(*persistence.Pool) (jobs.Store, error)
 	newIdentity       func(identity.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, identity.PrincipalID) (*identity.Service, error)
+	newObjectStore    func(objectstore.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, objectstore.Decider, otelmetric.Meter, func() time.Time) (*objectstore.Service, error)
 	newJobs           func(jobs.Settings, jobs.Store, *jobs.Registry, *logging.Logger, otelmetric.Meter, ...jobs.Option) (*jobs.Engine, error)
 	newScheduler      func(scheduler.Settings, scheduler.Store, scheduler.Dispatcher, *logging.Logger, otelmetric.Meter, ...scheduler.Option) (*scheduler.Service, error)
 }
@@ -276,6 +281,7 @@ func defaultBuilders() builders {
 		newSchedulerStore: scheduler.NewPostgresStore,
 		newJobsStore:      jobs.NewPostgresStore,
 		newIdentity:       identity.New,
+		newObjectStore:    objectstore.New,
 		newJobs:           jobs.New,
 		newScheduler:      scheduler.NewService,
 	}
@@ -309,6 +315,8 @@ func (b builders) validate() error {
 		return faults.New(faults.CategoryInternal, codeMissingSchedStr, detailMissingSchedStr)
 	case b.newIdentity == nil:
 		return faults.New(faults.CategoryInternal, codeMissingIdentity, detailNilPart)
+	case b.newObjectStore == nil:
+		return faults.New(faults.CategoryInternal, codeMissingObjectStr, detailNilPart)
 	case b.newJobsStore == nil:
 		return faults.New(faults.CategoryInternal, codeMissingJobsStr, detailMissingJobsStr)
 	case b.newJobs == nil:
@@ -492,7 +500,8 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// constructor also reported an error.
 	acquisitionPolicy := secrets.PolicyFor(cfg.Env())
 	vault, err := b.newVault(ctx, secretsSource(cfg.SecretFileRoot(), acquisitionPolicy),
-		acquisitionPolicy, databaseRequirement(), identityKERequirement(), identityPepperRequirement())
+		acquisitionPolicy, databaseRequirement(), identityKERequirement(), identityPepperRequirement(),
+		objectstoreCredentialsRequirement(), objectstoreKERequirement())
 	if vault != nil {
 		releases.push("vault", func(context.Context) error { return vault.Close() })
 	}
@@ -567,6 +576,35 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	}
 	releases.pop()
 
+	// 5b-bis. The objectstore service: the storage provider, the envelope
+	// encryption, the transfer protocol and the verified read paths. The
+	// vault must carry this consumer's two requirements — the KEK and the
+	// provider credential — or the scope claim fails the whole construction
+	// (the honest-selection rule: the storage layer is never constructed
+	// against a vault that does not hold its keys). The service starts
+	// after the identity service, which supplies the decision surface its
+	// authorization path consumes; the reveal access is wired as soon as
+	// the governed allow list loads below.
+	objectstoreScope, err := vault.For(objectstore.Consumer)
+	if err != nil {
+		return fail(err)
+	}
+	objectstoreService, err := b.newObjectStore(objectstoreSettings(cfg), objectstoreScope, logger, pool,
+		identityService, system.Meter(scopeObjectStore), time.Now)
+	if objectstoreService != nil {
+		releases.push("objectstore", objectstoreService.Stop)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if objectstoreService == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilObjectStore, detailNilPart))
+	}
+	if err := rt.Attach(objectstoreService); err != nil {
+		return fail(err)
+	}
+	releases.pop()
+
 	// 5c. Provenance access: the schedule store persists a revision's
 	// instruction only behind the owner-governed reveal, so the allow
 	// list loads before the store is built and a failed load fails the
@@ -576,6 +614,9 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	if err != nil {
 		return fail(faults.Wrap(err, faults.CategoryConfiguration, codeProvenanceAccess, detailProvenanceAccess))
 	}
+	// The objectstore is the governed allow list's second production entry:
+	// its streaming upload is the one reveal site in the storage substrate.
+	objectstoreService.SetAccess(access)
 
 	// 5d. Schedule store: the scheduler's persistence over the shared
 	// pool. Stores hold no goroutines and own no resources of their own
@@ -676,11 +717,12 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	housekeeping.retention = cfg.Background().Retention
 
 	// 5j. Attach order matches the runtime's Start order — health,
-	// persistence, jobs, scheduler; the pool was attached at 5b — and
-	// the runtime stops in reverse. Each attachment moves lifecycle
-	// ownership to the runtime, so the root's failure path pops the
-	// release in turn; a component that never started owns nothing for
-	// a later failure to release.
+	// persistence, identity, objectstore, jobs, scheduler; the pool was
+	// attached at 5b, the identity service and the objectstore at their
+	// own steps — and the runtime stops in reverse. Each attachment
+	// moves lifecycle ownership to the runtime, so the root's failure
+	// path pops the release in turn; a component that never started owns
+	// nothing for a later failure to release.
 	if err := rt.Attach(engine); err != nil {
 		return fail(err)
 	}
@@ -852,6 +894,60 @@ func identitySettings(cfg *config.Config) identity.Settings {
 	}
 }
 
+// objectstoreCredentialsRequirement completes the storage provider's
+// credential requirement with its file location, mirroring the application
+// pool's requirement: the production file source resolves it under the
+// configured secrets root by the credential's own name, and the
+// development environment source ignores the location, so one requirement
+// value serves both policies.
+func objectstoreCredentialsRequirement() secrets.Requirement {
+	requirement := objectstore.CredentialsRequirement()
+	requirement.File = objectstore.CredentialsRequirementName
+	return requirement
+}
+
+// objectstoreKERequirement completes the objectstore key-encryption-key
+// requirement the same way.
+func objectstoreKERequirement() secrets.Requirement {
+	requirement := objectstore.KERequirement()
+	requirement.File = objectstore.KERequirementName
+	return requirement
+}
+
+// objectstoreSettings maps the validated storage configuration onto the
+// objectstore service's settings, field by field. The credential
+// requirement name has no counterpart here: the service receives its
+// credential through the vault scope, never through settings, and the
+// configuration's cross-rule already pinned the name to the requirement
+// the scope grants. RequireVersioning follows the environment — production
+// refuses to run against a bucket whose versioning cannot be verified,
+// development and test do not care — and the quotas cross unchanged,
+// because the objectstore's own bounds are the configuration's bounds.
+func objectstoreSettings(cfg *config.Config) objectstore.Settings {
+	storage := cfg.Storage()
+	return objectstore.Settings{
+		Provider:       objectstore.ProviderSelection(storage.Provider),
+		FilesystemRoot: storage.FilesystemRoot,
+		S3: objectstore.S3Settings{
+			Endpoint:       storage.S3Endpoint,
+			Region:         storage.S3Region,
+			Bucket:         storage.S3Bucket,
+			ForcePathStyle: storage.S3ForcePathStyle,
+		},
+		RequireVersioning:      cfg.Env() == config.EnvironmentProduction,
+		MaxObjectBytes:         storage.MaxObjectBytes,
+		MultipartThresholdByte: storage.MultipartThresholdBytes,
+		MultipartPartBytes:     storage.MultipartPartBytes,
+		PresignTTL:             storage.PresignTTL,
+		StagingTTL:             storage.StagingTTL,
+		Quotas: objectstore.QuotaSettings{
+			MaxBytes:             storage.QuotaMaxBytes,
+			MaxObjects:           storage.QuotaMaxObjects,
+			MaxVersionsPerObject: storage.QuotaMaxVersionsPerObject,
+		},
+	}
+}
+
 // migratorRequirement completes the release step's credential requirement
 // with its file location, mirroring the application pool's requirement: the
 // production file source resolves it under the configured secrets root by
@@ -874,6 +970,7 @@ func Migrations() []persistence.Migration {
 	merged := append(jobs.Migrations(), scheduler.Migrations()...)
 	merged = append(merged, identity.Migrations()...)
 	merged = append(merged, objectstore.Migrations()...)
+	merged = append(merged, datalifecycle.Migrations()...)
 	slices.SortFunc(merged, func(a, b persistence.Migration) int {
 		return cmp.Compare(a.Version, b.Version)
 	})

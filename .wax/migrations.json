@@ -114,6 +114,34 @@
       "fingerprint": "acf5ca2c740a955caacafa532725eb46cb05ce08120118b731c28de255c254fa"
     },
     {
+      "version": 17,
+      "name": "datalifecycle-v1-policies",
+      "owner": "internal/datalifecycle",
+      "compatibility": "compatible",
+      "fingerprint": "97f23b77eb08625de47822eedc76558393048079a4b8073a487f83c0af50eb6f"
+    },
+    {
+      "version": 18,
+      "name": "datalifecycle-v2-records-events",
+      "owner": "internal/datalifecycle",
+      "compatibility": "compatible",
+      "fingerprint": "ce97cc11c0e85221add0f39fbc4466e594614bd7e442925d6a37ebb949ba7f55"
+    },
+    {
+      "version": 19,
+      "name": "datalifecycle-v3-lineage",
+      "owner": "internal/datalifecycle",
+      "compatibility": "compatible",
+      "fingerprint": "18cac9e0fe565ca3ef1d930e9a352b77541c40645c8f0e526b65c721adcba82f"
+    },
+    {
+      "version": 20,
+      "name": "datalifecycle-v4-recovery",
+      "owner": "internal/datalifecycle",
+      "compatibility": "compatible",
+      "fingerprint": "1b92cd2325dfb63ddb8ab34e6e50726c9ada39a0b052ed287b0c7bacbfec1bd0"
+    },
+    {
       "version": 21,
       "name": "identity-v7-object-grants",
       "owner": "internal/identity",

@@ -135,6 +135,13 @@ type Store interface {
 
 	// InsertIntegrityCheck appends one integrity-check row.
 	InsertIntegrityCheck(ctx context.Context, r persistence.Runner, rec IntegrityCheck) error
+
+	// LockTenant takes the tenant's quota-serialization lock for the
+	// caller's transaction, so concurrent commits count headroom and insert
+	// under one order. The PostgreSQL store uses a transaction-scoped
+	// advisory lock; the memory store is a no-op because its own mutex
+	// already serializes every writer.
+	LockTenant(ctx context.Context, r persistence.Runner, tenant identity.TenantID) error
 }
 
 // The store sentinels. Absence and refusal are the same answer wherever a

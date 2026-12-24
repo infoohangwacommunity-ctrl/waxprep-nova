@@ -322,23 +322,108 @@ type Secrets struct {
 	FileRoot string
 }
 
+// Storage holds the object storage configuration, Stage 08: the provider
+// selection with its per-provider block, the transfer and capability
+// budgets, and the per-tenant quota caps. Every field parses and validates
+// whatever the background section says, so a bad value can never hide
+// behind a disabled section. Credential material never passes through this
+// package: the section names the vault requirement that holds it, and the
+// material itself travels only through internal/secrets.
+type Storage struct {
+	// Provider names the selected storage driver: s3, filesystem or
+	// memory. The selection has no default — the section's consumer is
+	// constructed when background execution is enabled, and a deployment
+	// that runs it must select a provider explicitly, never inherit one.
+	Provider string
+	// FilesystemRoot is the filesystem provider's root directory: an
+	// operator path, absolute or relative, with no parent-directory
+	// segment, so a traversal cannot point the driver's confined root
+	// outside the tree the operator chose.
+	FilesystemRoot string
+	// S3Endpoint is the S3-compatible provider's base address: an
+	// absolute http or https URL with a host and nothing else — the
+	// driver appends the bucket and key paths itself.
+	S3Endpoint string
+	// S3Region is the S3-compatible provider's region.
+	S3Region string
+	// S3Bucket is the S3-compatible provider's bucket name.
+	S3Bucket string
+	// S3ForcePathStyle is the explicit selection of path-style
+	// addressing, the form MinIO-class endpoints need.
+	S3ForcePathStyle bool
+	// CredentialsRequirementName names the vault requirement that holds
+	// the S3 provider's access credential. It is a requirement name,
+	// never credential material, and the s3 selection accepts exactly
+	// the objectstore credential requirement's name.
+	CredentialsRequirementName string
+	// MaxObjectBytes is the global object-size ceiling; registered kinds
+	// may lower it, never raise it.
+	MaxObjectBytes int64
+	// MultipartThresholdBytes is the size above which an upload becomes
+	// a multipart transfer.
+	MultipartThresholdBytes int64
+	// MultipartPartBytes is one multipart part's size, never below the
+	// S3 protocol's minimum part size.
+	MultipartPartBytes int64
+	// PresignTTL bounds one presigned capability's lifetime.
+	PresignTTL time.Duration
+	// StagingTTL bounds how long an uncommitted transfer session may
+	// wait before the reconciliation sweeper reaps its bytes.
+	StagingTTL time.Duration
+	// QuotaMaxBytes caps one tenant's stored bytes. A quota section that
+	// exists must be real: zero-means-unbounded is refused.
+	QuotaMaxBytes int64
+	// QuotaMaxObjects caps one tenant's object count.
+	QuotaMaxObjects int64
+	// QuotaMaxVersionsPerObject caps one object's version count.
+	QuotaMaxVersionsPerObject int64
+}
+
+// DataLifecycle holds the data lifecycle's configuration, Stage 08: the
+// sweep engine's cadence and batch, the system-default archival threshold,
+// the event log's own retention floor, the orphan-reaping grace and the
+// restore-drill cadence. The section's consumer is the data lifecycle
+// subsystem; the keys parse and validate whether or not it is wired yet,
+// so a typo or a bad value can never hide behind an unwired section.
+type DataLifecycle struct {
+	// SweepInterval is how often the lifecycle sweep pass runs.
+	SweepInterval time.Duration
+	// SweepBatch bounds how many records one sweep pass step handles.
+	SweepBatch int
+	// ArchivalThresholdDays is the system-default archival threshold in
+	// whole days, above any kind policy's own setting.
+	ArchivalThresholdDays int
+	// EventLogFloorDays is the lifecycle event log's own retention floor
+	// in whole days.
+	EventLogFloorDays int
+	// StagingGrace is the reaping grace an orphaned transfer session
+	// gets beyond its staging window before the sweeper deletes its
+	// bytes; it is never shorter than the minimum the reaper needs to
+	// tell a slow commit from an abandoned one.
+	StagingGrace time.Duration
+	// DrillInterval is how often the restore drill runs.
+	DrillInterval time.Duration
+}
+
 // Config is the validated, immutable application configuration produced by
 // Load. It contains value copies only, so two loads of the same source yield
 // independent values. There is deliberately no setter: settings never change
 // mid-operation, and a configuration change takes effect only through a
 // controlled restart.
 type Config struct {
-	env        Environment
-	logging    Logging
-	telemetry  Telemetry
-	health     Health
-	lifecycle  Lifecycle
-	background Background
-	scheduler  Scheduler
-	database   Database
-	identity   Identity
-	provenance Provenance
-	secrets    Secrets
+	env           Environment
+	logging       Logging
+	telemetry     Telemetry
+	health        Health
+	lifecycle     Lifecycle
+	background    Background
+	scheduler     Scheduler
+	database      Database
+	identity      Identity
+	provenance    Provenance
+	secrets       Secrets
+	storage       Storage
+	dataLifecycle DataLifecycle
 
 	// levelName is the canonical level token the log level was parsed
 	// from; Summary renders it instead of re-deriving it.
@@ -446,13 +531,21 @@ func (c *Config) ProvenanceAccessFile() string { return c.provenance.AccessFile 
 // cleaned to a relative path below the process working directory.
 func (c *Config) SecretFileRoot() string { return c.secrets.FileRoot }
 
+// Storage returns the object storage section.
+func (c *Config) Storage() Storage { return c.storage }
+
+// DataLifecycle returns the data lifecycle section.
+func (c *Config) DataLifecycle() DataLifecycle { return c.dataLifecycle }
+
 // Summary renders the safe operational summary of the configuration, one
 // line per section: environment, log level, telemetry (an enabled endpoint
 // reduced to scheme://host, never userinfo or path), health address, the
-// three lifecycle budgets as durations, and the background section's
-// enabled flag, worker slot count and queue count. It renders no other
-// values: no queue name, no path, and none of the secret material that does
-// not exist in a configuration in the first place.
+// three lifecycle budgets as durations, the background section's enabled
+// flag, worker slot count and queue count, and the storage section's
+// provider with, for the s3 selection, its bucket. It renders no other
+// values: no queue name, no path, no storage endpoint, no credential
+// requirement name, and none of the secret material that does not exist in
+// a configuration in the first place.
 func (c *Config) Summary() string {
 	telemetry := "telemetry=disabled"
 	if c.telemetry.Enabled {
@@ -461,6 +554,13 @@ func (c *Config) Summary() string {
 	background := "background=disabled"
 	if c.background.Enabled {
 		background = "background=enabled"
+	}
+	storage := "storage=provider=none"
+	if c.storage.Provider != "" {
+		storage = "storage=provider=" + c.storage.Provider
+	}
+	if c.storage.Provider == providerTokenS3 {
+		storage += " bucket=" + c.storage.S3Bucket
 	}
 	lines := []string{
 		"environment=" + string(c.env),
@@ -472,6 +572,7 @@ func (c *Config) Summary() string {
 		fmt.Sprintf("%s slots=%d queues=%d", background, c.background.Slots, len(c.background.Queues)),
 		fmt.Sprintf("database=statement_timeout=%s lock_timeout=%s idle_tx_timeout=%s",
 			c.database.StatementTimeout, c.database.LockTimeout, c.database.IdleTxTimeout),
+		storage,
 	}
 	return strings.Join(lines, lineSeparator)
 }

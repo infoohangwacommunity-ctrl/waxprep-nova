@@ -205,6 +205,37 @@ func SealedSize(plain int64) int64 {
 	return int64(streamHeaderSize) + chunks*chunkOverhead + plain + 4
 }
 
+// PlainRangeLayout maps one plaintext range of a sealed stream onto the
+// sealed byte window that covers it: the window's start offset in the sealed
+// form, its exact sealed length (zero meaning to the stream's end, because
+// the final chunk's own sealed length varies with its plaintext), and the
+// number of whole chunks the window carries. A range outside the object, or
+// one whose start lies past its end, is not satisfiable. An empty window —
+// a range that begins exactly at the object's end — carries zero chunks.
+func PlainRangeLayout(size, start, length int64) (offset, count int64, chunks int, ok bool) {
+	if size < 0 || start < 0 || length < 0 || start > size {
+		return 0, 0, 0, false
+	}
+	end := size
+	if length > 0 && length < end-start {
+		end = start + length
+	}
+	if end == start {
+		return 0, 0, 0, true
+	}
+	first := int(start / ChunkPlainMax)
+	last := int((end - 1) / ChunkPlainMax)
+	total := int((size + ChunkPlainMax - 1) / ChunkPlainMax)
+	offset = int64(streamHeaderSize) + int64(first)*(chunkOverhead+ChunkPlainMax)
+	chunks = last - first + 1
+	if last == total-1 {
+		count = 0
+	} else {
+		count = int64(chunks) * (chunkOverhead + ChunkPlainMax)
+	}
+	return offset, count, chunks, true
+}
+
 // SealStream wraps one plaintext reader in the sealing stream: reading it
 // yields the chunked sealed bytes for the tenant under the current key
 // version. The reader draws a fresh random nonce for every chunk.
@@ -219,6 +250,18 @@ func (k *KeySet) SealStream(tenant identity.TenantID, plain io.Reader) io.Reader
 // never claim a version the metadata does not name.
 func (k *KeySet) OpenStream(tenant identity.TenantID, sealed io.Reader, keyVersion int) io.Reader {
 	return &openStream{keys: k, tenant: tenant, sealed: sealed, wantVersion: keyVersion}
+}
+
+// OpenStreamRange verifies and decodes one chunk-aligned window of the
+// sealed stream: the reader begins at a chunk boundary — the offset
+// PlainRangeLayout computes — and decodes exactly the given number of
+// chunks, without the stream header, because the row's recorded key version
+// is the trust anchor exactly as every full read's caller proves it. AEAD
+// authenticates every chunk as it flows; a window cut short of its chunk
+// count, or one whose bytes fail authentication, fails with the uniform
+// stream fault.
+func (k *KeySet) OpenStreamRange(tenant identity.TenantID, sealed io.Reader, keyVersion, chunks int) io.Reader {
+	return &openStream{keys: k, tenant: tenant, sealed: sealed, wantVersion: keyVersion, checkedHeader: true, chunkBudget: chunks}
 }
 
 // sealStream produces the sealed byte stream from a plaintext reader.
@@ -318,6 +361,10 @@ type openStream struct {
 	plainChunk    []byte
 	chunkRead     int
 	drained       bool
+	// chunkBudget bounds one chunk-aligned window: positive means decode
+	// exactly that many whole chunks and stop; zero means the stream is
+	// unlimited and the zero terminator ends it.
+	chunkBudget int
 }
 
 // Read implements io.Reader over the plaintext.
@@ -400,6 +447,14 @@ func (s *openStream) nextChunk() error {
 	}
 	s.plainChunk = plaintext
 	s.chunkRead = 0
+	// A bounded window stops after its budget of whole chunks, never reading
+	// the terminator its provider window may not even carry.
+	if s.chunkBudget > 0 {
+		s.chunkBudget--
+		if s.chunkBudget == 0 {
+			s.drained = true
+		}
+	}
 	return nil
 }
 
