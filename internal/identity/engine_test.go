@@ -104,6 +104,10 @@ func (f *fakeStore) AppendSecurityEvent(ctx context.Context, rec identitymodel.S
 	panic("the engine never writes security events")
 }
 
+func (f *fakeStore) PruneSecurityEvents(ctx context.Context, before time.Time) (int64, error) {
+	panic("the engine never prunes security events")
+}
+
 // fixedNow is the matrices' clock.
 func fixedNow() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) }
 

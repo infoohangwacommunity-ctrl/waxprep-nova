@@ -84,6 +84,13 @@
       "owner": "internal/scheduler",
       "compatibility": "compatible",
       "fingerprint": "c90d99959fe48802a3f8e39c01aca4d920dce25dd8877aa81e8d700250c91fb9"
+    },
+    {
+      "version": 21,
+      "name": "identity-v7-object-grants",
+      "owner": "internal/identity",
+      "compatibility": "compatible",
+      "fingerprint": "fd9eeca606db7a043fad9b24ceb422db9f6935ce11b2a008ce26a7854df48bad"
     }
   ]
 }

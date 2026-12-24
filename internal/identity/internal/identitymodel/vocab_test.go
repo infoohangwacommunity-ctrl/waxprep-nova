@@ -21,7 +21,9 @@ func TestVocabulariesAcceptTheirFixedValues(t *testing.T) {
 			t.Errorf("Basis %q must be valid", basis)
 		}
 	}
-	actions := []Action{ActionScheduleManage, ActionJobManage, ActionMaintenanceRun, ActionIdentityManage, ActionOwnerRead}
+	actions := []Action{ActionScheduleManage, ActionJobManage, ActionMaintenanceRun, ActionIdentityManage, ActionOwnerRead,
+		ActionObjectRead, ActionObjectWrite, ActionObjectManage, ActionKindRegister, ActionPolicyActivate,
+		ActionLifecycleManage, ActionObjectPurge}
 	for _, action := range actions {
 		if !action.Valid() {
 			t.Errorf("Action %q must be valid", action)
