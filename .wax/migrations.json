@@ -86,6 +86,34 @@
       "fingerprint": "c90d99959fe48802a3f8e39c01aca4d920dce25dd8877aa81e8d700250c91fb9"
     },
     {
+      "version": 13,
+      "name": "objectstore-v1-kinds-blobs",
+      "owner": "internal/objectstore",
+      "compatibility": "compatible",
+      "fingerprint": "4f3afb4097db9805872282d93f78dd35889f023a5c22556ee655e35ddb9c95bf"
+    },
+    {
+      "version": 14,
+      "name": "objectstore-v2-objects-versions",
+      "owner": "internal/objectstore",
+      "compatibility": "compatible",
+      "fingerprint": "e42159400924332bc4dc97c14f5e62b3e47659589aeea07f36c9916197fbd342"
+    },
+    {
+      "version": 15,
+      "name": "objectstore-v3-attachments-transfers",
+      "owner": "internal/objectstore",
+      "compatibility": "compatible",
+      "fingerprint": "67739a0ce41c12b8938e6e427e5ce02eafdd593af62a9fd87a77d3fcc462b68f"
+    },
+    {
+      "version": 16,
+      "name": "objectstore-v4-integrity",
+      "owner": "internal/objectstore",
+      "compatibility": "compatible",
+      "fingerprint": "acf5ca2c740a955caacafa532725eb46cb05ce08120118b731c28de255c254fa"
+    },
+    {
       "version": 21,
       "name": "identity-v7-object-grants",
       "owner": "internal/identity",

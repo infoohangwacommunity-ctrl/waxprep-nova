@@ -42,6 +42,7 @@ import (
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/observability"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/runtime"
@@ -872,6 +873,7 @@ func migratorRequirement() secrets.Requirement {
 func Migrations() []persistence.Migration {
 	merged := append(jobs.Migrations(), scheduler.Migrations()...)
 	merged = append(merged, identity.Migrations()...)
+	merged = append(merged, objectstore.Migrations()...)
 	slices.SortFunc(merged, func(a, b persistence.Migration) int {
 		return cmp.Compare(a.Version, b.Version)
 	})
