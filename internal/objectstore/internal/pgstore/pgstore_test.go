@@ -35,6 +35,7 @@ import (
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/objectmodel"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/storetest"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/secrets"
 )
@@ -1672,4 +1673,27 @@ func TestTablesCarryForcedSecurityAndPolicies(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestContractSuite runs the shared contract suite against two stores over
+// one pool and one database, isolation probes included: the pair's
+// transaction surface is the pool's own Runner transaction, the one agreed
+// way the service's commit paths span the store's statements. Each section's
+// factory call provisions its own fresh database — the suite's sections are
+// born with their state — and the test's own driver owns the provisioning,
+// because the pool harness here is typed against testing.TB while the
+// factory receives the suite's structural TB.
+func TestContractSuite(t *testing.T) {
+	storetest.RunContract(t, func(storetest.TB) storetest.StorePair {
+		pool := newTestPool(t)
+		primary, err := New(pool)
+		if err != nil {
+			t.Fatalf("new primary store: %v", err)
+		}
+		peer, err := New(pool)
+		if err != nil {
+			t.Fatalf("new peer store: %v", err)
+		}
+		return storetest.StorePair{Primary: primary, Peer: peer, InTx: pool.WithRunnerTx}
+	}, now)
 }

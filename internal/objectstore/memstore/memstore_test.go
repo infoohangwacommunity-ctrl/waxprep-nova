@@ -11,6 +11,8 @@ import (
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/objectmodel"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/storetest"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
 )
 
 // fixture is one test's store, clock, actors and registered kind.
@@ -1620,4 +1622,29 @@ func TestConcurrentAccessIsRaceClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("current version after the race: %v", err)
 	}
+}
+
+// now supplies the suite's reference clock.
+func now() time.Time { return time.Now().UTC() }
+
+// TestContractSuite runs the full shared contract suite, isolation probes
+// included, against the in-memory store as its own peer: the memory model and
+// the database are held to one contract on the one property where silent
+// divergence would be a breach instead of a bug. The pair's transaction
+// surface hands the writes a nil Runner — the memory store's transaction is
+// its mutex, so the runner parameter is accepted and unused.
+func TestContractSuite(t *testing.T) {
+	storetest.RunContract(t, func(storetest.TB) storetest.StorePair {
+		store := New(now)
+		if store == nil {
+			t.Fatal("the memory store must construct")
+		}
+		return storetest.StorePair{
+			Primary: store,
+			Peer:    store,
+			InTx: func(ctx context.Context, fn func(ctx context.Context, r persistence.Runner) error) error {
+				return fn(ctx, nil)
+			},
+		}
+	}, now)
 }

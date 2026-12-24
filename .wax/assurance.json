@@ -100,8 +100,10 @@
     "internal/objectstore/internal/objectmodel": "application",
     "internal/objectstore/internal/crypt": "application",
     "internal/objectstore/internal/pgstore": "application",
+    "internal/objectstore/internal/storetest": "application",
     "internal/objectstore/internal/fsprovider": "application",
     "internal/objectstore/internal/memprovider": "application",
+    "internal/objectstore/internal/s3provider": "application",
     "internal/objectstore/internal/providertest": "application",
     "internal/objectstore/memstore": "application"
   },
@@ -142,8 +144,10 @@
     "internal/objectstore/internal/objectmodel": 60,
     "internal/objectstore/internal/crypt": 85,
     "internal/objectstore/internal/pgstore": 70,
+    "internal/objectstore/internal/storetest": 70,
     "internal/objectstore/internal/fsprovider": 75,
     "internal/objectstore/internal/memprovider": 88,
+    "internal/objectstore/internal/s3provider": 85,
     "internal/objectstore/internal/providertest": 70,
     "internal/objectstore/memstore": 88
   },
@@ -346,12 +350,25 @@
       "internal/objectstore/internal/objectmodel",
       "internal/persistence"
     ],
+    "internal/objectstore/internal/storetest": [
+      "internal/faults",
+      "internal/identity",
+      "internal/objectstore/internal/objectmodel",
+      "internal/objectstore/internal/pgstore",
+      "internal/objectstore/memstore",
+      "internal/persistence"
+    ],
     "internal/objectstore/internal/fsprovider": [
       "internal/faults",
       "internal/objectstore/internal/objectmodel"
     ],
     "internal/objectstore/internal/memprovider": [
       "internal/faults",
+      "internal/objectstore/internal/objectmodel"
+    ],
+    "internal/objectstore/internal/s3provider": [
+      "internal/faults",
+      "internal/secrets",
       "internal/objectstore/internal/objectmodel"
     ],
     "internal/objectstore/internal/providertest": [
@@ -375,6 +392,17 @@
     "go.opentelemetry.io/otel/sdk": "Apache-2.0",
     "go.opentelemetry.io/otel/sdk/metric": "Apache-2.0",
     "go.opentelemetry.io/otel/trace": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/internal/configsources": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/internal/endpoints/v2": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/internal/v4a": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/service/internal/checksum": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/service/internal/presigned-url": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/service/internal/s3shared": "Apache-2.0",
+    "github.com/aws/aws-sdk-go-v2/service/s3": "Apache-2.0",
+    "github.com/aws/smithy-go": "Apache-2.0",
     "github.com/cenkalti/backoff/v7": "MIT",
     "github.com/cespare/xxhash/v2": "MIT",
     "github.com/go-logr/logr": "Apache-2.0",
