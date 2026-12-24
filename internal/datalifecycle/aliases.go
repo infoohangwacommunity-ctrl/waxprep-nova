@@ -133,6 +133,10 @@ var (
 // declared order.
 var ShippedEventTypes = lifecyclemodel.ShippedEventTypes
 
+// Store is the datalifecycle's data contract, re-exported so the
+// composition root and the shared suite never import the internal tree.
+type Store = lifecyclemodel.Store
+
 // NewPostgresStore re-exports the lifecycle store constructor the
 // composition root connects to the engine service.
 func NewPostgresStore(pool *persistence.Pool) (lifecyclemodel.Store, error) {

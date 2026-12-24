@@ -1599,8 +1599,8 @@ func TestComposeBuildsTheBackgroundGraphInConstructionOrder(t *testing.T) {
 	// names sorted; the registration sequence itself is carried by the
 	// construction order above and proven end to end — Start order and
 	// reverse drain — by the PostgreSQL run in the full-path test below.
-	if got := app.Components(); !slices.Equal(got, []string{"health", "identity", "jobs", "objectstore", "persistence", "scheduler"}) {
-		t.Fatalf("the enabled graph must register exactly health, identity, jobs, objectstore, persistence and scheduler, got %v", got)
+	if got := app.Components(); !slices.Equal(got, []string{"datalifecycle", "health", "identity", "jobs", "objectstore", "persistence", "scheduler"}) {
+		t.Fatalf("the enabled graph must register exactly health, identity, objectstore, datalifecycle, jobs, persistence and scheduler, got %v", got)
 	}
 	if app.vault == nil {
 		t.Fatal("the enabled graph must own the resolved vault so Shutdown can wipe it")

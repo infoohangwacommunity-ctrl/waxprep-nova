@@ -73,3 +73,23 @@ const (
 	eventSweepApplied = "datalifecycle_transition_applied"
 	eventDrillRecord  = "datalifecycle_drill_recorded"
 )
+
+// Service fault codes and details (the behavior layer's additions).
+const (
+	codeNoContext       = "LIFECYCLE-NO-CONTEXT"
+	codeWrongTenant     = "LIFECYCLE-WRONG-TENANT"
+	codeSettingsInvalid = "LIFECYCLE-INVALID-SETTINGS"
+	codeNilObjects      = "LIFECYCLE-NIL-OBJECTSTORE"
+	codeInstrumentInit  = "LIFECYCLE-INSTRUMENT-INIT"
+)
+
+// Service fault details, fixed technical sentences.
+const (
+	detailNoContext       = "the operation requires a security context"
+	detailWrongTenant     = "the requested tenant does not match the security context"
+	detailSettingsInvalid = "the data lifecycle settings are incomplete or invalid"
+	detailNilObjects      = "the data lifecycle objectstore is missing"
+	detailInstrumentInit  = "the data lifecycle instruments could not be created"
+	detailNotStarted      = "data lifecycle service not started"
+	detailStarted         = "the lifecycle store is constructed and the sweeps are armed"
+)

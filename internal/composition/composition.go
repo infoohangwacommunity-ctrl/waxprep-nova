@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -53,38 +54,42 @@ import (
 
 // Composition fault codes, fixed technical identifiers.
 const (
-	codeContextExpired   = "COMPOSITION-CONTEXT-EXPIRED"
-	codeContextCancelled = "COMPOSITION-CONTEXT-CANCELLED"
-	codeNilConfig        = "COMPOSITION-NIL-CONFIG"
-	codeNilWriter        = "COMPOSITION-NIL-WRITER"
-	codeNilLogger        = "COMPOSITION-NIL-LOGGER"
-	codeNilSystem        = "COMPOSITION-NIL-SYSTEM"
-	codeNilRuntime       = "COMPOSITION-NIL-RUNTIME"
-	codeNilHealth        = "COMPOSITION-NIL-HEALTH"
-	codeNilVault         = "COMPOSITION-NIL-VAULT"
-	codeNilPersistence   = "COMPOSITION-NIL-PERSISTENCE"
-	codeNilJobsStore     = "COMPOSITION-NIL-JOBS-STORE"
-	codeNilScheduler     = "COMPOSITION-NIL-SCHEDULER-STORE"
-	codeNilIdentity      = "COMPOSITION-NIL-IDENTITY"
-	codeNilObjectStore   = "COMPOSITION-NILOBJECTSTORE"
-	codeNilJobs          = "COMPOSITION-NIL-JOBS"
-	codeNilService       = "COMPOSITION-NIL-SCHEDULER"
-	codeMissingLogger    = "COMPOSITION-MISSING-LOGGER"
-	codeMissingSystem    = "COMPOSITION-MISSING-SYSTEM"
-	codeMissingRuntime   = "COMPOSITION-MISSING-RUNTIME"
-	codeMissingHealth    = "COMPOSITION-MISSING-HEALTH"
-	codeMissingVault     = "COMPOSITION-MISSING-VAULT"
-	codeMissingPool      = "COMPOSITION-MISSING-PERSISTENCE"
-	codeMissingSchedStr  = "COMPOSITION-MISSING-SCHEDULER-STORE"
-	codeMissingIdentity  = "COMPOSITION-MISSING-IDENTITY"
-	codeMissingObjectStr = "COMPOSITION-MISSING-OBJECTSTORE"
-	codeMissingJobsStr   = "COMPOSITION-MISSING-JOBS-STORE"
-	codeMissingJobs      = "COMPOSITION-MISSING-JOBS"
-	codeMissingService   = "COMPOSITION-MISSING-SCHEDULER"
-	codeProvenanceAccess = "COMPOSITION-PROVENANCE-ACCESS"
-	codeMaintenanceBody  = "COMPOSITION-MAINTENANCE-PAYLOAD"
-	codeMaintenanceWired = "COMPOSITION-MAINTENANCE-UNWIRED"
-	codeTurnPayloadBody  = "COMPOSITION-TURN-PAYLOAD"
+	codeContextExpired       = "COMPOSITION-CONTEXT-EXPIRED"
+	codeContextCancelled     = "COMPOSITION-CONTEXT-CANCELLED"
+	codeNilConfig            = "COMPOSITION-NIL-CONFIG"
+	codeNilWriter            = "COMPOSITION-NIL-WRITER"
+	codeNilLogger            = "COMPOSITION-NIL-LOGGER"
+	codeNilSystem            = "COMPOSITION-NIL-SYSTEM"
+	codeNilRuntime           = "COMPOSITION-NIL-RUNTIME"
+	codeNilHealth            = "COMPOSITION-NIL-HEALTH"
+	codeNilVault             = "COMPOSITION-NIL-VAULT"
+	codeNilPersistence       = "COMPOSITION-NIL-PERSISTENCE"
+	codeNilJobsStore         = "COMPOSITION-NIL-JOBS-STORE"
+	codeNilScheduler         = "COMPOSITION-NIL-SCHEDULER-STORE"
+	codeNilIdentity          = "COMPOSITION-NIL-IDENTITY"
+	codeNilObjectStore       = "COMPOSITION-NILOBJECTSTORE"
+	codeMissingDataLifecycle = "COMPOSITION-MISSING-DATALIFECYCLE"
+	codeSweepPayload         = "COMPOSITION-SWEEP-PAYLOAD"
+	detailSweepPayload       = "the sweep payload does not carry the declared contract's shape"
+	codeNilDataLifecycle     = "COMPOSITION-NILDATALIFECYCLE"
+	codeNilJobs              = "COMPOSITION-NIL-JOBS"
+	codeNilService           = "COMPOSITION-NIL-SCHEDULER"
+	codeMissingLogger        = "COMPOSITION-MISSING-LOGGER"
+	codeMissingSystem        = "COMPOSITION-MISSING-SYSTEM"
+	codeMissingRuntime       = "COMPOSITION-MISSING-RUNTIME"
+	codeMissingHealth        = "COMPOSITION-MISSING-HEALTH"
+	codeMissingVault         = "COMPOSITION-MISSING-VAULT"
+	codeMissingPool          = "COMPOSITION-MISSING-PERSISTENCE"
+	codeMissingSchedStr      = "COMPOSITION-MISSING-SCHEDULER-STORE"
+	codeMissingIdentity      = "COMPOSITION-MISSING-IDENTITY"
+	codeMissingObjectStr     = "COMPOSITION-MISSING-OBJECTSTORE"
+	codeMissingJobsStr       = "COMPOSITION-MISSING-JOBS-STORE"
+	codeMissingJobs          = "COMPOSITION-MISSING-JOBS"
+	codeMissingService       = "COMPOSITION-MISSING-SCHEDULER"
+	codeProvenanceAccess     = "COMPOSITION-PROVENANCE-ACCESS"
+	codeMaintenanceBody      = "COMPOSITION-MAINTENANCE-PAYLOAD"
+	codeMaintenanceWired     = "COMPOSITION-MAINTENANCE-UNWIRED"
+	codeTurnPayloadBody      = "COMPOSITION-TURN-PAYLOAD"
 	// codeTurnPayloadVersion mirrors the scheduler's own payload-version
 	// code on purpose: the handoff payload's serialized contract belongs to
 	// the scheduler taxonomy, and the adapter only bridges jobs.Decoder
@@ -129,10 +134,11 @@ const (
 // survives the move, and the two background components each own their own
 // scope the same way.
 const (
-	scopeRuntime     = "waxprep/runtime"
-	scopeJobs        = "waxprep/jobs"
-	scopeScheduler   = "waxprep/scheduler"
-	scopeObjectStore = "waxprep/objectstore"
+	scopeRuntime       = "waxprep/runtime"
+	scopeJobs          = "waxprep/jobs"
+	scopeScheduler     = "waxprep/scheduler"
+	scopeObjectStore   = "waxprep/objectstore"
+	scopeDataLifecycle = "waxprep/datalifecycle"
 )
 
 // The background subsystem's fixed wiring vocabulary: the shared queue both
@@ -264,6 +270,7 @@ type builders struct {
 	newJobsStore      func(*persistence.Pool) (jobs.Store, error)
 	newIdentity       func(identity.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, identity.PrincipalID) (*identity.Service, error)
 	newObjectStore    func(objectstore.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, objectstore.Decider, otelmetric.Meter, func() time.Time) (*objectstore.Service, error)
+	newDataLifecycle  func(datalifecycle.Settings, *logging.Logger, *persistence.Pool, datalifecycle.Store, *objectstore.Service, otelmetric.Meter, func() time.Time) (*datalifecycle.Service, error)
 	newJobs           func(jobs.Settings, jobs.Store, *jobs.Registry, *logging.Logger, otelmetric.Meter, ...jobs.Option) (*jobs.Engine, error)
 	newScheduler      func(scheduler.Settings, scheduler.Store, scheduler.Dispatcher, *logging.Logger, otelmetric.Meter, ...scheduler.Option) (*scheduler.Service, error)
 }
@@ -282,6 +289,7 @@ func defaultBuilders() builders {
 		newJobsStore:      jobs.NewPostgresStore,
 		newIdentity:       identity.New,
 		newObjectStore:    objectstore.New,
+		newDataLifecycle:  datalifecycle.New,
 		newJobs:           jobs.New,
 		newScheduler:      scheduler.NewService,
 	}
@@ -618,6 +626,31 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	// its streaming upload is the one reveal site in the storage substrate.
 	objectstoreService.SetAccess(access)
 
+	// 5c-bis. The data lifecycle service: policies, states, events, lineage
+	// and the sweeps. It consumes the objectstore's public surface and its
+	// commit seam; the seam wiring makes every commit enter lifecycle
+	// governance in the same transaction.
+	dlStore, err := datalifecycle.NewPostgresStore(pool)
+	if err != nil {
+		return fail(err)
+	}
+	datalifecycleService, err := b.newDataLifecycle(datalifecycleSettings(cfg), logger, pool, dlStore,
+		objectstoreService, system.Meter(scopeDataLifecycle), time.Now)
+	if datalifecycleService != nil {
+		releases.push("datalifecycle", datalifecycleService.Stop)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if datalifecycleService == nil {
+		return fail(faults.New(faults.CategoryInternal, codeNilDataLifecycle, detailNilPart))
+	}
+	objectstoreService.SetSink(datalifecycleService)
+	if err := rt.Attach(datalifecycleService); err != nil {
+		return fail(err)
+	}
+	releases.pop()
+
 	// 5d. Schedule store: the scheduler's persistence over the shared
 	// pool. Stores hold no goroutines and own no resources of their own
 	// — they borrow the pool's connections — so there is nothing to
@@ -715,6 +748,22 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	housekeeping.engine = engine
 	housekeeping.service = service
 	housekeeping.retention = cfg.Background().Retention
+	// Stage 08 targets: the storage and lifecycle surfaces the maintenance
+	// pass drives, assigned once both services exist (the write-once
+	// holder pattern). The identity security-event prune and the scheduler's
+	// ended-schedule prune are the owner-provided operations the retention
+	// sweep calls under its grant (decision D4).
+	housekeeping.objects = objectstoreService
+	housekeeping.lifecycle = datalifecycleService
+	housekeeping.securityPrune = func(ctx context.Context, before time.Time) (int64, error) {
+		return identityService.PruneSecurityEvents(ctx, before)
+	}
+	housekeeping.endedPrune = func(ctx context.Context, before time.Time) (int64, error) {
+		return service.PruneEnded(ctx, before)
+	}
+	housekeeping.securityBudget = cfg.Identity().EventRetention
+	housekeeping.storageCfg = objectstoreSettings(cfg)
+	housekeeping.lifecycleCfg = datalifecycleSettings(cfg)
 
 	// 5j. Attach order matches the runtime's Start order — health,
 	// persistence, identity, objectstore, jobs, scheduler; the pool was
@@ -1169,6 +1218,131 @@ func schedulerSettings(cfg *config.Config) scheduler.Settings {
 	}
 }
 
+// sweepPayload is the typed payload of the Stage 08 sweep kinds:
+// identifiers and technical values only — the content detector rejects
+// anything content-shaped at registration.
+type sweepPayload struct {
+	Version int `json:"v"`
+	Batch   int `json:"batch"`
+}
+
+// sweepPayloadVersion is the one sweep payload format version.
+const sweepPayloadVersion = 1
+
+// sweep kinds: the registered vocabularies the maintenance pass enqueues on
+// their configured cadences (research Parts 6-8 and 12).
+const (
+	kindAuditSweep   = jobs.Kind("objectstore-audit")
+	kindReconcile    = jobs.Kind("objectstore-reconcile")
+	kindLifecycle    = jobs.Kind("lifecycle-sweep")
+	kindRestoreDrill = jobs.Kind("restore-drill")
+)
+
+// decodeSweepPayload strictly decodes one sweep payload.
+func decodeSweepPayload(version int, payload []byte) (any, error) {
+	if version != sweepPayloadVersion {
+		return nil, faults.New(faults.CategoryValidation, codeSweepPayload, detailSweepPayload)
+	}
+	var decoded sweepPayload
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&decoded); err != nil || dec.More() {
+		return nil, faults.New(faults.CategoryValidation, codeSweepPayload, detailSweepPayload)
+	}
+	if decoded.Version != sweepPayloadVersion {
+		return nil, faults.New(faults.CategoryValidation, codeSweepPayload, detailSweepPayload)
+	}
+	return decoded, nil
+}
+
+// registerStage08Kinds registers the four Stage 08 sweep kinds: the
+// objectstore's audit and reconcile passes, the lifecycle sweep and the
+// restore drill — all EffectRepeatable (a repeated pass is harmless), all
+// on the default queue below the turn priority.
+func registerStage08Kinds(registry *jobs.Registry, housekeeping *maintenanceTargets) error {
+	register := func(kind jobs.Kind, batch int, handle func(ctx context.Context, run jobs.Run) jobs.Result) error {
+		return registry.Register(jobs.Registration{
+			Kind: kind,
+			Policy: jobs.Policy{
+				Queue: queueBackgroundDefault, Priority: priorityMaintenance,
+				Timeout: 10 * time.Minute, MaxAttempts: 3,
+				BackoffBase: 30 * time.Second, BackoffCap: 10 * time.Minute,
+				Effect: jobs.EffectRepeatable,
+			},
+			PayloadType: func() any { return sweepPayload{} },
+			Decode:      decodeSweepPayload,
+			Handle:      handle,
+		})
+	}
+	if err := register(kindAuditSweep, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+		if housekeeping.objects == nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone}
+		}
+		stampCtx := stage08StampCtx(ctx)
+		if _, err := housekeeping.objects.RunAuditPass(stampCtx, identity.PlatformTenantID, batchOf(run)); err != nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone, Fault: err}
+		}
+		return jobs.Result{Outcome: jobs.OutcomeDone}
+	}); err != nil {
+		return err
+	}
+	if err := register(kindReconcile, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+		if housekeeping.objects == nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone}
+		}
+		if _, err := housekeeping.objects.RunReconcilePass(stage08StampCtx(ctx), identity.PlatformTenantID, batchOf(run)); err != nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone, Fault: err}
+		}
+		return jobs.Result{Outcome: jobs.OutcomeDone}
+	}); err != nil {
+		return err
+	}
+	if err := register(kindLifecycle, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+		if housekeeping.lifecycle == nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone}
+		}
+		if _, err := housekeeping.lifecycle.RunSweep(stage08StampCtx(ctx), identity.PlatformTenantID, batchOf(run)); err != nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone, Fault: err}
+		}
+		if _, err := housekeeping.lifecycle.RunRetentionSweep(stage08StampCtx(ctx), datalifecycle.RetentionTargets{
+			PruneSecurityEvents:    housekeeping.securityPrune,
+			PruneEnded:             housekeeping.endedPrune,
+			SecurityEventRetention: housekeeping.securityBudget,
+			ScheduleRetention:      housekeeping.retention,
+		}); err != nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone, Fault: err}
+		}
+		return jobs.Result{Outcome: jobs.OutcomeDone}
+	}); err != nil {
+		return err
+	}
+	return register(kindRestoreDrill, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+		if housekeeping.lifecycle == nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone}
+		}
+		if _, err := housekeeping.lifecycle.RunRestoreDrill(stage08StampCtx(ctx), identity.PlatformTenantID, batchOf(run)); err != nil {
+			return jobs.Result{Outcome: jobs.OutcomeDone, Fault: err}
+		}
+		return jobs.Result{Outcome: jobs.OutcomeDone}
+	})
+}
+
+// stage08StampCtx attaches the platform service stamp the sweep surfaces
+// require: the sweeps run as the platform's service principal, and the
+// store walls refuse anything less.
+func stage08StampCtx(ctx context.Context) context.Context {
+	sec, _ := identity.NewServiceContext(identity.NewPrincipalID(), identity.PlatformTenantID)
+	return identity.WithContext(ctx, sec)
+}
+
+// batchOf reads the decoded sweep payload's batch size.
+func batchOf(run jobs.Run) int {
+	if payload, ok := run.Payload.(sweepPayload); ok && payload.Batch > 0 {
+		return payload.Batch
+	}
+	return 100
+}
+
 // maintenancePayload is the typed, deliberately empty payload of the
 // housekeeping job: the engine self-enqueues the record on a schedule and
 // the handler derives everything it does from its own wiring, so the
@@ -1187,6 +1361,17 @@ type maintenanceTargets struct {
 	engine    *jobs.Engine
 	service   *scheduler.Service
 	retention time.Duration
+	// Stage 08 surfaces: the objectstore's integrity passes and the data
+	// lifecycle's sweeps, driven through the registered kinds below under
+	// the platform service stamp; the targets are assigned once both
+	// services exist (the write-once holder pattern).
+	objects        *objectstore.Service
+	lifecycle      *datalifecycle.Service
+	securityPrune  func(ctx context.Context, before time.Time) (int64, error)
+	endedPrune     func(ctx context.Context, before time.Time) (int64, error)
+	securityBudget time.Duration
+	storageCfg     objectstore.Settings
+	lifecycleCfg   datalifecycle.Settings
 }
 
 // registerStage05Kinds registers the two Stage 05 job kinds on a fresh
@@ -1358,4 +1543,18 @@ func (d turnDispatcher) DispatchTurn(ctx context.Context, turn scheduler.Turn) e
 // turned into a silent no.
 func (d turnDispatcher) ActiveTurn(ctx context.Context, key scheduler.ConcurrencyKey) (bool, error) {
 	return d.engine.Store().HasActiveConcurrency(ctx, string(key))
+}
+
+// datalifecycleSettings maps the validated lifecycle configuration onto
+// the datalifecycle service's settings, field by field.
+func datalifecycleSettings(cfg *config.Config) datalifecycle.Settings {
+	lc := cfg.DataLifecycle()
+	return datalifecycle.Settings{
+		SweepInterval:         lc.SweepInterval,
+		SweepBatch:            lc.SweepBatch,
+		ArchivalThresholdDays: lc.ArchivalThresholdDays,
+		EventLogFloorDays:     lc.EventLogFloorDays,
+		StagingGrace:          lc.StagingGrace,
+		DrillInterval:         lc.DrillInterval,
+	}
 }

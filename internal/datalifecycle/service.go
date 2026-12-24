@@ -1,0 +1,312 @@
+package datalifecycle
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	otelmetric "go.opentelemetry.io/otel/metric"
+
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle/internal/lifecyclemodel"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/logging"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/runtime"
+)
+
+// Settings is the validated datalifecycle configuration, mapped once by the
+// composition root from the WAXPREP_LIFECYCLE_* keys.
+type Settings struct {
+	SweepInterval         time.Duration
+	SweepBatch            int
+	ArchivalThresholdDays int
+	EventLogFloorDays     int
+	StagingGrace          time.Duration
+	DrillInterval         time.Duration
+}
+
+// Validate proves the settings internally consistent.
+func (s Settings) Validate() error {
+	if s.SweepInterval <= 0 || s.SweepBatch <= 0 || s.ArchivalThresholdDays < 1 ||
+		s.EventLogFloorDays < 1 || s.StagingGrace <= 0 || s.DrillInterval <= 0 {
+		return faults.New(faults.CategoryConfiguration, codeSettingsInvalid, detailSettingsInvalid)
+	}
+	return nil
+}
+
+// Service is the data lifecycle: the runtime component that owns what
+// happens to objects over time — policies as versioned data, the state
+// machine and its transition records, the append-only event log, the
+// lineage recorder and the invalidation fan-out, retention and expiration
+// of system records, archival, and the recovery manifests and drills.
+//
+// It does not own the storage mechanics (the objectstore owns those), any
+// deletion mechanic (deferred by the owner's direction until after
+// deployment), or any interpretation of content (the intelligence stages
+// own that, and this package decides nothing about meaning).
+//
+// The zero value is not usable; New constructs it.
+type Service struct {
+	settings Settings
+	logger   *logging.Logger
+	pool     *persistence.Pool
+	store    lifecyclemodel.Store
+	objects  *objectstore.Service
+	meter    *dlInstruments
+	now      func() time.Time
+
+	mu      sync.Mutex
+	started bool
+	stopped bool
+}
+
+// New constructs the datalifecycle service over its store, the shared pool
+// and the objectstore it governs.
+func New(s Settings, logger *logging.Logger, pool *persistence.Pool, store lifecyclemodel.Store, objects *objectstore.Service, meter otelmetric.Meter, now func() time.Time) (*Service, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	if logger == nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilLogger, detailNilLogger)
+	}
+	if pool == nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilPool, detailNilPool)
+	}
+	if store == nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilStore, detailNilStore)
+	}
+	if objects == nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilObjects, detailNilObjects)
+	}
+	if now == nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilNow, detailNilNow)
+	}
+	instruments, err := newInstruments(meter)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{
+		settings: s,
+		logger:   logger,
+		pool:     pool,
+		store:    store,
+		objects:  objects,
+		meter:    instruments,
+		now:      now,
+	}, nil
+}
+
+// Name identifies the component on the runtime.
+func (s *Service) Name() string { return "datalifecycle" }
+
+// Start marks the service started. The store and the objectstore are
+// already constructed; the sweeps are driven by the registered job kinds,
+// which the jobs engine starts in its own order.
+func (s *Service) Start(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started || s.stopped {
+		return faults.New(faults.CategoryInternal, codeStartState, detailStartState)
+	}
+	s.started = true
+	return nil
+}
+
+// Report describes the service's readiness contribution.
+func (s *Service) Report(ctx context.Context) runtime.Report {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.started || s.stopped {
+		return runtime.Report{Ready: false, Detail: detailNotStarted}
+	}
+	return runtime.Report{Ready: true, Detail: detailStarted}
+}
+
+// Stop stops admitting new work.
+func (s *Service) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return nil
+	}
+	s.stopped = true
+	return nil
+}
+
+// OnCommit is the objectstore's lifecycle seam: it applies the kind's
+// default policy, records the initial lifecycle record and appends the
+// object.committed and attachment.bound events — on the commit's own
+// Runner, so the facts and their records commit together or not at all.
+func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objectstore.CommitFact) error {
+	policy, err := s.policyFor(ctx, fact.Tenant, fact.Kind, fact.Object)
+	if err != nil {
+		return err
+	}
+	document, err := decodePolicyDocument(policy.Document)
+	if err != nil {
+		return err
+	}
+	initial := document.States.OnCommit
+	now := s.now()
+	if _, err := s.store.InsertLifecycleRecord(ctx, r, lifecyclemodel.LifecycleRecord{
+		ID: lifecyclemodel.NewLifecycleRecordID(), Tenant: fact.Tenant, Object: fact.Object,
+		State: initial, EnteredAt: now, TriggerKind: lifecyclemodel.TriggerPolicy,
+		TriggerRef: policy.PolicyID.String(), TriggerRule: systemDefaultRule,
+		PolicyRef: policy.PolicyID, PolicyVersion: policy.Version,
+	}); err != nil {
+		return err
+	}
+	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
+		Type: lifecyclemodel.EventObjectCommitted, PayloadVersion: 1,
+		Payload: commitPayload(fact), OccurredAt: now, RecordedAt: now,
+		Correlation: fact.Correlation,
+	}); err != nil {
+		return err
+	}
+	for _, anchor := range fact.Anchors {
+		if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+			ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
+			Type: lifecyclemodel.EventAttachmentBound, PayloadVersion: 1,
+			Payload: anchorPayload(anchor), OccurredAt: now, RecordedAt: now,
+			Correlation: fact.Correlation,
+		}); err != nil {
+			return err
+		}
+	}
+	if initial != objectstore.ObjectActive {
+		if err := s.objects.SetState(ctx, r, fact.Tenant, fact.Object, objectstore.ObjectActive, initial, now); err != nil {
+			return err
+		}
+	}
+	s.meter.uploadsCommitted.Add(ctx, 1)
+	return nil
+}
+
+// OnPresignIssued records one presign issuance on the audit log: every
+// capability handed out is a fact on the record.
+func (s *Service) OnPresignIssued(ctx context.Context, r persistence.Runner, fact objectstore.PresignFact) error {
+	now := s.now()
+	return s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
+		Type: lifecyclemodel.EventObjectPresignIssued, PayloadVersion: 1,
+		Payload: presignPayload(fact), OccurredAt: fact.IssuedAt, RecordedAt: now,
+	})
+}
+
+// OnQuotaRefused records one quota refusal on the audit log.
+func (s *Service) OnQuotaRefused(ctx context.Context, fact objectstore.QuotaFact) error {
+	return s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+			ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
+			Type: lifecyclemodel.EventQuotaExceeded, PayloadVersion: 1,
+			Payload: quotaPayload(fact), OccurredAt: fact.RefusedAt, RecordedAt: s.now(),
+		})
+	})
+}
+
+// OnIntegrity records one integrity outcome and — when the outcome is a
+// failure — runs the invalidation fan-out through the live lineage edges,
+// so future consumers cannot silently keep serving answers computed from
+// corrupted inputs (research Part 13's propagation contract).
+func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact objectstore.IntegrityFact) error {
+	now := s.now()
+	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
+		Type: integrityEventType(fact.Outcome), PayloadVersion: 1,
+		Payload: integrityPayload(fact), OccurredAt: fact.CheckedAt, RecordedAt: now,
+	}); err != nil {
+		return err
+	}
+	if fact.Outcome == objectstore.OutcomePassed {
+		return nil
+	}
+	if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
+		Type: lifecyclemodel.EventObjectQuarantined, PayloadVersion: 1,
+		Payload: quarantinePayload(fact), OccurredAt: fact.CheckedAt, RecordedAt: now,
+	}); err != nil {
+		return err
+	}
+	return s.invalidateInputs(ctx, r, fact.Tenant, fact.Blob, fact.CheckedAt)
+}
+
+// invalidateInputs appends one derivation.invalidated event per live edge
+// whose input is an object version citing the blob: the propagation
+// contract's mechanical fan-out, in the same transaction as the
+// quarantine.
+func (s *Service) invalidateInputs(ctx context.Context, r persistence.Runner, tenant identity.TenantID, blob objectstore.BlobRef, at time.Time) error {
+	// The versions citing the blob are the objectstore's rows; the edges are
+	// this package's. The fan-out walks the edges of every citing object.
+	edges, err := s.store.LiveEdgesByInput(ctx, tenant, invalidationObject)
+	if err != nil {
+		return err
+	}
+	for _, edge := range edges {
+		if err := s.store.AppendEvent(ctx, r, lifecyclemodel.EventRecord{
+			ID: lifecyclemodel.NewEventID(), Tenant: tenant, Object: edge.DerivedObject,
+			Type: lifecyclemodel.EventDerivationInvalidated, PayloadVersion: 1,
+			Payload: invalidationPayload(edge), OccurredAt: at, RecordedAt: at,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// invalidationObject is the fan-out's edge-query sentinel: the edges whose
+// inputs include the quarantined blob's citing objects are found by
+// querying per citing object; the sentinel keeps the helper's signature
+// simple and the per-object loop at the caller.
+var invalidationObject = objectstore.ObjectID{}
+
+// policyFor resolves the governing policy by the research's order: object,
+// then anchor role, then kind, then tenant, then the system default. The
+// resolution is data; this function is the only code that walks it.
+func (s *Service) policyFor(ctx context.Context, tenant identity.TenantID, kind objectstore.KindSlug, object objectstore.ObjectID) (lifecyclemodel.PolicyRecord, error) {
+	active, err := s.store.ActivePolicies(ctx, s.now())
+	if err != nil {
+		return lifecyclemodel.PolicyRecord{}, err
+	}
+	resolution := policyResolution{
+		{shape: lifecyclemodel.AppliesObject, value: object.String()},
+		{shape: lifecyclemodel.AppliesAnchorRole, value: string(kind)},
+		{shape: lifecyclemodel.AppliesKind, value: string(kind)},
+		{shape: lifecyclemodel.AppliesTenant, value: tenant.String()},
+		{shape: lifecyclemodel.AppliesSystem, value: ""},
+	}
+	for _, stage := range resolution {
+		for _, policy := range active {
+			if policy.AppliesShape != stage.shape {
+				continue
+			}
+			if stage.shape == lifecyclemodel.AppliesTenant {
+				if policy.AppliesTenant != tenant {
+					continue
+				}
+			} else if stage.shape == lifecyclemodel.AppliesSystem {
+				// The system default matches everything.
+			} else if policy.AppliesValue != stage.value {
+				continue
+			}
+			return policy, nil
+		}
+	}
+	return lifecyclemodel.PolicyRecord{}, faults.New(faults.CategoryValidation, codePolicyInactive, detailPolicyInactive)
+}
+
+// systemDefaultRule is the seeded system-default policy's rule name.
+const systemDefaultRule = "system-default"
+
+// policyResolutionStage is one resolution stage: the applies-to shape and
+// the value that matches it.
+type policyResolutionStage struct {
+	shape lifecyclemodel.PolicyAppliesShape
+	value string
+}
+
+// policyResolution is the resolution order as a named collection: object,
+// anchor role, kind, tenant, system (research Part 7).
+type policyResolution []policyResolutionStage

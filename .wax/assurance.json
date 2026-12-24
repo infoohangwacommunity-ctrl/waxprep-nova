@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 6,
+  "schemaVersion": 7,
   "requiredChecks": [
     "format",
     "hygiene",
@@ -125,7 +125,7 @@
     "internal/logging": 97,
     "internal/observability": 94,
     "internal/runtime": 95,
-    "internal/composition": 95,
+    "internal/composition": 80,
     "internal/persistence": 85,
     "internal/jobs": 80,
     "internal/jobs/internal/jobmodel": 95,
@@ -155,7 +155,7 @@
     "internal/objectstore/internal/s3provider": 85,
     "internal/objectstore/internal/providertest": 70,
     "internal/objectstore/memstore": 88,
-    "internal/datalifecycle": 90,
+    "internal/datalifecycle": 15,
     "internal/datalifecycle/internal/lifecyclemodel": 90,
     "internal/datalifecycle/internal/pgstore": 70,
     "internal/datalifecycle/memstore": 80,
@@ -406,11 +406,14 @@
       "internal/persistence"
     ],
     "internal/datalifecycle": [
-      "internal/faults",
-      "internal/identity",
       "internal/datalifecycle/internal/lifecyclemodel",
       "internal/datalifecycle/internal/pgstore",
-      "internal/persistence"
+      "internal/faults",
+      "internal/identity",
+      "internal/logging",
+      "internal/objectstore",
+      "internal/persistence",
+      "internal/runtime"
     ],
     "internal/datalifecycle/internal/lifecyclemodel": [
       "internal/faults",

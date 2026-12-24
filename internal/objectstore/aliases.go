@@ -128,6 +128,10 @@ const (
 	ClassStandard  = objectmodel.ClassStandard
 	ClassDurable   = objectmodel.ClassDurable
 
+	// ClassEvidential is reserved: the WORM-grade retention class; set by
+	// no shipped code path.
+	ClassEvidential = objectmodel.ClassEvidential
+
 	MediaOctetStream = objectmodel.MediaOctetStream
 	MediaText        = objectmodel.MediaText
 	MediaImage       = objectmodel.MediaImage

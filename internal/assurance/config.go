@@ -35,7 +35,7 @@ import (
 // required field added to a live contract is an incompatible change, so the
 // version bumps and the ratchet's typed base-branch tolerance covers
 // exactly one case — a base branch still carrying the previous schema.
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 // profileRegistry is a distinct named type: the declared technical
 // vocabulary of package classifications.
