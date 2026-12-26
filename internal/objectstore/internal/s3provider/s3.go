@@ -515,6 +515,83 @@ func (d *Driver) TransitionClass(ctx context.Context, key string, class objectmo
 	return nil
 }
 
+// ListVersions returns the key's stored versions, newest first: the
+// provider's own versioned endpoint answering its version inventory for
+// the one key, filtered to the exact key because a prefix can over-match.
+// An absent key answers the empty list — the versioned endpoint answers a
+// successful listing with no versions, and that absence is not a fault.
+func (d *Driver) ListVersions(ctx context.Context, key string) ([]objectmodel.VersionInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, faults.Wrap(err, faults.CategoryCancelled, codeCancelled, detailCancelled)
+	}
+	ref, err := parseKey(key)
+	if err != nil {
+		return nil, err
+	}
+	var out []objectmodel.VersionInfo
+	var token *string
+	for {
+		answer, err := d.client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{
+			Bucket:    aws.String(d.bucket),
+			Prefix:    aws.String(ref.Key()),
+			KeyMarker: token,
+		})
+		if err != nil {
+			return nil, classifyAnswer(err, siteVersionList)
+		}
+		for _, version := range answer.Versions {
+			if aws.ToString(version.Key) != ref.Key() {
+				continue
+			}
+			out = append(out, objectmodel.VersionInfo{
+				ID:           aws.ToString(version.VersionId),
+				ETag:         aws.ToString(version.ETag),
+				Size:         aws.ToInt64(version.Size),
+				LastModified: aws.ToTime(version.LastModified),
+			})
+		}
+		if answer.NextKeyMarker == nil || aws.ToString(answer.NextKeyMarker) == "" {
+			break
+		}
+		token = answer.NextKeyMarker
+	}
+	return out, nil
+}
+
+// RestoreVersion re-puts one prior version's bytes at the key through the
+// provider's own versioned self-copy: the version identifier pinned in the
+// copy source is the immutable pin, so the restore cannot race a re-put of
+// different bytes. A missing version identifier refuses before the copy is
+// built — the pin is the whole point of the operation.
+func (d *Driver) RestoreVersion(ctx context.Context, key string, versionID string) error {
+	if err := ctx.Err(); err != nil {
+		return faults.Wrap(err, faults.CategoryCancelled, codeCancelled, detailCancelled)
+	}
+	ref, err := parseKey(key)
+	if err != nil {
+		return err
+	}
+	if versionID == "" {
+		return faults.New(faults.CategoryValidation, codeVersionRestore, detailVersionRestore)
+	}
+	_, err = d.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket:     aws.String(d.bucket),
+		Key:        aws.String(ref.Key()),
+		CopySource: aws.String(copySourceVersion(d.bucket, ref.Key(), versionID)),
+	})
+	if err != nil {
+		return classifyAnswer(err, siteVersionRestore)
+	}
+	return nil
+}
+
+// copySourceVersion renders one versioned self-copy's source: the bucket
+// and key with the version identifier pinned in the query — the S3 API's
+// own form for copying one prior version's bytes onto the key.
+func copySourceVersion(bucket, key, versionID string) string {
+	return copySource(bucket, key) + "?versionId=" + url.QueryEscape(versionID)
+}
+
 // PresignGet signs one ranged read URL for the key: a short-lived,
 // method- and key-scoped URL the client sends with the signed headers. A
 // negative range bound is the range sentinel before anything is signed; the

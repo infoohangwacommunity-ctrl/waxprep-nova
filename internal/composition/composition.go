@@ -272,7 +272,7 @@ type builders struct {
 	newJobsStore      func(*persistence.Pool) (jobs.Store, error)
 	newIdentity       func(identity.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, identity.PrincipalID) (*identity.Service, error)
 	newObjectStore    func(objectstore.Settings, *secrets.Scope, *logging.Logger, *persistence.Pool, objectstore.Decider, otelmetric.Meter, func() time.Time) (*objectstore.Service, error)
-	newDataLifecycle  func(datalifecycle.Settings, *logging.Logger, *persistence.Pool, datalifecycle.Store, *objectstore.Service, otelmetric.Meter, func() time.Time) (*datalifecycle.Service, error)
+	newDataLifecycle  func(datalifecycle.Settings, *logging.Logger, *persistence.Pool, datalifecycle.Store, datalifecycle.Decider, *objectstore.Service, otelmetric.Meter, func() time.Time) (*datalifecycle.Service, error)
 	newJobs           func(jobs.Settings, jobs.Store, *jobs.Registry, *logging.Logger, otelmetric.Meter, ...jobs.Option) (*jobs.Engine, error)
 	newScheduler      func(scheduler.Settings, scheduler.Store, scheduler.Dispatcher, *logging.Logger, otelmetric.Meter, ...scheduler.Option) (*scheduler.Service, error)
 }
@@ -637,7 +637,7 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 		return fail(err)
 	}
 	datalifecycleService, err := b.newDataLifecycle(datalifecycleSettings(cfg), logger, pool, dlStore,
-		objectstoreService, system.Meter(scopeDataLifecycle), time.Now)
+		identityService, objectstoreService, system.Meter(scopeDataLifecycle), time.Now)
 	if datalifecycleService != nil {
 		releases.push("datalifecycle", datalifecycleService.Stop)
 	}

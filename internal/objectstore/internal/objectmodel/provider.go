@@ -85,6 +85,33 @@ type Presigner interface {
 	PresignPut(ctx context.Context, key string, size int64, ttl time.Duration) (PresignedURL, error)
 }
 
+// VersionInfo is one provider-held version of one key's bytes: the
+// provider's own version identifier, its opaque completion token, its
+// size, and the endpoint's own modification time.
+type VersionInfo struct {
+	ID           string
+	ETag         string
+	Size         int64
+	LastModified time.Time
+}
+
+// VersionHistory is the optional provider-side versioning capability the
+// repair path depends on: the provider's own versioned endpoint holds the
+// blob's prior versions, so the auditor can re-put from one when the
+// current bytes fail verification. Drivers whose endpoints hold no version
+// history do not implement it, and the blob simply stays quarantined —
+// honesty over invention.
+type VersionHistory interface {
+	// ListVersions returns the key's stored versions, newest first; an
+	// absent key answers the empty list, never a fault.
+	ListVersions(ctx context.Context, key string) ([]VersionInfo, error)
+
+	// RestoreVersion re-puts the named prior version's bytes at the key
+	// through the provider's own versioned self-copy: the version
+	// identifier in the copy source is the immutable pin.
+	RestoreVersion(ctx context.Context, key string, versionID string) error
+}
+
 // BlobStat reports one stored blob's byte-plane facts as the provider sees
 // them: provider observations plus the address fields parsed from the key.
 // The ETag is a completion token, opaque and never a content hash — a

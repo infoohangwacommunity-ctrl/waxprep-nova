@@ -21,6 +21,8 @@ type instruments struct {
 	auditChecks      otelmetric.Int64Counter
 	quarantines      otelmetric.Int64Counter
 	quotaRefusals    otelmetric.Int64Counter
+	repairs          otelmetric.Int64Counter
+	restores         otelmetric.Int64Counter
 }
 
 // newInstruments creates the objectstore's instruments under the injected
@@ -69,6 +71,16 @@ func newInstruments(meter otelmetric.Meter) (*instruments, error) {
 	if err != nil {
 		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the quota-refusals counter could not be created")
 	}
+	repairs, err := meter.Int64Counter(metricRepairs,
+		otelmetric.WithUnit("{blob}"), otelmetric.WithDescription("Blobs repaired from the provider's own version history."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the repairs counter could not be created")
+	}
+	restores, err := meter.Int64Counter(metricRestores,
+		otelmetric.WithUnit("{object}"), otelmetric.WithDescription("Audited reverse state transitions performed by the restore surface."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the restores counter could not be created")
+	}
 	return &instruments{
 		uploadsCommitted: uploadsCommitted,
 		uploadsAbandoned: uploadsAbandoned,
@@ -78,6 +90,8 @@ func newInstruments(meter otelmetric.Meter) (*instruments, error) {
 		auditChecks:      auditChecks,
 		quarantines:      quarantines,
 		quotaRefusals:    quotaRefusals,
+		repairs:          repairs,
+		restores:         restores,
 	}, nil
 }
 

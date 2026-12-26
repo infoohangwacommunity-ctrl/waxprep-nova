@@ -98,6 +98,33 @@ type stateEventPayload struct {
 	Policy  string `json:"policy"`
 }
 
+// policyActivationEventPayload is the policy.activated payload (version 1):
+// the policy family and the old and new versions it moved between.
+type policyActivationEventPayload struct {
+	Version     int    `json:"v"`
+	Policy      string `json:"policy"`
+	FromVersion int    `json:"from"`
+	ToVersion   int    `json:"to"`
+}
+
+// restoreEventPayload is the object.restored payload (version 1): the
+// object and the states its audited reverse transition moved between.
+type restoreEventPayload struct {
+	Version int    `json:"v"`
+	Object  string `json:"object"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+}
+
+// repairEventPayload is the object.repaired payload (version 1): the
+// object whose bytes the provider's own version history repaired, and the
+// blob's content address.
+type repairEventPayload struct {
+	Version int    `json:"v"`
+	Object  string `json:"object"`
+	Hash    string `json:"hash"`
+}
+
 // commitPayload renders the object.committed payload.
 func commitPayload(fact objectstore.CommitFact) []byte {
 	raw, _ := json.Marshal(commitEventPayload{
@@ -173,6 +200,31 @@ func statePayload(object objectstore.ObjectID, from, to objectstore.ObjectState,
 	raw, _ := json.Marshal(stateEventPayload{
 		Version: 1, Object: object.String(), From: string(from), To: string(to),
 		Policy: policy.String(),
+	})
+	return raw
+}
+
+// policyActivationPayload renders the policy.activated payload.
+func policyActivationPayload(id PolicyID, from, to int) []byte {
+	raw, _ := json.Marshal(policyActivationEventPayload{
+		Version: 1, Policy: id.String(), FromVersion: from, ToVersion: to,
+	})
+	return raw
+}
+
+// restorePayload renders the object.restored payload.
+func restorePayload(fact objectstore.RestoreFact) []byte {
+	raw, _ := json.Marshal(restoreEventPayload{
+		Version: 1, Object: fact.Object.String(), From: string(fact.From), To: string(fact.To),
+	})
+	return raw
+}
+
+// repairPayload renders the object.repaired payload for one citing object
+// of the repaired blob.
+func repairPayload(object objectstore.ObjectID, blob objectstore.BlobRef) []byte {
+	raw, _ := json.Marshal(repairEventPayload{
+		Version: 1, Object: object.String(), Hash: blob.Hash.String(),
 	})
 	return raw
 }

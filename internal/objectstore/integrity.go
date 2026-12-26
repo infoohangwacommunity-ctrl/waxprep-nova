@@ -24,6 +24,10 @@ type IntegrityFact struct {
 	Outcome   string
 	Checker   identity.PrincipalID
 	CheckedAt time.Time
+	// Check identifies the integrity-check row the fact describes; the
+	// lifecycle owner cites it as the integrity trigger's source when the
+	// outcome is a verified repair.
+	Check objectmodel.CheckID
 }
 
 // RunAuditPass samples the tenant's available blobs oldest-verified first,
@@ -98,6 +102,19 @@ func (s *Service) RunAuditPass(ctx context.Context, tenant identity.TenantID, li
 		if outcome == objectmodel.OutcomeFailed {
 			s.meter.quarantines.Add(ctx, 1)
 			s.logger.Warn(ctx, eventQuarantine)
+			// The repair checkpoint: when the provider's own versioning
+			// holds a prior good version of the bytes, re-put from it,
+			// verify, and un-quarantine — audited as the repair. Without
+			// the capability or a verifying version, the blob stays
+			// quarantined — honesty over invention.
+			repaired, err := s.repairFromVersions(ctx, keys, provider, store, tenant, ref, blob, sec)
+			if err != nil {
+				return checked, err
+			}
+			if repaired {
+				s.meter.repairs.Add(ctx, 1)
+				s.logger.Info(ctx, eventRepair)
+			}
 		}
 	}
 	return checked, nil
@@ -226,4 +243,67 @@ func (s *Service) verifyBlob(ctx context.Context, keys *crypt.KeySet, provider o
 		return objectmodel.OutcomeFailed, nil
 	}
 	return objectmodel.OutcomePassed, nil
+}
+
+// repairFromVersions attempts the provider-version repair: when the
+// provider offers version history, the prior versions of the blob's key
+// are walked newest-first, each re-put through the provider's own versioned
+// self-copy and re-verified against the recorded content address; the
+// first match un-quarantines the blob, records the repair check row and
+// hands the lifecycle seam the verified-repair fact. A provider without
+// the capability, an empty history, or no version that verifies leaves the
+// blob quarantined — the repair is honesty over invention.
+func (s *Service) repairFromVersions(ctx context.Context, keys *crypt.KeySet, provider objectmodel.Provider, store objectmodel.Store, tenant identity.TenantID, ref objectmodel.BlobRef, blob objectmodel.BlobRecord, sec identity.SecurityContext) (bool, error) {
+	history, ok := provider.(objectmodel.VersionHistory)
+	if !ok {
+		return false, nil
+	}
+	versions, err := history.ListVersions(ctx, blob.ProviderKey)
+	if err != nil {
+		return false, err
+	}
+	if len(versions) < 2 {
+		return false, nil // the current bytes are the only version — nothing to re-put from
+	}
+	// The newest version is the current bytes; the repair walks the prior
+	// ones newest-first and takes the first that verifies.
+	for _, version := range versions[1:] {
+		if err := history.RestoreVersion(ctx, blob.ProviderKey, version.ID); err != nil {
+			return false, err
+		}
+		outcome, err := s.verifyBlob(ctx, keys, provider, blob)
+		if err != nil {
+			return false, err
+		}
+		if outcome != objectmodel.OutcomePassed {
+			continue
+		}
+		now := s.now()
+		if err := s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+			check := objectmodel.IntegrityCheck{
+				ID: objectmodel.NewCheckID(), Tenant: tenant, Blob: ref,
+				CheckType: objectmodel.CheckTypeRepair, Outcome: objectmodel.OutcomePassed,
+				Checker: sec.Principal(), CheckedAt: now,
+			}
+			if err := store.InsertIntegrityCheck(ctx, r, check); err != nil {
+				return err
+			}
+			if err := store.SetBlobState(ctx, r, ref, objectmodel.BlobAvailable, now); err != nil {
+				return err
+			}
+			if sink := s.sinkOf(); sink != nil {
+				return sink.OnIntegrity(ctx, r, IntegrityFact{
+					Tenant: tenant, Blob: ref, CheckType: objectmodel.CheckTypeRepair,
+					Outcome: objectmodel.OutcomePassed, Checker: sec.Principal(), CheckedAt: now,
+					Check: check.ID,
+				})
+			}
+			return nil
+		}); err != nil {
+			return false, err
+		}
+		s.meter.recordAudit(ctx, objectmodel.CheckTypeRepair, objectmodel.OutcomePassed)
+		return true, nil
+	}
+	return false, nil
 }

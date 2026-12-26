@@ -1111,6 +1111,8 @@ type recordingSink struct {
 	commits  []CommitFact
 	presigns int
 	quotas   int
+	restores []RestoreFact
+	facts    []IntegrityFact
 }
 
 // OnCommit records one commit fact.
@@ -1137,8 +1139,26 @@ func (s *recordingSink) OnQuotaRefused(_ context.Context, _ QuotaFact) error {
 	return nil
 }
 
-// OnIntegrity counts nothing: the integrity fact's own suite covers it.
-func (s *recordingSink) OnIntegrity(_ context.Context, _ persistence.Runner, _ IntegrityFact) error {
+// OnIntegrity records one integrity fact.
+func (s *recordingSink) OnIntegrity(_ context.Context, _ persistence.Runner, fact IntegrityFact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.facts = append(s.facts, fact)
+	return nil
+}
+
+// integrityFacts returns the recorded integrity facts.
+func (s *recordingSink) integrityFacts() []IntegrityFact {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]IntegrityFact(nil), s.facts...)
+}
+
+// OnRestored records one restore fact.
+func (s *recordingSink) OnRestored(_ context.Context, _ persistence.Runner, fact RestoreFact) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.restores = append(s.restores, fact)
 	return nil
 }
 

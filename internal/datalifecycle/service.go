@@ -37,6 +37,13 @@ func (s Settings) Validate() error {
 	return nil
 }
 
+// Decider is the authorization capability the data lifecycle consumes: one
+// method, the identity engine's decision, sized to exactly the need. The
+// composition root connects the identity service to it.
+type Decider interface {
+	Decide(ctx context.Context, req identity.Request) (identity.Decision, error)
+}
+
 // Service is the data lifecycle: the runtime component that owns what
 // happens to objects over time — policies as versioned data, the state
 // machine and its transition records, the append-only event log, the
@@ -54,6 +61,7 @@ type Service struct {
 	logger   *logging.Logger
 	pool     *persistence.Pool
 	store    lifecyclemodel.Store
+	decider  Decider
 	objects  *objectstore.Service
 	meter    *dlInstruments
 	now      func() time.Time
@@ -65,7 +73,7 @@ type Service struct {
 
 // New constructs the datalifecycle service over its store, the shared pool
 // and the objectstore it governs.
-func New(s Settings, logger *logging.Logger, pool *persistence.Pool, store lifecyclemodel.Store, objects *objectstore.Service, meter otelmetric.Meter, now func() time.Time) (*Service, error) {
+func New(s Settings, logger *logging.Logger, pool *persistence.Pool, store lifecyclemodel.Store, decider Decider, objects *objectstore.Service, meter otelmetric.Meter, now func() time.Time) (*Service, error) {
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
@@ -77,6 +85,9 @@ func New(s Settings, logger *logging.Logger, pool *persistence.Pool, store lifec
 	}
 	if store == nil {
 		return nil, faults.New(faults.CategoryConfiguration, codeNilStore, detailNilStore)
+	}
+	if decider == nil {
+		return nil, faults.New(faults.CategoryConfiguration, codeNilDecider, detailNilDecider)
 	}
 	if objects == nil {
 		return nil, faults.New(faults.CategoryConfiguration, codeNilObjects, detailNilObjects)
@@ -93,6 +104,7 @@ func New(s Settings, logger *logging.Logger, pool *persistence.Pool, store lifec
 		logger:   logger,
 		pool:     pool,
 		store:    store,
+		decider:  decider,
 		objects:  objects,
 		meter:    instruments,
 		now:      now,
@@ -134,6 +146,63 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 	s.stopped = true
 	return nil
+}
+
+// decide asks the identity engine one typed request and refuses on a
+// deny or an engine failure: "no" is an answer, a broken engine is an
+// error.
+func (s *Service) decide(ctx context.Context, sec identity.SecurityContext, action identity.Action, resource identity.Resource) (identity.Decision, error) {
+	decision, err := s.decider.Decide(ctx, identity.Request{
+		Principal: sec.Principal(),
+		Kind:      sec.Kind(),
+		Tenant:    sec.Tenant(),
+		Action:    action,
+		Resource:  resource,
+	})
+	if err != nil {
+		return decision, err
+	}
+	if !decision.Allow {
+		return decision, faults.New(faults.CategoryAuthorization, codeDenied, detailDenied)
+	}
+	return decision, nil
+}
+
+// ActivatePolicy performs the authorization-gated service write that
+// versions one lifecycle policy: it decides policy-activate for the acting
+// service principal, strictly decodes the document against the serialized
+// contract, appends the policy's next version through the store's fenced
+// activation (the fromVersion fence proves the caller saw the version it
+// supersedes; a stale fence is retryable), and appends the tenant-level
+// policy.activated event carrying the old and new versions — on the
+// activation's own Runner, so the rows and their audit commit together.
+func (s *Service) ActivatePolicy(ctx context.Context, id PolicyID, fromVersion int, document []byte) (PolicyRecord, error) {
+	sec, ok := identity.FromContext(ctx)
+	if !ok {
+		return PolicyRecord{}, faults.New(faults.CategoryValidation, codeNoContext, detailNoContext)
+	}
+	if _, err := s.decide(ctx, sec, identity.ActionPolicyActivate,
+		identity.Resource{Shape: identity.ResourceTenant, Tenant: sec.Tenant()}); err != nil {
+		return PolicyRecord{}, err
+	}
+	if _, err := decodePolicyDocument(document); err != nil {
+		return PolicyRecord{}, err
+	}
+	var next PolicyRecord
+	err := s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		var err error
+		next, err = s.store.ActivatePolicy(ctx, r, id, fromVersion, document, sec.Principal(), s.now())
+		if err != nil {
+			return err
+		}
+		return s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
+			ID: lifecyclemodel.NewEventID(), Tenant: sec.Tenant(),
+			Type: lifecyclemodel.EventPolicyActivated, PayloadVersion: 1,
+			Payload:    policyActivationPayload(id, fromVersion, next.Version),
+			OccurredAt: s.now(), RecordedAt: s.now(),
+		})
+	})
+	return next, err
 }
 
 // OnCommit is the objectstore's lifecycle seam: it applies the kind's
@@ -224,6 +293,27 @@ func (s *Service) OnQuotaRefused(ctx context.Context, fact objectstore.QuotaFact
 	})
 }
 
+// OnRestored records one audited reverse state transition the objectstore
+// performed: the transition history row with its operator trigger, and the
+// object.restored event — on the transition's own Runner, so the record and
+// the event commit with the state change they describe. The three reverse
+// recoveries (restore, re-bind, un-quarantine) all carry the restored event;
+// the payload's from-state distinguishes them.
+func (s *Service) OnRestored(ctx context.Context, r persistence.Runner, fact objectstore.RestoreFact) error {
+	if _, err := s.store.InsertLifecycleRecord(ctx, r, lifecyclemodel.LifecycleRecord{
+		ID: lifecyclemodel.NewLifecycleRecordID(), Tenant: fact.Tenant, Object: fact.Object,
+		State: fact.To, EnteredAt: fact.RestoredAt,
+		TriggerKind: lifecyclemodel.TriggerOperator, TriggerRef: fact.Actor.String(),
+	}); err != nil {
+		return err
+	}
+	return s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
+		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
+		Type: lifecyclemodel.EventObjectRestored, PayloadVersion: 1,
+		Payload: restorePayload(fact), OccurredAt: fact.RestoredAt, RecordedAt: s.now(),
+	})
+}
+
 // OnIntegrity records one integrity outcome and — when the outcome is a
 // failure — lands the quarantine on every citing object: each object's
 // state flips through the objectstore's fenced projection with its
@@ -241,6 +331,9 @@ func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact ob
 		return err
 	}
 	if fact.Outcome == objectstore.OutcomePassed {
+		if fact.CheckType == objectstore.CheckTypeRepair {
+			return s.returnCitingObjects(ctx, r, fact)
+		}
 		return nil
 	}
 	citing, err := s.objects.ObjectsCitingBlob(ctx, fact.Blob)
@@ -248,6 +341,43 @@ func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact ob
 		return err
 	}
 	return s.quarantineCitingObjects(ctx, r, fact, citing)
+}
+
+// returnCitingObjects closes the verified repair: one object.repaired event
+// per object whose versions cite the repaired blob, and — where the
+// quarantine had landed on the object — the audited reverse transition back
+// to active with its integrity-triggered record citing the repair check. An
+// object that never sat quarantined answers the fence stale and is skipped:
+// nothing to reverse.
+func (s *Service) returnCitingObjects(ctx context.Context, r persistence.Runner, fact objectstore.IntegrityFact) error {
+	now := s.now()
+	citing, err := s.objects.ObjectsCitingBlob(ctx, fact.Blob)
+	if err != nil {
+		return err
+	}
+	for _, object := range citing {
+		if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
+			ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: object,
+			Type: lifecyclemodel.EventObjectRepaired, PayloadVersion: 1,
+			Payload: repairPayload(object, fact.Blob), OccurredAt: fact.CheckedAt, RecordedAt: now,
+		}); err != nil {
+			return err
+		}
+		if err := s.objects.SetState(ctx, r, fact.Tenant, object, objectstore.ObjectQuarantined, objectstore.ObjectActive, fact.CheckedAt); err != nil {
+			if errors.Is(err, objectstore.ErrStateStale) {
+				continue // the object never sat quarantined, or a concurrent restore won
+			}
+			return err
+		}
+		if _, err := s.store.InsertLifecycleRecord(ctx, r, lifecyclemodel.LifecycleRecord{
+			ID: lifecyclemodel.NewLifecycleRecordID(), Tenant: fact.Tenant, Object: object,
+			State: objectstore.ObjectActive, EnteredAt: fact.CheckedAt,
+			TriggerKind: lifecyclemodel.TriggerIntegrity, TriggerRef: fact.Check.String(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // quarantineCitingObjects walks the failed blob's citing objects: each

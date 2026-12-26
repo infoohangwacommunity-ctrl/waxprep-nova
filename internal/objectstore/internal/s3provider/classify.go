@@ -39,6 +39,8 @@ const (
 	codeUnavailable    = "STORE-PROVIDER-UNAVAILABLE"
 	codePresignFailed  = "STORE-PROVIDER-PRESIGN"
 	codeTransition     = "STORE-PROVIDER-TRANSITION"
+	codeVersionList    = "STORE-PROVIDER-VERSIONS"
+	codeVersionRestore = "STORE-PROVIDER-RESTORE"
 )
 
 // The fixed technical detail sentences, one per failure shape.
@@ -74,6 +76,8 @@ const (
 	detailClassInvalid   = "the storage class is not one the transition step may target"
 	detailPinMissing     = "the transition must be pinned to the blob's current completion token"
 	detailTransition     = "the blob's storage class could not be transitioned at the storage endpoint"
+	detailVersionList    = "the blob's stored versions could not be listed at the storage endpoint"
+	detailVersionRestore = "the blob's prior version could not be re-put at the storage endpoint"
 )
 
 // answerSite names one provider answer's classification site: the
@@ -91,17 +95,19 @@ type answerSite struct {
 // dependency identity and its own absence answer, and the ranged read alone
 // owns the range sentinel.
 var (
-	sitePut        = answerSite{code: codePutFailed, detail: detailPutFailed}
-	siteGet        = answerSite{code: codeGetFailed, detail: detailGetFailed, absent: objectmodel.ErrBlobNotFound, ranged: true}
-	siteHead       = answerSite{code: codeHeadFailed, detail: detailHeadFailed, absent: objectmodel.ErrBlobNotFound}
-	siteUpload     = answerSite{code: codeUploadFailed, detail: detailUploadFailed}
-	sitePart       = answerSite{code: codePartFailed, detail: detailPartFailed, absent: objectmodel.ErrUploadNotFound}
-	siteComplete   = answerSite{code: codeCompleteFailed, detail: detailCompleteFailed, absent: objectmodel.ErrUploadNotFound}
-	siteAbort      = answerSite{code: codeAbortFailed, detail: detailAbortFailed, absent: objectmodel.ErrUploadNotFound}
-	siteDelete     = answerSite{code: codeDeleteFailed, detail: detailDeleteFailed, absent: objectmodel.ErrBlobNotFound}
-	siteVerify     = answerSite{code: codeVerifyFailed, detail: detailVerifyFailed}
-	sitePresign    = answerSite{code: codePresignFailed, detail: detailPresignFailed}
-	siteTransition = answerSite{code: codeTransition, detail: detailTransition, absent: objectmodel.ErrBlobNotFound}
+	sitePut            = answerSite{code: codePutFailed, detail: detailPutFailed}
+	siteGet            = answerSite{code: codeGetFailed, detail: detailGetFailed, absent: objectmodel.ErrBlobNotFound, ranged: true}
+	siteHead           = answerSite{code: codeHeadFailed, detail: detailHeadFailed, absent: objectmodel.ErrBlobNotFound}
+	siteUpload         = answerSite{code: codeUploadFailed, detail: detailUploadFailed}
+	sitePart           = answerSite{code: codePartFailed, detail: detailPartFailed, absent: objectmodel.ErrUploadNotFound}
+	siteComplete       = answerSite{code: codeCompleteFailed, detail: detailCompleteFailed, absent: objectmodel.ErrUploadNotFound}
+	siteAbort          = answerSite{code: codeAbortFailed, detail: detailAbortFailed, absent: objectmodel.ErrUploadNotFound}
+	siteDelete         = answerSite{code: codeDeleteFailed, detail: detailDeleteFailed, absent: objectmodel.ErrBlobNotFound}
+	siteVerify         = answerSite{code: codeVerifyFailed, detail: detailVerifyFailed}
+	sitePresign        = answerSite{code: codePresignFailed, detail: detailPresignFailed}
+	siteTransition     = answerSite{code: codeTransition, detail: detailTransition, absent: objectmodel.ErrBlobNotFound}
+	siteVersionList    = answerSite{code: codeVersionList, detail: detailVersionList}
+	siteVersionRestore = answerSite{code: codeVersionRestore, detail: detailVersionRestore, absent: objectmodel.ErrBlobNotFound}
 )
 
 // classifyAnswer turns one provider answer failure into its classified

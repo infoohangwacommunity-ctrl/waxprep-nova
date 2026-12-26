@@ -269,7 +269,7 @@ func newEngineFixture(tb testing.TB) *engineFixture {
 	if err := settings.Validate(); err != nil {
 		tb.Fatalf("settings: %v", err)
 	}
-	service, err := New(settings, logger, pool, lifecycleStore, objects,
+	service, err := New(settings, logger, pool, lifecycleStore, &allowDecider{}, objects,
 		metricnoop.NewMeterProvider().Meter("waxprep-test"), clock)
 	if err != nil {
 		tb.Fatalf("construct lifecycle service: %v", err)

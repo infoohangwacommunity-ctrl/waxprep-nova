@@ -57,6 +57,12 @@ type EventSink interface {
 	// appending the integrity rollups, the object events and the
 	// invalidation fan-out through the lineage edges.
 	OnIntegrity(ctx context.Context, r persistence.Runner, fact IntegrityFact) error
+
+	// OnRestored records one audited reverse state transition the
+	// objectstore performed — restore, re-bind or un-quarantine — so the
+	// transition history row and the object.restored event commit with the
+	// state change they describe.
+	OnRestored(ctx context.Context, r persistence.Runner, fact RestoreFact) error
 }
 
 // CommitFact carries the identifiers and technical values of one committed
@@ -97,6 +103,18 @@ type QuotaFact struct {
 	Owner        identity.PrincipalID
 	DeclaredSize int64
 	RefusedAt    time.Time
+}
+
+// RestoreFact carries the audit facts of one audited reverse state
+// transition: which object, which state it left and entered, the operator
+// that acted, and when. Nothing here is content.
+type RestoreFact struct {
+	Tenant     identity.TenantID
+	Object     objectmodel.ObjectID
+	From       objectmodel.ObjectState
+	To         objectmodel.ObjectState
+	Actor      identity.PrincipalID
+	RestoredAt time.Time
 }
 
 // Report detail sentences for the component surface.
@@ -547,6 +565,61 @@ func (s *Service) SetState(ctx context.Context, r persistence.Runner, tenant ide
 		return err
 	}
 	return store.SetObjectState(ctx, r, tenant, id, from, to, at)
+}
+
+// RestoreObject performs one audited reverse state transition on the
+// objectstore's projection: archived to active is the restore, detached to
+// active is the re-bind, quarantined to active is the un-quarantine. The
+// operation is authorization-gated (object-manage, the audit pass's own
+// question), refuses every other shape with the lifecycle domain's
+// transition-refusal code, and lands through the fenced state write with
+// the lifecycle seam notified on the same Runner — the fence's stale answer
+// means a concurrent transition won.
+func (s *Service) RestoreObject(ctx context.Context, tenant identity.TenantID, id objectmodel.ObjectID) (objectmodel.ObjectState, error) {
+	sec, err := secured(ctx)
+	if err != nil {
+		return objectmodel.ObjectState(""), err
+	}
+	if err := requireTenant(sec, tenant); err != nil {
+		return objectmodel.ObjectState(""), err
+	}
+	_, _, store, _, err := s.live()
+	if err != nil {
+		return objectmodel.ObjectState(""), err
+	}
+	if _, err := s.decide(ctx, sec, identity.ActionObjectManage,
+		identity.Resource{Shape: identity.ResourceTenant, Tenant: sec.Tenant()}); err != nil {
+		return objectmodel.ObjectState(""), err
+	}
+	object, err := store.Object(ctx, sec.Tenant(), id)
+	if err != nil {
+		return objectmodel.ObjectState(""), err
+	}
+	switch object.State {
+	case objectmodel.ObjectArchived, objectmodel.ObjectDetached, objectmodel.ObjectQuarantined:
+		// The three reverse recoveries the monotonic machine allows through
+		// explicit, audited service operations.
+	default:
+		return objectmodel.ObjectState(""), faults.New(faults.CategoryValidation, codeTransitionInvalid, detailTransitionInvalid)
+	}
+	from := object.State
+	now := s.now()
+	if err := s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		if err := store.SetObjectState(ctx, r, tenant, id, from, objectmodel.ObjectActive, now); err != nil {
+			return err
+		}
+		if sink := s.sinkOf(); sink != nil {
+			return sink.OnRestored(ctx, r, RestoreFact{
+				Tenant: tenant, Object: id, From: from, To: objectmodel.ObjectActive,
+				Actor: sec.Principal(), RestoredAt: now,
+			})
+		}
+		return nil
+	}); err != nil {
+		return objectmodel.ObjectState(""), err
+	}
+	s.meter.restores.Add(ctx, 1)
+	return from, nil
 }
 
 // AppendVersion adds one immutable version to an existing object through

@@ -91,6 +91,49 @@ type fakeBlob struct {
 	class string
 }
 
+// fakeVersion is one prior version of one key the fake's versioned endpoint
+// holds: the provider's own version identifier, its bytes and its token.
+type fakeVersion struct {
+	id   string
+	data []byte
+	etag string
+}
+
+// serveVersions answers the versioned listing: the current version first,
+// the priors behind it, filtered by the exact prefix the SDK sends (a
+// prefix can over-match, so exact-key entries are the honest shape).
+func (f *fakeS3) serveVersions(w http.ResponseWriter, bucket, prefix string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	// The SDK sends the bare key as the prefix; the fake's map keys carry
+	// the bucket, so the comparison strips it first.
+	match := func(key string) bool {
+		return prefix == "" || strings.TrimPrefix(key, bucket+"/") == prefix
+	}
+	var entries strings.Builder
+	entries.WriteString(`<ListVersionsResult xmlns="` + xmlNamespace + `">`)
+	for key, blob := range f.blobs {
+		if !match(key) {
+			continue
+		}
+		bare := strings.TrimPrefix(key, bucket+"/")
+		entries.WriteString(`<Version><Key>` + bare + `</Key><VersionId>current</VersionId><ETag>` + blob.etag + `</ETag><Size>` + fmt.Sprintf("%d", len(blob.data)) + `</Size><IsLatest>true</IsLatest></Version>`)
+	}
+	for key, priors := range f.versions {
+		if !match(key) {
+			continue
+		}
+		for _, prior := range priors {
+			bare := strings.TrimPrefix(key, bucket+"/")
+			entries.WriteString(`<Version><Key>` + bare + `</Key><VersionId>` + prior.id + `</VersionId><ETag>` + prior.etag + `</ETag><Size>` + fmt.Sprintf("%d", len(prior.data)) + `</Size><IsLatest>false</IsLatest></Version>`)
+		}
+	}
+	entries.WriteString(`</ListVersionsResult>`)
+	_, _ = w.Write([]byte(entries.String()))
+}
+
 // fakePart is one landed part of one upload.
 type fakePart struct {
 	data []byte
@@ -117,6 +160,7 @@ type fakeS3 struct {
 	mu             sync.Mutex
 	blobs          map[string]fakeBlob
 	uploads        map[string]fakeUpload
+	versions       map[string][]fakeVersion
 	sequence       int
 	requests       int
 	failStatus     int
@@ -133,6 +177,7 @@ func newFakeS3() *fakeS3 {
 	return &fakeS3{
 		blobs:      make(map[string]fakeBlob),
 		uploads:    make(map[string]fakeUpload),
+		versions:   make(map[string][]fakeVersion),
 		versioning: versioningEnabled,
 	}
 }
@@ -266,6 +311,10 @@ func (f *fakeS3) serveBucket(w http.ResponseWriter, r *http.Request, bucket stri
 			_, _ = w.Write([]byte(`<VersioningConfiguration xmlns="` + xmlNamespace + `"><Status>` + versioning + `</Status></VersioningConfiguration>`))
 			return
 		}
+		if r.URL.Query().Has("versions") {
+			f.serveVersions(w, bucket, r.URL.Query().Get("prefix"))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -316,7 +365,12 @@ func (f *fakeS3) serveObject(w http.ResponseWriter, r *http.Request, bucket, key
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		etag := tokenFor(data)
-		f.blobs[bucket+"/"+key] = fakeBlob{data: data, etag: etag, class: r.Header.Get(storageClassHeader)}
+		full := bucket + "/" + key
+		if prior, ok := f.blobs[full]; ok {
+			f.sequence++
+			f.versions[full] = append([]fakeVersion{{id: fmt.Sprintf("v%d", f.sequence), data: prior.data, etag: prior.etag}}, f.versions[full]...)
+		}
+		f.blobs[full] = fakeBlob{data: data, etag: etag, class: r.Header.Get(storageClassHeader)}
 		w.Header().Set("ETag", etag)
 		w.WriteHeader(http.StatusOK)
 	case http.MethodGet:
@@ -450,8 +504,36 @@ func (f *fakeS3) serveObject(w http.ResponseWriter, r *http.Request, bucket, key
 // the copy lands the same bytes at the same key with the requested storage
 // class.
 func (f *fakeS3) serveCopy(w http.ResponseWriter, r *http.Request, bucket, key, source string, bare bool) {
-	if source != bucket+"/"+key {
+	// The versioned copy source carries its pin in the query; the plain
+	// source compares without it.
+	sourceKey, versionID, _ := strings.Cut(source, "?versionId=")
+	if sourceKey != bucket+"/"+key {
 		f.writeError(w, http.StatusNotFound, "NoSuchKey", bare)
+		return
+	}
+	if versionID != "" {
+		f.mu.Lock()
+		var found *fakeVersion
+		for i, version := range f.versions[bucket+"/"+key] {
+			if version.id == versionID {
+				found = &f.versions[bucket+"/"+key][i]
+			}
+		}
+		f.mu.Unlock()
+		if found == nil {
+			f.writeError(w, http.StatusNotFound, "NoSuchVersion", bare)
+			return
+		}
+		// The prior version's bytes become the current version: the
+		// displaced current lands in the history in its turn.
+		f.mu.Lock()
+		f.sequence++
+		f.versions[bucket+"/"+key] = append([]fakeVersion{{id: fmt.Sprintf("v%d", f.sequence), data: f.blobs[bucket+"/"+key].data, etag: f.blobs[bucket+"/"+key].etag}}, f.versions[bucket+"/"+key]...)
+		f.blobs[bucket+"/"+key] = fakeBlob{data: found.data, etag: found.etag}
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<CopyObjectResult xmlns="` + xmlNamespace + `"><ETag>` + found.etag + `</ETag></CopyObjectResult>`))
 		return
 	}
 	f.mu.Lock()
@@ -1423,4 +1505,110 @@ func TestSizeMismatchRefused(t *testing.T) {
 	if got := fake.requestCount(); got != 1 {
 		t.Fatalf("only the begin may reach the wire for lying streams, saw %d requests", got)
 	}
+}
+
+// TestVersionHistory proves the version-history capability: the listing
+// answers the current version first with the priors behind it, an absent
+// key answers the empty list, and the versioned restore re-puts the named
+// prior version's bytes at the key — the current view serving the restored
+// bytes with the history growing behind it.
+func TestVersionHistory(t *testing.T) {
+	ctx := context.Background()
+	t.Run("list answers the current and the priors newest-first", func(t *testing.T) {
+		driver, _ := newTestDriver(t)
+		key := testKey(t, "versions")
+		first := bytes.Repeat([]byte{7}, 32)
+		if _, err := driver.Put(ctx, key, bytes.NewReader(first), int64(len(first))); err != nil {
+			t.Fatalf("first put: %v", err)
+		}
+		second := bytes.Repeat([]byte{9}, 40)
+		if _, err := driver.Put(ctx, key, bytes.NewReader(second), int64(len(second))); err != nil {
+			t.Fatalf("second put: %v", err)
+		}
+		versions, err := driver.ListVersions(ctx, key)
+		if err != nil {
+			t.Fatalf("list versions: %v", err)
+		}
+		if len(versions) != 2 {
+			t.Fatalf("two versions answer, got %d: %+v", len(versions), versions)
+		}
+		if versions[0].Size != int64(len(second)) {
+			t.Fatalf("the newest version is the current bytes: %+v", versions[0])
+		}
+		if versions[1].Size != int64(len(first)) {
+			t.Fatalf("the prior version is the displaced bytes: %+v", versions[1])
+		}
+	})
+	t.Run("absent key answers the empty list", func(t *testing.T) {
+		driver, _ := newTestDriver(t)
+		versions, err := driver.ListVersions(ctx, testKey(t, "absent"))
+		if err != nil {
+			t.Fatalf("listing an absent key: %v", err)
+		}
+		if len(versions) != 0 {
+			t.Fatalf("the absent key answers the empty list: %+v", versions)
+		}
+	})
+	t.Run("restore re-puts the prior version's bytes", func(t *testing.T) {
+		driver, _ := newTestDriver(t)
+		key := testKey(t, "restore")
+		good := bytes.Repeat([]byte{1}, 24)
+		if _, err := driver.Put(ctx, key, bytes.NewReader(good), int64(len(good))); err != nil {
+			t.Fatalf("good put: %v", err)
+		}
+		corrupt := bytes.Repeat([]byte{2}, 28)
+		if _, err := driver.Put(ctx, key, bytes.NewReader(corrupt), int64(len(corrupt))); err != nil {
+			t.Fatalf("corrupt put: %v", err)
+		}
+		versions, err := driver.ListVersions(ctx, key)
+		if err != nil {
+			t.Fatalf("list versions: %v", err)
+		}
+		if len(versions) != 2 {
+			t.Fatalf("the corrupted endpoint holds two versions: %+v", versions)
+		}
+		if err := driver.RestoreVersion(ctx, key, versions[1].ID); err != nil {
+			t.Fatalf("restore the prior version: %v", err)
+		}
+		got, _, err := driver.Get(ctx, key, objectmodel.RangeSpec{})
+		if err != nil {
+			t.Fatalf("get after the restore: %v", err)
+		}
+		data, err := io.ReadAll(got)
+		if err != nil {
+			_ = got.Close()
+			t.Fatalf("draining the get failed: %v", err)
+		}
+		if err := got.Close(); err != nil {
+			t.Fatalf("closing the get failed: %v", err)
+		}
+		if !bytes.Equal(data, good) {
+			t.Fatalf("the restored view serves the prior version's bytes, got %d bytes", len(data))
+		}
+		after, err := driver.ListVersions(ctx, key)
+		if err != nil {
+			t.Fatalf("list after the restore: %v", err)
+		}
+		if len(after) != 3 {
+			t.Fatalf("the history grows behind the restore, got %d versions: %+v", len(after), after)
+		}
+	})
+	t.Run("unknown version is the restore fault", func(t *testing.T) {
+		driver, _ := newTestDriver(t)
+		key := testKey(t, "unknown")
+		body := bytes.Repeat([]byte{3}, 16)
+		if _, err := driver.Put(ctx, key, bytes.NewReader(body), int64(len(body))); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		if err := driver.RestoreVersion(ctx, key, "missing-version"); err == nil {
+			t.Fatal("an unknown version identifier must refuse")
+		}
+	})
+	t.Run("missing version identifier refuses outright", func(t *testing.T) {
+		driver, _ := newTestDriver(t)
+		key := testKey(t, "empty-pin")
+		if err := driver.RestoreVersion(ctx, key, ""); err == nil {
+			t.Fatal("an empty version identifier must refuse")
+		}
+	})
 }
