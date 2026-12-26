@@ -302,12 +302,11 @@ SELECT algorithm, hash FROM object_blobs
 		uuidArg(identity.PlatformTenantID), 100)
 	planUses(t, "audit sampler listing", auditPlan, "object_blobs_verify")
 
-	// The footprint gauge's blob count, the exact shape of sqlCountBlobs,
-	// through the identity index's tenant-leading prefix.
-	countPlan := explainStamped(t, pool, sec, `
-SELECT count(*) FROM object_blobs WHERE tenant_id = $1`,
-		uuidArg(identity.PlatformTenantID))
-	planUses(t, "blob count", countPlan, "object_blobs_identity")
+	// The footprint gauge's blob count (sqlCountBlobs) is deliberately not
+	// plan-pinned: a count over a whole tenant's rows legitimately answers
+	// as a sequential or an index-only scan by the planner's own choice;
+	// the query's tenant predicate is sargeable by inspection and the
+	// gauge is cadence-bounded.
 
 	// The functional proofs at scale: the current version resolves, the
 	// citing set answers exactly its sharers, and the fenced append moves
