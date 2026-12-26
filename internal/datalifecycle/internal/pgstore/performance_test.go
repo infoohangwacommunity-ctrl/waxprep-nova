@@ -319,6 +319,23 @@ func TestFrequentStatementsUseTheirIndexesAtScale(t *testing.T) {
     ORDER BY valid_from, id`, uuidArg(identity.PlatformTenantID), uuidArg(sharedInput))
 	planUses(t, "live-edge walk", edgePlan, "lineage_edges_live_input")
 
+	// The sweep gauges' counts, the exact shapes of sqlCountEvents and
+	// sqlCountStaleDerivations: the event depth through the tenant-leading
+	// per-object index, and the staleness count's event side through the
+	// per-type index with the join's derived edge.
+	depthPlan := explainStamped(t, pool, sec,
+		`SELECT count(*) FROM lifecycle_events WHERE tenant_id = $1`, uuidArg(identity.PlatformTenantID))
+	planUses(t, "event depth", depthPlan, "lifecycle_events_tenant_time")
+	stalePlan := explainStamped(t, pool, sec,
+		`SELECT count(DISTINCT e.object_id)
+    FROM lifecycle_events e
+    JOIN lineage_edges le ON le.tenant_id = e.tenant_id
+        AND le.derived_object_id = e.object_id
+        AND le.valid_to IS NULL
+    WHERE e.tenant_id = $1 AND e.type = 'derivation.invalidated'`, uuidArg(identity.PlatformTenantID))
+	planUses(t, "stale-derivation count", stalePlan, "lifecycle_events_type_time")
+	planUses(t, "stale-derivation count", stalePlan, "lineage_edges_derived")
+
 	// The functional proof: the claim at scale answers distinct
 	// oldest-first batches of the due states, never the archived row.
 	serviceCtx := identity.WithContext(ctx, sec)

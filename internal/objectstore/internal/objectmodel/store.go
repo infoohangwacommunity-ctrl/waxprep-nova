@@ -93,6 +93,12 @@ type Store interface {
 	// CurrentVersion loads the object's current version row.
 	CurrentVersion(ctx context.Context, tenant identity.TenantID, id ObjectID) (ObjectVersion, error)
 
+	// ListObjectSample returns one bounded sample of the tenant's objects
+	// across every kind, oldest-identifier first — the restore drill's
+	// sampling read. The table answers service actors only, and a foreign
+	// tenant's question sees the same nothing a missing row would show.
+	ListObjectSample(ctx context.Context, tenant identity.TenantID, limit int) ([]ObjectRecord, error)
+
 	// ListObjectsByKind returns one kind's objects for the tenant, oldest
 	// first, keyset-paginated by the time-ordered object identifier; the
 	// exclusive cursor zero starts from the oldest.

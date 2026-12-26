@@ -125,4 +125,7 @@ const (
 	eventRepair           = "objectstore_blob_repaired"
 	eventDrift            = "objectstore_refcount_drift"
 	eventKindRegistered   = "objectstore_kind_registered"
+	eventUsageReadFailed  = "objectstore_usage_read_failed"
+	eventBlobsReadFailed  = "objectstore_blob_count_read_failed"
+	eventQuarantineSkip   = "objectstore_object_quarantine_skipped"
 )

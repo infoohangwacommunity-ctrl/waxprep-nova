@@ -102,35 +102,83 @@ type fakeVersion struct {
 // serveVersions answers the versioned listing: the current version first,
 // the priors behind it, filtered by the exact prefix the SDK sends (a
 // prefix can over-match, so exact-key entries are the honest shape).
-func (f *fakeS3) serveVersions(w http.ResponseWriter, bucket, prefix string) {
+func (f *fakeS3) serveVersions(w http.ResponseWriter, r *http.Request, bucket, prefix string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/xml")
-	w.WriteHeader(http.StatusOK)
 	// The SDK sends the bare key as the prefix; the fake's map keys carry
 	// the bucket, so the comparison strips it first.
 	match := func(key string) bool {
 		return prefix == "" || strings.TrimPrefix(key, bucket+"/") == prefix
 	}
-	var entries strings.Builder
-	entries.WriteString(`<ListVersionsResult xmlns="` + xmlNamespace + `">`)
+	// The full inventory: the current version first, the priors behind
+	// it — the same newest-first shape the real endpoint answers.
+	type entry struct {
+		key  string
+		id   string
+		etag string
+		size int
+	}
+	var inventory []entry
 	for key, blob := range f.blobs {
 		if !match(key) {
 			continue
 		}
-		bare := strings.TrimPrefix(key, bucket+"/")
-		entries.WriteString(`<Version><Key>` + bare + `</Key><VersionId>current</VersionId><ETag>` + blob.etag + `</ETag><Size>` + fmt.Sprintf("%d", len(blob.data)) + `</Size><IsLatest>true</IsLatest></Version>`)
+		inventory = append(inventory, entry{key: key, id: "current", etag: blob.etag, size: len(blob.data)})
 	}
 	for key, priors := range f.versions {
 		if !match(key) {
 			continue
 		}
 		for _, prior := range priors {
-			bare := strings.TrimPrefix(key, bucket+"/")
-			entries.WriteString(`<Version><Key>` + bare + `</Key><VersionId>` + prior.id + `</VersionId><ETag>` + prior.etag + `</ETag><Size>` + fmt.Sprintf("%d", len(prior.data)) + `</Size><IsLatest>false</IsLatest></Version>`)
+			inventory = append(inventory, entry{key: key, id: prior.id, etag: prior.etag, size: len(prior.data)})
 		}
 	}
+	// The pagination honors the SDK's markers (the pair a key's versions
+	// need) and the configured page size — the default mirrors the real
+	// endpoint's own 1000.
+	pageSize := f.versionPage
+	if requested := r.URL.Query().Get("max-keys"); requested != "" {
+		if parsed, err := strconv.Atoi(requested); err == nil && parsed > 0 && (pageSize == 0 || parsed < pageSize) {
+			pageSize = parsed
+		}
+	}
+	keyMarker := r.URL.Query().Get("key-marker")
+	versionMarker := r.URL.Query().Get("version-id-marker")
+	// Resume after the marker pair when either marker is present.
+	start := 0
+	if keyMarker != "" || versionMarker != "" {
+		for i, e := range inventory {
+			if e.id == versionMarker || (versionMarker == "" && e.key == strings.TrimPrefix(keyMarker, bucket+"/")) {
+				start = i + 1
+				break
+			}
+		}
+	}
+	truncated := false
+	end := len(inventory)
+	if pageSize > 0 && start+pageSize < len(inventory) {
+		end = start + pageSize
+		truncated = true
+	}
+	page := inventory[start:end]
+	var entries strings.Builder
+	entries.WriteString(`<ListVersionsResult xmlns="` + xmlNamespace + `">`)
+	for _, e := range page {
+		bare := strings.TrimPrefix(e.key, bucket+"/")
+		entries.WriteString(`<Version><Key>` + bare + `</Key><VersionId>` + e.id + `</VersionId><ETag>` + e.etag + `</ETag><Size>` + fmt.Sprintf("%d", e.size) + `</Size><IsLatest>` + fmt.Sprintf("%t", e.id == "current") + `</IsLatest></Version>`)
+	}
+	if truncated && len(page) > 0 {
+		last := page[len(page)-1]
+		bare := strings.TrimPrefix(last.key, bucket+"/")
+		entries.WriteString(`<IsTruncated>true</IsTruncated>`)
+		entries.WriteString(`<NextKeyMarker>` + bare + `</NextKeyMarker>`)
+		entries.WriteString(`<NextVersionIdMarker>` + last.id + `</NextVersionIdMarker>`)
+	} else {
+		entries.WriteString(`<IsTruncated>false</IsTruncated>`)
+	}
 	entries.WriteString(`</ListVersionsResult>`)
+	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(entries.String()))
 }
 
@@ -161,6 +209,7 @@ type fakeS3 struct {
 	blobs          map[string]fakeBlob
 	uploads        map[string]fakeUpload
 	versions       map[string][]fakeVersion
+	versionPage    int
 	sequence       int
 	requests       int
 	failStatus     int
@@ -232,6 +281,14 @@ func (f *fakeS3) setVersioning(status string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.versioning = status
+}
+
+// setVersionPage forces the versioned listing's page size, so the
+// pagination markers are exercised at test scale.
+func (f *fakeS3) setVersionPage(size int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.versionPage = size
 }
 
 // requestCount reports how many requests reached the fake.
@@ -312,7 +369,7 @@ func (f *fakeS3) serveBucket(w http.ResponseWriter, r *http.Request, bucket stri
 			return
 		}
 		if r.URL.Query().Has("versions") {
-			f.serveVersions(w, bucket, r.URL.Query().Get("prefix"))
+			f.serveVersions(w, r, bucket, r.URL.Query().Get("prefix"))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -1604,6 +1661,35 @@ func TestVersionHistory(t *testing.T) {
 			t.Fatal("an unknown version identifier must refuse")
 		}
 	})
+	t.Run("paginated listings round-trip through the marker pair", func(t *testing.T) {
+		driver, fake := newTestDriver(t)
+		// A forced small page size makes the fake truncate after every
+		// page, so the driver's loop walks the markers — the >1000-version
+		// class the real endpoint paginates by default.
+		fake.setVersionPage(1)
+		key := testKey(t, "paginated")
+		var bodies [][]byte
+		for i := 0; i < 5; i++ {
+			body := bytes.Repeat([]byte{byte(30 + i)}, 16+i)
+			bodies = append(bodies, body)
+			if _, err := driver.Put(ctx, key, bytes.NewReader(body), int64(len(body))); err != nil {
+				t.Fatalf("put %d: %v", i, err)
+			}
+		}
+		versions, err := driver.ListVersions(ctx, key)
+		if err != nil {
+			t.Fatalf("list versions across pages: %v", err)
+		}
+		if len(versions) != 5 {
+			t.Fatalf("five versions across five pages, got %d: %+v", len(versions), versions)
+		}
+		// The newest-first order survives the pagination: the newest is the
+		// current bytes, the oldest the first body.
+		if versions[0].Size != int64(len(bodies[4])) || versions[4].Size != int64(len(bodies[0])) {
+			t.Fatalf("the paginated order is newest-first: %+v", versions)
+		}
+	})
+
 	t.Run("missing version identifier refuses outright", func(t *testing.T) {
 		driver, _ := newTestDriver(t)
 		key := testKey(t, "empty-pin")

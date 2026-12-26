@@ -154,9 +154,13 @@ func (s *Service) RunReconcilePass(ctx context.Context, tenant identity.TenantID
 	// already walks the metadata: the counts and the headroom ratio record
 	// per pass, and a read failure logs loudly without failing the sweep.
 	usage, err := store.TenantUsage(ctx, tenant)
-	if err == nil {
+	if err != nil {
+		s.logger.Warn(ctx, eventUsageReadFailed)
+	} else {
 		blobs, countErr := store.CountBlobs(ctx, tenant)
-		if countErr == nil {
+		if countErr != nil {
+			s.logger.Warn(ctx, eventBlobsReadFailed)
+		} else {
 			s.meter.recordFootprint(ctx, usage, blobs, s.settings.Quotas)
 		}
 	}

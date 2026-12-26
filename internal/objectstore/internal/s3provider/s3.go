@@ -529,12 +529,13 @@ func (d *Driver) ListVersions(ctx context.Context, key string) ([]objectmodel.Ve
 		return nil, err
 	}
 	var out []objectmodel.VersionInfo
-	var token *string
+	var keyMarker, versionMarker *string
 	for {
 		answer, err := d.client.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{
-			Bucket:    aws.String(d.bucket),
-			Prefix:    aws.String(ref.Key()),
-			KeyMarker: token,
+			Bucket:          aws.String(d.bucket),
+			Prefix:          aws.String(ref.Key()),
+			KeyMarker:       keyMarker,
+			VersionIdMarker: versionMarker,
 		})
 		if err != nil {
 			return nil, classifyAnswer(err, siteVersionList)
@@ -550,10 +551,20 @@ func (d *Driver) ListVersions(ctx context.Context, key string) ([]objectmodel.Ve
 				LastModified: aws.ToTime(version.LastModified),
 			})
 		}
-		if answer.NextKeyMarker == nil || aws.ToString(answer.NextKeyMarker) == "" {
+		// The pagination follows the endpoint's own truncation signal and
+		// carries BOTH continuation markers: a key's versions page mid-key,
+		// and the marker pair — next-key and next-version-id — is the only
+		// form that resumes inside the key instead of skipping past it.
+		// An endpoint that truncates without echoing a marker is answered
+		// as complete: silence is never an infinite loop.
+		if !aws.ToBool(answer.IsTruncated) {
 			break
 		}
-		token = answer.NextKeyMarker
+		if answer.NextKeyMarker == nil && answer.NextVersionIdMarker == nil {
+			break
+		}
+		keyMarker = answer.NextKeyMarker
+		versionMarker = answer.NextVersionIdMarker
 	}
 	return out, nil
 }

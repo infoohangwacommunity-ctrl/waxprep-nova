@@ -549,6 +549,38 @@ func (s *Service) ListByKind(ctx context.Context, query KindQuery) ([]ObjectSumm
 	return out, nil
 }
 
+// Sample returns one bounded sample of the caller's tenant's objects
+// across every kind, oldest-identifier first — the restore drill's
+// sampling read. The summary carries identifiers and technical facts only,
+// never content.
+func (s *Service) Sample(ctx context.Context, tenant identity.TenantID, limit int) ([]ObjectSummary, error) {
+	sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireTenant(sec, tenant); err != nil {
+		return nil, err
+	}
+	_, _, store, _, err := s.live()
+	if err != nil {
+		return nil, err
+	}
+	records, err := store.ListObjectSample(ctx, sec.Tenant(), limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ObjectSummary, 0, len(records))
+	for _, record := range records {
+		out = append(out, ObjectSummary{
+			Ref:   ObjectRef{Tenant: record.Tenant, Object: record.ID, Version: record.CurrentVersion},
+			Kind:  record.Kind,
+			Owner: record.Owner,
+			State: record.State,
+		})
+	}
+	return out, nil
+}
+
 // SetState records one lifecycle state transition on the objectstore's
 // projection, fenced on the expected current state; the lifecycle engine
 // calls this to project the state machine's verdicts, and a concurrent
@@ -1033,8 +1065,14 @@ func (s *Service) validateKindMetadata(kind objectmodel.KindRecord, metadata []b
 		if len(metadata) == 0 {
 			return nil
 		}
-		var probe map[string]json.RawMessage
-		if err := json.Unmarshal(metadata, &probe); err != nil {
+		// The object floor: null answers the any-probe with a nil value
+		// and scalars with their own types, where the map probe would
+		// silently accept null.
+		var floor any
+		if err := json.Unmarshal(metadata, &floor); err != nil {
+			return faults.New(faults.CategoryValidation, codeMetadataInvalid, detailMetadataInvalid)
+		}
+		if _, isObject := floor.(map[string]any); !isObject {
 			return faults.New(faults.CategoryValidation, codeMetadataInvalid, detailMetadataInvalid)
 		}
 		return nil

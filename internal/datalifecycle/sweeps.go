@@ -1,8 +1,11 @@
 package datalifecycle
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle/internal/lifecyclemodel"
@@ -76,7 +79,9 @@ func (s *Service) RunRestoreDrill(ctx context.Context, tenant identity.TenantID,
 	if sec.Tenant() != tenant {
 		return RecoveryOutcomeSummary{}, faults.New(faults.CategoryAuthorization, codeWrongTenant, detailWrongTenant)
 	}
-	objects, err := s.objects.ListByKind(ctx, objectstore.KindQuery{Tenant: tenant, Limit: sample})
+	// The sample crosses every kind: the drill samples committed objects,
+	// not one kind's — the all-kinds sample read answers it.
+	objects, err := s.objects.Sample(ctx, tenant, sample)
 	if err != nil {
 		return RecoveryOutcomeSummary{}, err
 	}
@@ -96,7 +101,13 @@ func (s *Service) RunRestoreDrill(ctx context.Context, tenant identity.TenantID,
 			entries = append(entries, entry)
 			continue
 		}
-		if err := stream.Close(); err != nil {
+		// The drill drains the restored bytes and hashes them itself
+		// against the recorded content address — the manifest's promise is
+		// the drill's own proof, never the read path's side row.
+		hasher := sha256.New()
+		_, copyErr := io.Copy(hasher, stream)
+		closeErr := stream.Close()
+		if copyErr != nil || closeErr != nil || !bytes.Equal(hasher.Sum(nil), stat.Blob.Hash[:]) {
 			entry.Outcome = objectstore.OutcomeFailed
 			entries = append(entries, entry)
 			continue

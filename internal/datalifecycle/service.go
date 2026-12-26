@@ -449,7 +449,13 @@ func (s *Service) quarantineCitingObjects(ctx context.Context, r persistence.Run
 	for _, object := range citing {
 		stat, err := s.objects.Stat(ctx, objectstore.ObjectRef{Tenant: fact.Tenant, Object: object})
 		if err != nil {
-			continue // the sweep's orphan tolerance: at-least-once, not all-or-nothing
+			// The skip is logged loudly: the object's own quarantine and
+			// its event are not landed, and only a later integrity fact
+			// repeats the walk — the blob-level read gate and the
+			// invalidation fan-out below are the protections that hold
+			// meanwhile.
+			s.logger.Warn(ctx, eventQuarantineSkip)
+			continue
 		}
 		if stat.State == objectstore.ObjectQuarantined {
 			continue // already landed; the record and the event exist
@@ -460,10 +466,16 @@ func (s *Service) quarantineCitingObjects(ctx context.Context, r persistence.Run
 			}
 			return err
 		}
+		triggerRef := fact.CheckType
+		if !fact.Check.IsZero() {
+			// The check row's identifier is the trigger's source when the
+			// fact carries it — the audit failure's own row.
+			triggerRef = fact.Check.String()
+		}
 		if _, err := s.store.InsertLifecycleRecord(ctx, r, lifecyclemodel.LifecycleRecord{
 			ID: lifecyclemodel.NewLifecycleRecordID(), Tenant: fact.Tenant, Object: object,
 			State: objectstore.ObjectQuarantined, EnteredAt: fact.CheckedAt,
-			TriggerKind: lifecyclemodel.TriggerIntegrity, TriggerRef: fact.CheckType,
+			TriggerKind: lifecyclemodel.TriggerIntegrity, TriggerRef: triggerRef,
 		}); err != nil {
 			return err
 		}

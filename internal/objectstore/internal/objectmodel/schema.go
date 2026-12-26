@@ -89,13 +89,18 @@ func (s MetadataSchema) ValidateMetadataDocument(doc []byte) error {
 	if len(doc) == 0 {
 		return nil
 	}
+	// The object floor: a metadata document is a JSON object, never a
+	// scalar, a list, or the literal null — the any-probe answers null
+	// with a nil value and scalars with their own types, where the map
+	// probe would silently accept null.
+	var floor any
+	if err := json.Unmarshal(doc, &floor); err != nil {
+		return fmt.Errorf("objectmodel: metadata document is not a JSON object")
+	}
+	if _, isObject := floor.(map[string]any); !isObject {
+		return fmt.Errorf("objectmodel: metadata document is not a JSON object")
+	}
 	if len(s.Fields) == 0 {
-		// The free-form schema still demands the one structural floor: a
-		// metadata document is a JSON object, never a scalar or a list.
-		var probe map[string]json.RawMessage
-		if err := json.Unmarshal(doc, &probe); err != nil {
-			return fmt.Errorf("objectmodel: metadata document is not a JSON object")
-		}
 		return nil
 	}
 	var fields map[string]json.RawMessage

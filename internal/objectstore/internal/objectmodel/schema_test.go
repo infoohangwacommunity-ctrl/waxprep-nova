@@ -77,6 +77,7 @@ func TestValidateMetadataDocumentTable(t *testing.T) {
 		"array mismatch":   []byte(`{"arr":{"k":1}}`),
 		"not an object":    []byte(`[1,2,3]`),
 		"scalar document":  []byte(`"text"`),
+		"null document":    []byte(`null`),
 	} {
 		if err := schema.ValidateMetadataDocument(doc); err == nil {
 			t.Fatalf("%s must refuse", name)
@@ -90,6 +91,9 @@ func TestValidateMetadataDocumentTable(t *testing.T) {
 	}
 	if err := free.ValidateMetadataDocument([]byte(`[1,2,3]`)); err == nil {
 		t.Fatal("the free-form schema still demands the object floor")
+	}
+	if err := free.ValidateMetadataDocument([]byte(`null`)); err == nil {
+		t.Fatal("the literal null document is not a JSON object")
 	}
 }
 

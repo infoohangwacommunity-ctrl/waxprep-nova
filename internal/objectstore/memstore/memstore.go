@@ -586,11 +586,11 @@ func (s *Store) CountBlobs(ctx context.Context, tenant identity.TenantID) (int64
 	if err != nil {
 		return 0, err
 	}
+	if err := guardTenant(sec, tenant); err != nil {
+		return 0, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if tenant != sec.Tenant() {
-		return 0, nil
-	}
 	var count int64
 	for _, rec := range s.blobs {
 		if sec.Kind() == identity.KindService && rec.Tenant == tenant {
@@ -885,6 +885,43 @@ func (s *Store) CurrentVersion(ctx context.Context, tenant identity.TenantID, id
 		return objectmodel.ObjectVersion{}, objectmodel.ErrVersionNotFound
 	}
 	return copyVersionOut(rec), nil
+}
+
+// ListObjectSample returns one bounded sample of the tenant's objects
+// across every kind, oldest-identifier first — the restore drill's
+// sampling read. A non-service actor sees only the objects it owns, and a
+// foreign tenant's question sees the same nothing an empty tenant would
+// show.
+func (s *Store) ListObjectSample(ctx context.Context, tenant identity.TenantID, limit int) ([]objectmodel.ObjectRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := guardTenant(sec, tenant); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 {
+		return nil, nil
+	}
+	var matched []objectmodel.ObjectRecord
+	for _, rec := range s.objects {
+		if rec.Tenant != tenant || !seesObject(sec, rec) {
+			continue
+		}
+		matched = append(matched, rec)
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		return bytes.Compare(matched[i].ID[:], matched[j].ID[:]) < 0
+	})
+	if len(matched) > limit {
+		matched = matched[:limit]
+	}
+	return matched, nil
 }
 
 // ListObjectsByKind returns one kind's objects for the tenant, oldest

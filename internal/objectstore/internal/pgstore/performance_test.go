@@ -291,6 +291,24 @@ SELECT DISTINCT object_id FROM object_versions
 		uuidArg(identity.PlatformTenantID), "sha-256", sharedHash)
 	planUses(t, "citing-objects seed", citingPlan, "object_versions_blob")
 
+	// The audit sampler's candidate listing, the exact shape of
+	// sqlBlobsForAudit: the partial verified-ordering index with the
+	// deterministic identifier tiebreak — a bounded sort over the index's
+	// ordering is the accepted shape, never a sequential scan.
+	auditPlan := explainStamped(t, pool, sec, `
+SELECT algorithm, hash FROM object_blobs
+    WHERE tenant_id = $1 AND state = 'available'
+    ORDER BY last_verified_at ASC, id ASC LIMIT $2`,
+		uuidArg(identity.PlatformTenantID), 100)
+	planUses(t, "audit sampler listing", auditPlan, "object_blobs_verify")
+
+	// The footprint gauge's blob count, the exact shape of sqlCountBlobs,
+	// through the identity index's tenant-leading prefix.
+	countPlan := explainStamped(t, pool, sec, `
+SELECT count(*) FROM object_blobs WHERE tenant_id = $1`,
+		uuidArg(identity.PlatformTenantID))
+	planUses(t, "blob count", countPlan, "object_blobs_identity")
+
 	// The functional proofs at scale: the current version resolves, the
 	// citing set answers exactly its sharers, and the fenced append moves
 	// the projection.

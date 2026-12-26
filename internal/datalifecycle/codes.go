@@ -62,6 +62,7 @@ const (
 const (
 	eventDepthReadFailed = "datalifecycle_event_log_depth_read_failed"
 	eventStaleReadFailed = "datalifecycle_stale_derived_read_failed"
+	eventQuarantineSkip  = "datalifecycle_object_quarantine_skipped"
 	outcomeNone          = "none"
 )
 

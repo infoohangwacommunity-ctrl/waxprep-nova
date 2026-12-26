@@ -1648,3 +1648,40 @@ func TestContractSuite(t *testing.T) {
 		}
 	}, now)
 }
+
+// TestCountBlobsAndSample proves the two new reads' walls and answers: the
+// count mirrors the tenant's blob rows for the service actor, the sample
+// lists the tenant's objects oldest-identifier first across every kind,
+// and a foreign tenant's question refuses with the wrong-tenant fault on
+// both — matching the PostgreSQL store's own refusal.
+func TestCountBlobsAndSample(t *testing.T) {
+	f := newFixture(t)
+	f.mustInsertObject(t, objectmodel.NewObjectID(), identity.NewPrincipalID())
+	count, err := f.store.CountBlobs(f.service, identity.PlatformTenantID)
+	if err != nil || count != 1 {
+		t.Fatalf("the count answers the tenant's blob rows: %d err=%v", count, err)
+	}
+	sample, err := f.store.ListObjectSample(f.service, identity.PlatformTenantID, 10)
+	if err != nil || len(sample) != 1 {
+		t.Fatalf("the sample lists the tenant's objects: %d err=%v", len(sample), err)
+	}
+	if sample[0].Tenant != identity.PlatformTenantID {
+		t.Fatalf("the sample entry carries the tenant: %+v", sample[0])
+	}
+	// A foreign tenant's question refuses with the wrong-tenant fault.
+	if _, err := f.store.CountBlobs(f.service, identity.TenantID{0x33}); err == nil {
+		t.Fatal("the foreign count must refuse")
+	} else if code, _ := faults.CodeOf(err); code != codeWrongTenant {
+		t.Fatalf("the foreign count refuses with the wrong-tenant code: %s", code)
+	}
+	if _, err := f.store.ListObjectSample(f.service, identity.TenantID{0x33}, 10); err == nil {
+		t.Fatal("the foreign sample must refuse")
+	} else if code, _ := faults.CodeOf(err); code != codeWrongTenant {
+		t.Fatalf("the foreign sample refuses with the wrong-tenant code: %s", code)
+	}
+	// The bounded sample cuts at the limit.
+	bounded, err := f.store.ListObjectSample(f.service, identity.PlatformTenantID, 0)
+	if err != nil || len(bounded) != 0 {
+		t.Fatalf("the zero-limit sample answers empty: %d err=%v", len(bounded), err)
+	}
+}

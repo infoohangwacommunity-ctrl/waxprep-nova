@@ -238,6 +238,13 @@ SELECT id, tenant_id, kind, owner_principal, current_state, current_version,
     WHERE tenant_id = $1 AND kind = $2 AND id > $3
     ORDER BY id ASC LIMIT $4
 `
+	sqlListObjectSample = `
+SELECT id, tenant_id, kind, owner_principal, current_state, current_version,
+       created_at, updated_at
+    FROM object_records
+    WHERE tenant_id = $1
+    ORDER BY id ASC LIMIT $2
+`
 	sqlSetObjectState = `
 UPDATE object_records
     SET current_state = $4, updated_at = $5
@@ -944,6 +951,46 @@ func (s *Store) CurrentVersion(ctx context.Context, tenant identity.TenantID, id
 	})
 	if err != nil {
 		return objectmodel.ObjectVersion{}, wrapStore(err)
+	}
+	return out, nil
+}
+
+// ListObjectSample returns one bounded sample of the tenant's objects
+// across every kind, oldest-identifier first — the restore drill's
+// sampling read. The table answers service actors only, and a foreign
+// tenant's question sees the same nothing a missing row would show.
+func (s *Store) ListObjectSample(ctx context.Context, tenant identity.TenantID, limit int) ([]objectmodel.ObjectRecord, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, sec, err := secured(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tenant != sec.Tenant() {
+		return nil, wrongTenant()
+	}
+	if limit <= 0 {
+		return nil, nil
+	}
+	var out []objectmodel.ObjectRecord
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		rows, err := r.Query(ctx, sqlListObjectSample, uuidArg(tenant), limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			scanned, scanErr := scanObject(rows)
+			if scanErr != nil {
+				return scanErr
+			}
+			out = append(out, scanned)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, wrapStore(err)
 	}
 	return out, nil
 }

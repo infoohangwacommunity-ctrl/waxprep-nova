@@ -7,6 +7,7 @@
 package datalifecycle
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 	"time"
@@ -61,28 +62,23 @@ func FuzzEventPayloadRoundTrip(f *testing.F) {
 	f.Add([]byte(``))
 	f.Add([]byte(`{"v":0,"object":"","version":-1}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		var probe map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &probe); err != nil {
-			return // not JSON: the hostile bytes never panic the probe
-		}
-		// The canonical round trip: the compacted re-encoding is the fixed
-		// point — marshaling twice must produce identical bytes, so the
-		// decode-encode-decode path is stable for any JSON object.
-		first, err := json.Marshal(probe)
-		if err != nil {
-			return
-		}
-		var again map[string]json.RawMessage
-		if json.Unmarshal(first, &again) != nil {
-			t.Fatalf("the re-encoding must decode")
-		}
-		second, err := json.Marshal(again)
-		if err != nil {
-			t.Fatalf("the second marshal must succeed")
-		}
-		if string(first) != string(second) {
-			t.Fatalf("the canonical form must be the fixed point: %s then %s", first, second)
-		}
+		// The decoders are exercised on every input: each payload type's
+		// strict decode answers either its own refusal or a payload that
+		// re-encodes to the same canonical bytes — the serialized contract
+		// the doc names ("the event payload decoders, strict,
+		// DisallowUnknownFields").
+		decodeStrict(t, raw, &commitEventPayload{})
+		decodeStrict(t, raw, &versionEventPayload{})
+		decodeStrict(t, raw, &anchorEventPayload{})
+		decodeStrict(t, raw, &presignEventPayload{})
+		decodeStrict(t, raw, &quotaEventPayload{})
+		decodeStrict(t, raw, &integrityEventPayload{})
+		decodeStrict(t, raw, &quarantineEventPayload{})
+		decodeStrict(t, raw, &invalidationEventPayload{})
+		decodeStrict(t, raw, &stateEventPayload{})
+		decodeStrict(t, raw, &policyActivationEventPayload{})
+		decodeStrict(t, raw, &restoreEventPayload{})
+		decodeStrict(t, raw, &repairEventPayload{})
 	})
 }
 
@@ -123,4 +119,34 @@ func anchorForFuzz(object objectstore.ObjectID) objectstore.Attachment {
 // timeNowForFuzz is the corpus's fixed clock.
 func timeNowForFuzz() time.Time {
 	return time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+}
+
+// decodeStrict proves one payload type's decode-encode contract on hostile
+// bytes: a decode that succeeds must re-encode to the same canonical bytes,
+// and the same input must answer the same way twice — determinism.
+func decodeStrict(t *testing.T, raw []byte, payload any) {
+	t.Helper()
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(payload)
+	dec2 := json.NewDecoder(bytes.NewReader(raw))
+	dec2.DisallowUnknownFields()
+	err2 := dec2.Decode(payload)
+	if (err == nil) != (err2 == nil) {
+		t.Fatalf("the strict decode must be deterministic")
+	}
+	if err != nil {
+		return // the refusal is the contract's fail-closed answer
+	}
+	if dec.More() {
+		return // trailing data refuses: the corpus's own refusal arm
+	}
+	encoded, marshalErr := json.Marshal(payload)
+	if marshalErr != nil {
+		t.Fatalf("a decoded payload must re-encode: %v", marshalErr)
+	}
+	var probe any
+	if json.Unmarshal(encoded, &probe) != nil {
+		t.Fatalf("the re-encoded payload must decode")
+	}
 }

@@ -1274,7 +1274,7 @@ func decodeSweepPayload(version int, payload []byte) (any, error) {
 // restore drill — all EffectRepeatable (a repeated pass is harmless), all
 // on the default queue below the turn priority.
 func registerStage08Kinds(registry *jobs.Registry, housekeeping *maintenanceTargets) error {
-	register := func(kind jobs.Kind, batch int, handle func(ctx context.Context, run jobs.Run) jobs.Result) error {
+	register := func(kind jobs.Kind, handle func(ctx context.Context, run jobs.Run) jobs.Result) error {
 		return registry.Register(jobs.Registration{
 			Kind: kind,
 			Policy: jobs.Policy{
@@ -1288,7 +1288,7 @@ func registerStage08Kinds(registry *jobs.Registry, housekeeping *maintenanceTarg
 			Handle:      handle,
 		})
 	}
-	if err := register(kindAuditSweep, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+	if err := register(kindAuditSweep, func(ctx context.Context, run jobs.Run) jobs.Result {
 		if housekeeping.objects == nil {
 			return jobs.Result{Outcome: jobs.OutcomeDone}
 		}
@@ -1300,7 +1300,7 @@ func registerStage08Kinds(registry *jobs.Registry, housekeeping *maintenanceTarg
 	}); err != nil {
 		return err
 	}
-	if err := register(kindReconcile, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+	if err := register(kindReconcile, func(ctx context.Context, run jobs.Run) jobs.Result {
 		if housekeeping.objects == nil {
 			return jobs.Result{Outcome: jobs.OutcomeDone}
 		}
@@ -1311,7 +1311,7 @@ func registerStage08Kinds(registry *jobs.Registry, housekeeping *maintenanceTarg
 	}); err != nil {
 		return err
 	}
-	if err := register(kindLifecycle, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+	if err := register(kindLifecycle, func(ctx context.Context, run jobs.Run) jobs.Result {
 		if housekeeping.lifecycle == nil {
 			return jobs.Result{Outcome: jobs.OutcomeDone}
 		}
@@ -1330,7 +1330,7 @@ func registerStage08Kinds(registry *jobs.Registry, housekeeping *maintenanceTarg
 	}); err != nil {
 		return err
 	}
-	return register(kindRestoreDrill, housekeeping.lifecycleCfg.SweepBatch, func(ctx context.Context, run jobs.Run) jobs.Result {
+	return register(kindRestoreDrill, func(ctx context.Context, run jobs.Run) jobs.Result {
 		if housekeeping.lifecycle == nil {
 			return jobs.Result{Outcome: jobs.OutcomeDone}
 		}
