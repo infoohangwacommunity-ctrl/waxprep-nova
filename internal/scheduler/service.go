@@ -481,6 +481,14 @@ func (s *Service) PruneOccurrences(ctx context.Context, before time.Time) (int64
 	return s.store.PruneOccurrences(ctx, before, s.settings.RecoveryBatch)
 }
 
+// PruneEnded removes schedules that ended before the cutoff through the
+// owner-provided operation; the Stage 08 data lifecycle's technical-record
+// retention sweep is its caller. One pass is bounded by the recovery batch,
+// the same batch discipline the rest of the service runs on.
+func (s *Service) PruneEnded(ctx context.Context, before time.Time) (int64, error) {
+	return s.store.PruneEnded(ctx, before, s.settings.RecoveryBatch)
+}
+
 // defaultNow is the service's default clock: time is UTC inside the service,
 // so the injected default normalizes every reading to UTC the moment it is
 // taken.

@@ -80,6 +80,12 @@ jobs:
         run: go test -run '^$' -fuzz 'FuzzRenderSecrets' -fuzztime 2m ./internal/secrets
       - name: Fuzz the recurrence engine
         run: go test -run '^$' -fuzz 'FuzzNextAfter' -fuzztime 2m ./internal/scheduler/internal/recurrence
+      - name: Fuzz the lifecycle policy decoder
+        run: go test -run '^$' -fuzz 'FuzzDecodePolicyDocument' -fuzztime 2m ./internal/datalifecycle
+      - name: Fuzz the lifecycle event payload round trips
+        run: go test -run '^$' -fuzz 'FuzzEventPayloadRoundTrip' -fuzztime 2m ./internal/datalifecycle
+      - name: Fuzz the metadata schema validator
+        run: go test -run '^$' -fuzz 'FuzzValidateMetadata' -fuzztime 2m ./internal/objectstore/internal/objectmodel
 
   mutation:
     runs-on: ubuntu-latest

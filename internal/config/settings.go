@@ -94,6 +94,36 @@ const (
 	envNameSecretFileRoot = "WAXPREP_SECRETS_FILE_ROOT"
 )
 
+// The storage and data-lifecycle sections' setting keys, Stage 08. The
+// storage section configures the objectstore and the lifecycle section the
+// data lifecycle; both keep the fixed-vocabulary discipline of the keys
+// above, so a misspelling is a fault, never a silent ignore.
+const (
+	envNameStorageProvider           = "WAXPREP_STORAGE_PROVIDER"
+	envNameStorageFilesystemRoot     = "WAXPREP_STORAGE_FILESYSTEM_ROOT"
+	envNameStorageS3Endpoint         = "WAXPREP_STORAGE_S3_ENDPOINT"
+	envNameStorageS3Region           = "WAXPREP_STORAGE_S3_REGION"
+	envNameStorageS3Bucket           = "WAXPREP_STORAGE_S3_BUCKET"
+	envNameStorageS3ForcePathStyle   = "WAXPREP_STORAGE_S3_FORCE_PATH_STYLE"
+	envNameStorageCredentials        = "WAXPREP_STORAGE_CREDENTIALS"
+	envNameStorageMaxObjectBytes     = "WAXPREP_STORAGE_MAX_OBJECT_BYTES"
+	envNameStorageMultipartThreshold = "WAXPREP_STORAGE_MULTIPART_THRESHOLD_BYTES"
+	envNameStorageMultipartPart      = "WAXPREP_STORAGE_MULTIPART_PART_BYTES"
+	envNameStoragePresignTTL         = "WAXPREP_STORAGE_PRESIGN_TTL"
+	envNameStorageStagingTTL         = "WAXPREP_STORAGE_STAGING_TTL"
+	envNameStorageQuotaMaxBytes      = "WAXPREP_STORAGE_QUOTA_MAX_BYTES"
+	envNameStorageQuotaMaxObjects    = "WAXPREP_STORAGE_QUOTA_MAX_OBJECTS"
+	envNameStorageQuotaMaxVersions   = "WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT"
+	envNameStorageAuditSampleRate    = "WAXPREP_STORAGE_AUDIT_SAMPLE_RATE"
+
+	envNameLifecycleSweepInterval     = "WAXPREP_LIFECYCLE_SWEEP_INTERVAL"
+	envNameLifecycleSweepBatch        = "WAXPREP_LIFECYCLE_SWEEP_BATCH"
+	envNameLifecycleArchivalThreshold = "WAXPREP_LIFECYCLE_ARCHIVAL_THRESHOLD_DAYS"
+	envNameLifecycleEventLogFloor     = "WAXPREP_LIFECYCLE_EVENT_LOG_FLOOR_DAYS"
+	envNameLifecycleStagingGrace      = "WAXPREP_LIFECYCLE_STAGING_GRACE"
+	envNameLifecycleDrillInterval     = "WAXPREP_LIFECYCLE_DRILL_INTERVAL"
+)
+
 // Log-level token constants: the declared level vocabulary of
 // WAXPREP_LOG_LEVEL. The parse switch dispatches on these named constants,
 // never on inline literals.
@@ -116,6 +146,24 @@ const (
 	migrationTokenAuto   = "auto"
 	migrationTokenVerify = "verify"
 )
+
+// Storage provider tokens: the declared vocabulary of
+// WAXPREP_STORAGE_PROVIDER, mirroring the objectstore's own provider
+// selection. The parse switch dispatches on these named constants, never on
+// inline literals, and an unknown token is a fault, never a guess.
+const (
+	providerTokenS3         = "s3"
+	providerTokenFilesystem = "filesystem"
+	providerTokenMemory     = "memory"
+)
+
+// storageCredentialsRequirementName is the one requirement name the s3
+// provider selection accepts for WAXPREP_STORAGE_CREDENTIALS: the
+// objectstore credential requirement the vault resolves. The constant
+// mirrors objectstore.CredentialsRequirementName deliberately — this
+// package configures the storage subsystem and cannot import it — and the
+// test suite pins the two spellings together, so they cannot drift.
+const storageCredentialsRequirementName = "object-storage-credentials"
 
 // Fault codes emitted by Load. They extend the stable CFG- vocabulary of
 // configuration faults; a failed context uses the timeout and cancelled
@@ -211,6 +259,88 @@ const (
 	defaultIdentityEventRetention = 30 * 24 * time.Hour
 	maxIdentitySessionTTL         = 30 * 24 * time.Hour
 	maxIdentityEventRetention     = 365 * 24 * time.Hour
+)
+
+// The storage section's safe defaults and bounds, Stage 08. The provider
+// selection deliberately has no default — the honest-selection rule: a
+// deployment that runs the objectstore names its provider explicitly. The
+// byte ceilings keep one object between one byte and a gibibyte, the
+// multipart knobs inside the S3 protocol's part-size rules, and the two
+// windows minutes-to-hours wide. The quota defaults are generous and their
+// lower bound is one, because zero-means-unbounded is refused: a quota
+// section that exists must be real.
+const (
+	defaultStorageMaxObjectBytes     = 64 << 20 // 64 MiB
+	minStorageMaxObjectBytes         = 1
+	maxStorageMaxObjectBytes         = 1 << 30  // 1 GiB
+	defaultStorageMultipartThreshold = 32 << 20 // 32 MiB
+	minStorageMultipartThreshold     = 1
+	maxStorageMultipartThreshold     = 512 << 20 // 512 MiB
+	defaultStorageMultipartPart      = 8 << 20   // 8 MiB
+	// minStorageMultipartPart is S3's minimum part size: a smaller part
+	// would make every multipart commit fail at the provider.
+	minStorageMultipartPart = 5 << 20 // 5 MiB
+	maxStorageMultipartPart = 64 << 20
+
+	defaultStoragePresignTTL = 5 * time.Minute
+	maxStoragePresignTTL     = time.Hour
+	defaultStorageStagingTTL = 6 * time.Hour
+	maxStorageStagingTTL     = 24 * time.Hour
+
+	defaultStorageQuotaMaxBytes   = 10 << 30 // 10 GiB
+	minStorageQuotaMaxBytes       = 1
+	maxStorageQuotaMaxBytes       = 1 << 40 // 1 TiB
+	defaultStorageQuotaMaxObjects = 10000
+	minStorageQuotaMaxObjects     = 1
+	maxStorageQuotaMaxObjects     = 1000000
+
+	defaultStorageQuotaMaxVersions = 50
+	minStorageQuotaMaxVersions     = 1
+	maxStorageQuotaMaxVersions     = 10000
+
+	// The audit sample rate defaults to auditing every candidate the batch
+	// claims: sampling is a deliberate opt-in reduction, never a silent
+	// behavior change on upgrade. The bounds are the open-closed (0, 1]:
+	// zero would silently disable verification.
+	defaultStorageAuditSampleRate = 1.0
+)
+
+// The data-lifecycle section's safe defaults and bounds, Stage 08: the
+// sweep engine runs every five minutes in bounded batches, the two
+// day-count windows are whole days with a hundred-year ceiling, the
+// reaping grace never drops below the five minutes the reaper needs to
+// tell a slow commit from an abandoned session, and the restore drill
+// keeps the Stage 06 weekly cadence inside a thirty-day ceiling.
+const (
+	defaultLifecycleSweepInterval = 5 * time.Minute
+	maxLifecycleSweepInterval     = time.Hour
+
+	minLifecycleSweepBatch     = 1
+	defaultLifecycleSweepBatch = 100
+	maxLifecycleSweepBatch     = 10000
+
+	minLifecycleArchivalThresholdDays     = 1
+	defaultLifecycleArchivalThresholdDays = 730
+	maxLifecycleArchivalThresholdDays     = 36500
+
+	minLifecycleEventLogFloorDays     = 1
+	defaultLifecycleEventLogFloorDays = 365
+	maxLifecycleEventLogFloorDays     = 36500
+
+	minLifecycleStagingGrace     = 5 * time.Minute
+	defaultLifecycleStagingGrace = 30 * time.Minute
+	maxLifecycleStagingGrace     = 24 * time.Hour
+
+	// transientRetentionFloor mirrors the datalifecycle's own
+	// retention-class floor for the transient class: the reaping grace
+	// must cover it. Config cannot import the datalifecycle (the cycle
+	// runs datalifecycle → objectstore → secrets → config), so the value
+	// is mirrored deliberately and pinned behaviorally by the
+	// datalifecycle suite's cross-check.
+	transientRetentionFloor = 10 * time.Minute
+
+	defaultLifecycleDrillInterval = 168 * time.Hour
+	maxLifecycleDrillInterval     = 720 * time.Hour
 )
 
 // defaultQueueName is the name of the shared lane every job kind lands in
@@ -395,6 +525,28 @@ func newBuilder() *builder {
 			secrets: Secrets{
 				FileRoot: defaultSecretsFileRoot,
 			},
+			storage: Storage{
+				// Provider keeps its zero value: the selection has no
+				// default, and the cross-field rules refuse a
+				// background-enabled deployment that never made one.
+				MaxObjectBytes:            defaultStorageMaxObjectBytes,
+				MultipartThresholdBytes:   defaultStorageMultipartThreshold,
+				MultipartPartBytes:        defaultStorageMultipartPart,
+				PresignTTL:                defaultStoragePresignTTL,
+				StagingTTL:                defaultStorageStagingTTL,
+				QuotaMaxBytes:             defaultStorageQuotaMaxBytes,
+				QuotaMaxObjects:           defaultStorageQuotaMaxObjects,
+				QuotaMaxVersionsPerObject: defaultStorageQuotaMaxVersions,
+				AuditSampleRate:           defaultStorageAuditSampleRate,
+			},
+			dataLifecycle: DataLifecycle{
+				SweepInterval:         defaultLifecycleSweepInterval,
+				SweepBatch:            defaultLifecycleSweepBatch,
+				ArchivalThresholdDays: defaultLifecycleArchivalThresholdDays,
+				EventLogFloorDays:     defaultLifecycleEventLogFloorDays,
+				StagingGrace:          defaultLifecycleStagingGrace,
+				DrillInterval:         defaultLifecycleDrillInterval,
+			},
 			levelName: levelTokenInfo,
 		},
 		seen: make(map[string]bool),
@@ -504,6 +656,53 @@ func (b *builder) apply(key, value string) error {
 		return b.applyProvenanceAccessFile(value)
 	case envNameSecretFileRoot:
 		return b.applySecretFileRoot(value)
+	case envNameStorageProvider:
+		return b.applyStorageProvider(value)
+	case envNameStorageFilesystemRoot:
+		return b.applyFilesystemRoot(value)
+	case envNameStorageS3Endpoint:
+		return b.applyS3Endpoint(value)
+	case envNameStorageS3Region:
+		b.cfg.storage.S3Region = value
+		return nil
+	case envNameStorageS3Bucket:
+		b.cfg.storage.S3Bucket = value
+		return nil
+	case envNameStorageS3ForcePathStyle:
+		return b.applyBoolSetting(envNameStorageS3ForcePathStyle, value, &b.cfg.storage.S3ForcePathStyle)
+	case envNameStorageCredentials:
+		b.cfg.storage.CredentialsRequirementName = value
+		return nil
+	case envNameStorageMaxObjectBytes:
+		return b.applyInt64Setting(envNameStorageMaxObjectBytes, value, minStorageMaxObjectBytes, maxStorageMaxObjectBytes, &b.cfg.storage.MaxObjectBytes)
+	case envNameStorageMultipartThreshold:
+		return b.applyInt64Setting(envNameStorageMultipartThreshold, value, minStorageMultipartThreshold, maxStorageMultipartThreshold, &b.cfg.storage.MultipartThresholdBytes)
+	case envNameStorageMultipartPart:
+		return b.applyInt64Setting(envNameStorageMultipartPart, value, minStorageMultipartPart, maxStorageMultipartPart, &b.cfg.storage.MultipartPartBytes)
+	case envNameStoragePresignTTL:
+		return b.applyDurationSetting(envNameStoragePresignTTL, value, maxStoragePresignTTL, &b.cfg.storage.PresignTTL)
+	case envNameStorageStagingTTL:
+		return b.applyDurationSetting(envNameStorageStagingTTL, value, maxStorageStagingTTL, &b.cfg.storage.StagingTTL)
+	case envNameStorageQuotaMaxBytes:
+		return b.applyInt64Setting(envNameStorageQuotaMaxBytes, value, minStorageQuotaMaxBytes, maxStorageQuotaMaxBytes, &b.cfg.storage.QuotaMaxBytes)
+	case envNameStorageQuotaMaxObjects:
+		return b.applyInt64Setting(envNameStorageQuotaMaxObjects, value, minStorageQuotaMaxObjects, maxStorageQuotaMaxObjects, &b.cfg.storage.QuotaMaxObjects)
+	case envNameStorageQuotaMaxVersions:
+		return b.applyInt64Setting(envNameStorageQuotaMaxVersions, value, minStorageQuotaMaxVersions, maxStorageQuotaMaxVersions, &b.cfg.storage.QuotaMaxVersionsPerObject)
+	case envNameStorageAuditSampleRate:
+		return b.applyAuditSampleRate(value)
+	case envNameLifecycleSweepInterval:
+		return b.applyDurationSetting(envNameLifecycleSweepInterval, value, maxLifecycleSweepInterval, &b.cfg.dataLifecycle.SweepInterval)
+	case envNameLifecycleSweepBatch:
+		return b.applyIntSetting(envNameLifecycleSweepBatch, value, minLifecycleSweepBatch, maxLifecycleSweepBatch, &b.cfg.dataLifecycle.SweepBatch)
+	case envNameLifecycleArchivalThreshold:
+		return b.applyIntSetting(envNameLifecycleArchivalThreshold, value, minLifecycleArchivalThresholdDays, maxLifecycleArchivalThresholdDays, &b.cfg.dataLifecycle.ArchivalThresholdDays)
+	case envNameLifecycleEventLogFloor:
+		return b.applyIntSetting(envNameLifecycleEventLogFloor, value, minLifecycleEventLogFloorDays, maxLifecycleEventLogFloorDays, &b.cfg.dataLifecycle.EventLogFloorDays)
+	case envNameLifecycleStagingGrace:
+		return b.applyRangedDurationSetting(envNameLifecycleStagingGrace, value, minLifecycleStagingGrace, maxLifecycleStagingGrace, &b.cfg.dataLifecycle.StagingGrace)
+	case envNameLifecycleDrillInterval:
+		return b.applyDurationSetting(envNameLifecycleDrillInterval, value, maxLifecycleDrillInterval, &b.cfg.dataLifecycle.DrillInterval)
 	default:
 		return faults.New(faults.CategoryConfiguration, codeUnknownSetting, settingDetail(key, "is not a recognised setting in the "+Prefix+" namespace"))
 	}
@@ -566,6 +765,22 @@ func (b *builder) applySampleRatio(value string) error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelSample, fmt.Sprintf("must be a number within [%g, %g]", minSampleRatio, maxSampleRatio)))
 	}
 	b.cfg.telemetry.SampleRatio = ratio
+	return nil
+}
+
+// applyAuditSampleRate parses WAXPREP_STORAGE_AUDIT_SAMPLE_RATE and
+// enforces the open-closed (0, 1] range: zero would silently disable
+// verification, so the lower bound is exclusive. NaN is rejected
+// explicitly because it compares false against both bounds.
+func (b *builder) applyAuditSampleRate(value string) error {
+	rate, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return faults.Wrap(err, faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageAuditSampleRate, "must be a number"))
+	}
+	if math.IsNaN(rate) || rate <= 0 || rate > 1 {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageAuditSampleRate, fmt.Sprintf("must be a number within (%g, %g]", 0.0, 1.0)))
+	}
+	b.cfg.storage.AuditSampleRate = rate
 	return nil
 }
 
@@ -738,11 +953,112 @@ func (b *builder) applySecretFileRoot(value string) error {
 	return nil
 }
 
+// applyStorageProvider parses WAXPREP_STORAGE_PROVIDER by dispatching on the
+// named provider tokens; anything else — an explicitly empty value included
+// — is a fault, never a silent fallback. The key itself has no default: a
+// background-enabled deployment that never names a provider is refused at
+// validation time, the honest-selection rule WAXPREP_ENV follows, scoped to
+// the section's consumer the way the telemetry endpoint rule is.
+func (b *builder) applyStorageProvider(value string) error {
+	switch value {
+	case providerTokenS3, providerTokenFilesystem, providerTokenMemory:
+		b.cfg.storage.Provider = value
+		return nil
+	default:
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageProvider, "must be one of the declared provider tokens"))
+	}
+}
+
+// applyS3Endpoint parses WAXPREP_STORAGE_S3_ENDPOINT as the provider's base
+// address: an absolute http or https URL with a non-empty host and nothing
+// else. The discipline is the telemetry endpoint's — embedded credentials,
+// a query string, a fragment and any bucket path are refused, because the
+// driver appends the bucket and key paths itself and credentials belong to
+// the secrets subsystem, never to a configuration string — with one
+// deliberate difference: a plain-http address needs no separate permission,
+// because an S3-compatible endpoint on a private network is a legitimate
+// shape the operator selects knowingly.
+func (b *builder) applyS3Endpoint(value string) error {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return faults.Wrap(err, faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageS3Endpoint, "must be an absolute http or https URL with a host"))
+	}
+	if !parsed.IsAbs() || parsed.Host == "" || (parsed.Scheme != schemeHTTP && parsed.Scheme != schemeHTTPS) {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageS3Endpoint, "must be an absolute http or https URL with a host"))
+	}
+	if parsed.User != nil {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageS3Endpoint, "must not carry credentials in the URL; authentication material belongs to the secrets subsystem"))
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageS3Endpoint, "must be a base address without a query string or fragment"))
+	}
+	if parsed.Path != emptyPath && parsed.Path != slashPath {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageS3Endpoint, "must be the provider's base address; the bucket and key paths are appended by the storage driver"))
+	}
+	b.cfg.storage.S3Endpoint = value
+	return nil
+}
+
+// applyFilesystemRoot parses WAXPREP_STORAGE_FILESYSTEM_ROOT as the
+// filesystem provider's root directory. It follows the credential file
+// root's parser — a non-empty value, no parent-directory segment anywhere,
+// cleaned before it is stored — with one deliberate difference: an absolute
+// path is legitimate, because a storage root is an operator path, chosen
+// when the volume was provisioned, not a file the deployment tree confines.
+func (b *builder) applyFilesystemRoot(value string) error {
+	if value == "" {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(envNameStorageFilesystemRoot, "must be a non-empty directory path"))
+	}
+	for _, segment := range strings.Split(value, pathSeparator) {
+		if segment == parentDirSegment {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameStorageFilesystemRoot, "must be a path without a parent-directory segment"))
+		}
+	}
+	b.cfg.storage.FilesystemRoot = path.Clean(value)
+	return nil
+}
+
+// applyInt64Setting parses one 64-bit integer setting and enforces its
+// closed range: the byte-sized and quota settings' parser, because their
+// values cross the range a plain int setting bounds.
+func (b *builder) applyInt64Setting(key, value string, lower, upper int64, target *int64) error {
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return faults.Wrap(err, faults.CategoryConfiguration, codeInvalidValue, settingDetail(key, "must be an integer"))
+	}
+	if parsed < lower || parsed > upper {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(key, fmt.Sprintf("must be an integer within [%d, %d]", lower, upper)))
+	}
+	*target = parsed
+	return nil
+}
+
+// applyRangedDurationSetting parses one duration setting with an explicit
+// lower bound: the reaping grace's parser, because the grace must stay
+// above its minimum for the reaper to tell a slow commit from an abandoned
+// session — a constraint the strictly-positive upper-bounded parser cannot
+// express.
+func (b *builder) applyRangedDurationSetting(key, value string, lower, upper time.Duration, target *time.Duration) error {
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		return faults.Wrap(err, faults.CategoryConfiguration, codeInvalidValue, settingDetail(key, "must be a duration accepted by time.ParseDuration"))
+	}
+	if parsed < lower || parsed > upper {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+			settingDetail(key, "must be a duration within ["+lower.String()+", "+upper.String()+"]"))
+	}
+	*target = parsed
+	return nil
+}
+
 // validate enforces the cross-field rules once every override is parsed:
 // the environment identity was selected explicitly, the batch limit fits
 // the queue limit, a required endpoint exists when telemetry is enabled, an
 // http endpoint needs the explicit insecure permission, the background
-// lease discipline holds, and production keeps its stricter policy.
+// lease discipline holds, the storage section's provider rules hold, and
+// production keeps its stricter policy.
 func (b *builder) validate() error {
 	if !b.envSet {
 		return faults.New(faults.CategoryConfiguration, codeMissingRequired,
@@ -783,6 +1099,59 @@ func (b *builder) validate() error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidCombination,
 			settingDetail(envNameBgDrainReserve, "must be shorter than "+envNameBgLease))
 	}
+	// The storage section's rules, Stage 08. The provider selection has no
+	// default, and the section's consumer — the objectstore the background
+	// block constructs — must never inherit one: a background-enabled
+	// deployment names its provider explicitly, exactly the way a
+	// telemetry-enabled deployment names its endpoint. The per-selection
+	// completeness rules run whatever the enabled flag says, because a
+	// selected provider with an incomplete block is a broken configuration
+	// even while the section is unused, and it fails closed instead of
+	// waiting to be switched on.
+	storage := b.cfg.storage
+	if b.cfg.background.Enabled && storage.Provider == "" {
+		return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+			settingDetail(envNameStorageProvider, "is required when "+envNameBgEnabled+" is true; the provider selection has no default"))
+	}
+	switch storage.Provider {
+	case providerTokenFilesystem:
+		if storage.FilesystemRoot == "" {
+			return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+				settingDetail(envNameStorageFilesystemRoot, "is required when "+envNameStorageProvider+" is "+providerTokenFilesystem))
+		}
+	case providerTokenS3:
+		if storage.S3Endpoint == "" {
+			return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+				settingDetail(envNameStorageS3Endpoint, "is required when "+envNameStorageProvider+" is "+providerTokenS3))
+		}
+		if storage.S3Region == "" {
+			return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+				settingDetail(envNameStorageS3Region, "is required when "+envNameStorageProvider+" is "+providerTokenS3))
+		}
+		if storage.S3Bucket == "" {
+			return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+				settingDetail(envNameStorageS3Bucket, "is required when "+envNameStorageProvider+" is "+providerTokenS3))
+		}
+		if storage.CredentialsRequirementName == "" {
+			return faults.New(faults.CategoryConfiguration, codeMissingRequired,
+				settingDetail(envNameStorageCredentials, "is required when "+envNameStorageProvider+" is "+providerTokenS3))
+		}
+		if storage.CredentialsRequirementName != storageCredentialsRequirementName {
+			return faults.New(faults.CategoryConfiguration, codeInvalidValue,
+				settingDetail(envNameStorageCredentials, "must name the objectstore credential requirement"))
+		}
+	case providerTokenMemory:
+		// The memory provider needs no block; production refuses the
+		// selection itself in the production rules below.
+	}
+	// The staging-grace floor rule: the reaping grace must cover the
+	// transient retention class's floor, because the reaper must not reap a
+	// session whose class floor still binds it — floors bind everyone. The
+	// mirrored constant is pinned behaviorally by the datalifecycle suite.
+	if b.cfg.dataLifecycle.StagingGrace < transientRetentionFloor {
+		return faults.New(faults.CategoryConfiguration, codeInvalidCombination,
+			settingDetail(envNameLifecycleStagingGrace, "must be at least the transient retention class floor of "+transientRetentionFloor.String()+"; floors bind everyone"))
+	}
 	if b.cfg.env != EnvironmentProduction {
 		return nil
 	}
@@ -796,6 +1165,13 @@ func (b *builder) validate() error {
 	if b.cfg.database.Migrations == migrationTokenAuto {
 		return faults.New(faults.CategoryConfiguration, codeProdRestriction,
 			settingDetail(envNameDbMigrations, "must be "+migrationTokenVerify+" in production; the migration release step applies migrations"))
+	}
+	// The production storage rule: the memory provider is a test shape,
+	// never a deployment's real storage — an object that lands in it dies
+	// with the process, which no retention floor can honour.
+	if b.cfg.storage.Provider == providerTokenMemory {
+		return faults.New(faults.CategoryConfiguration, codeProdRestriction,
+			settingDetail(envNameStorageProvider, "must not be "+providerTokenMemory+" in production"))
 	}
 	return nil
 }

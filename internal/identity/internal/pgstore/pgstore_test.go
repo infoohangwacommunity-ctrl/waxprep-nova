@@ -428,6 +428,28 @@ func TestDayOneGrantSeedAgreesWithTheModel(t *testing.T) {
 			have.ResourceShape != want.ResourceShape || have.ResourceTenant != want.ResourceTenant {
 			t.Fatalf("the %s grant drifted between the seeds: %+v vs %+v", want.Action, have, want)
 		}
+		// The Stage 08 additions carry their own granted-at — the
+		// founder's storage direction date — so the seeds must agree
+		// on that field too, as instants: a scanned timestamp carries
+		// the connection's location, and instant equality is the
+		// honest comparison. Compatibility and version join the drift
+		// comparison for the same reason: every declared field of the
+		// seed rows, or the agreement proves less than it claims.
+		if !have.GrantedAt.Equal(want.GrantedAt) || have.Compatibility != want.Compatibility ||
+			have.Version != want.Version {
+			t.Fatalf("the %s grant drifted between the seeds: %+v vs %+v", want.Action, have, want)
+		}
+	}
+	// The reserved Stage 08 verbs carry grants on neither side: the DDL
+	// seeds no row for them and the model records no record.
+	for _, reserved := range []identitymodel.Action{
+		identitymodel.ActionObjectRead, identitymodel.ActionObjectWrite,
+		identitymodel.ActionKindRegister, identitymodel.ActionPolicyActivate,
+		identitymodel.ActionObjectPurge,
+	} {
+		if _, seeded := byAction[reserved]; seeded {
+			t.Fatalf("the reserved action %s must carry no seeded grant", reserved)
+		}
 	}
 }
 

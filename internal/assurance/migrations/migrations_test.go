@@ -119,27 +119,40 @@ func TestCheckPassesTheRealRepository(t *testing.T) {
 		t.Fatalf("resolve repository root: %v", err)
 	}
 	ownership := map[string]string{
-		"job_records":          "internal/jobs",
-		"job_attempts":         "internal/jobs",
-		"schedule_records":     "internal/scheduler",
-		"schedule_revisions":   "internal/scheduler",
-		"schedule_occurrences": "internal/scheduler",
-		"waxprep_migrations":   "internal/persistence",
-		"tenants":              "internal/identity",
-		"principals":           "internal/identity",
-		"external_identities":  "internal/identity",
-		"sessions":             "internal/identity",
-		"memberships":          "internal/identity",
-		"access_grants":        "internal/identity",
-		"security_events":      "internal/identity",
+		"job_records":             "internal/jobs",
+		"job_attempts":            "internal/jobs",
+		"schedule_records":        "internal/scheduler",
+		"schedule_revisions":      "internal/scheduler",
+		"schedule_occurrences":    "internal/scheduler",
+		"waxprep_migrations":      "internal/persistence",
+		"tenants":                 "internal/identity",
+		"principals":              "internal/identity",
+		"external_identities":     "internal/identity",
+		"sessions":                "internal/identity",
+		"memberships":             "internal/identity",
+		"access_grants":           "internal/identity",
+		"security_events":         "internal/identity",
+		"object_kinds":            "internal/objectstore",
+		"object_blobs":            "internal/objectstore",
+		"object_records":          "internal/objectstore",
+		"object_versions":         "internal/objectstore",
+		"object_attachments":      "internal/objectstore",
+		"object_transfers":        "internal/objectstore",
+		"object_integrity_checks": "internal/objectstore",
+		"lifecycle_policies":      "internal/datalifecycle",
+		"lifecycle_records":       "internal/datalifecycle",
+		"lifecycle_events":        "internal/datalifecycle",
+		"lineage_edges":           "internal/datalifecycle",
+		"recovery_records":        "internal/datalifecycle",
 	}
 	res := Check(context.Background(), Options{
 		Root:           root,
 		List:           composition.Migrations(),
 		TableOwnership: ownership,
 		// The student-table contract mirrors the repository's own: the
-		// scheduler's owner-linked tables and the identity domain's
-		// principal-keyed tables, each with its owner column or none.
+		// scheduler's owner-linked tables, the identity domain's
+		// principal-keyed tables, and the objectstore's content- and
+		// meaning-bearing tables, each with its owner column or none.
 		StudentTables: map[string]string{
 			"schedule_records":     "owner",
 			"schedule_revisions":   "",
@@ -148,6 +161,13 @@ func TestCheckPassesTheRealRepository(t *testing.T) {
 			"external_identities":  "principal_id",
 			"sessions":             "principal_id",
 			"memberships":          "principal_id",
+			"object_blobs":         "",
+			"object_records":       "owner_principal",
+			"object_versions":      "",
+			"object_attachments":   "",
+			"lifecycle_records":    "",
+			"lifecycle_events":     "",
+			"lineage_edges":        "",
 		},
 	})
 	if res.Status != gate.StatusPass {

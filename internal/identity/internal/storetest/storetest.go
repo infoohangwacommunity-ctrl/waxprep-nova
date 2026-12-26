@@ -67,6 +67,7 @@ func RunContract(tb TB, factory func(TB) StorePair, now func() time.Time) {
 	contractMemberships(ctx, section(tb, "memberships"), factory, now)
 	contractGrants(ctx, section(tb, "grants"), factory, now)
 	contractAuditTrail(ctx, section(tb, "audit-trail"), factory, now)
+	contractRetentionPrune(ctx, section(tb, "retention-prune"), factory, now)
 }
 
 // serviceContext builds the identity service's security context for the
@@ -151,6 +152,22 @@ func contractPlatformSeed(ctx context.Context, tb TB, factory func(TB) StorePair
 		}
 		if grant.ResourceShape != identitymodel.ResourceTenant || grant.ResourceTenant != identitymodel.PlatformTenantID {
 			tb.Fatalf("a day-one grant drifted from the platform tenant resource: %+v", grant)
+		}
+	}
+	// The Stage 08 extension pins the new vocabulary's day-one surface:
+	// exactly object-manage and lifecycle-manage are granted; the rest of
+	// the new actions — and object-purge above all, the deferred deletion
+	// stage's reserved verb — carry no seeded grant anywhere.
+	if !want[identitymodel.ActionObjectManage] || !want[identitymodel.ActionLifecycleManage] {
+		tb.Fatalf("the day-one grant set must include the object-manage and lifecycle-manage grants")
+	}
+	for _, reserved := range []identitymodel.Action{
+		identitymodel.ActionObjectRead, identitymodel.ActionObjectWrite,
+		identitymodel.ActionKindRegister, identitymodel.ActionPolicyActivate,
+		identitymodel.ActionObjectPurge,
+	} {
+		if want[reserved] {
+			tb.Fatalf("the reserved action %q must not be granted at day one", reserved)
 		}
 	}
 }
@@ -657,6 +674,94 @@ func contractAuditTrail(ctx context.Context, tb TB, factory func(TB) StorePair, 
 	}
 }
 
+// contractRetentionPrune proves the one deliberate deletion the contract
+// carries: a service context prunes exactly the pre-cutoff events of its
+// own tenant, a subject context is refused with the authorization fault, a
+// contextless call is the no-context fault, and a foreign tenant's sweep
+// cannot touch the platform tenant's audit trail — the wall underneath.
+func contractRetentionPrune(ctx context.Context, tb TB, factory func(TB) StorePair, now func() time.Time) {
+	tb.Helper()
+	pair := factory(tb)
+	lister, ok := pair.Primary.(EventLister)
+	if !ok {
+		return
+	}
+	service := withService(ctx, serviceContext(tb))
+	early := stored(now().Add(-2 * time.Hour))
+	cutoff := stored(now().Add(-time.Hour))
+	fresh := stored(now())
+	old := identitymodel.SecurityEvent{
+		ID:         identitymodel.NewEventID(),
+		OccurredAt: early,
+		Kind:       identitymodel.EventDenied,
+		Tenant:     identitymodel.PlatformTenantID,
+		Reason:     identitymodel.ReasonNoGrant,
+	}
+	recent := identitymodel.SecurityEvent{
+		ID:         identitymodel.NewEventID(),
+		OccurredAt: fresh,
+		Kind:       identitymodel.EventDenied,
+		Tenant:     identitymodel.PlatformTenantID,
+		Reason:     identitymodel.ReasonNoGrant,
+	}
+	if err := pair.Primary.AppendSecurityEvent(service, old); err != nil {
+		tb.Fatalf("appending the pre-cutoff event failed: %v", err)
+	}
+	if err := pair.Primary.AppendSecurityEvent(service, recent); err != nil {
+		tb.Fatalf("appending the post-cutoff event failed: %v", err)
+	}
+	// No context is a fault, and a subject context is denied: the audit
+	// trail's retention is the platform's own, never a student's ask.
+	if _, err := pair.Primary.PruneSecurityEvents(ctx, cutoff); !isNoContextFault(err) {
+		tb.Fatalf("a contextless prune must be the no-context fault, got %v", err)
+	}
+	subject := withService(ctx, subjectContext(tb, identitymodel.NewPrincipalID()))
+	if _, err := pair.Primary.PruneSecurityEvents(subject, cutoff); !isDeniedFault(err) {
+		tb.Fatalf("a subject context must not prune the audit trail, got %v", err)
+	}
+	// The service context prunes exactly the pre-cutoff event.
+	removed, err := pair.Primary.PruneSecurityEvents(service, cutoff)
+	if err != nil {
+		tb.Fatalf("pruning the audit trail failed: %v", err)
+	}
+	if removed != 1 {
+		tb.Fatalf("the prune must remove exactly the pre-cutoff event, removed %d", removed)
+	}
+	events, err := lister.SecurityEvents(service, identitymodel.PlatformTenantID)
+	if err != nil {
+		tb.Fatalf("reading the security events after the prune failed: %v", err)
+	}
+	found := false
+	for _, rec := range events {
+		if rec.ID == old.ID {
+			tb.Fatalf("the pre-cutoff event must be gone after the prune")
+		}
+		if rec.ID == recent.ID {
+			found = true
+		}
+	}
+	if !found {
+		tb.Fatalf("the post-cutoff event must survive the prune")
+	}
+	// The wall: a foreign tenant's service context sweeps nothing of the
+	// platform tenant's, even with a cutoff after every event.
+	foreign := withService(ctx, foreignContext(tb))
+	swept, err := pair.Primary.PruneSecurityEvents(foreign, fresh.Add(time.Hour))
+	if err != nil {
+		tb.Fatalf("the foreign sweep must run inside its own wall, got %v", err)
+	}
+	if swept != 0 {
+		tb.Fatalf("a foreign tenant's sweep must remove nothing of the platform tenant's, removed %d", swept)
+	}
+	events, err = lister.SecurityEvents(service, identitymodel.PlatformTenantID)
+	if err != nil {
+		tb.Fatalf("re-reading the security events after the foreign sweep failed: %v", err)
+	}
+	if len(events) != 1 || events[0].ID != recent.ID {
+		tb.Fatalf("the platform tenant's remaining event must be untouched by the foreign sweep: %+v", events)
+	}
+}
+
 // blindIndex computes a deterministic index for the suite's probes: the
 // stores never see plaintext, so the suite uses the fixed HMAC shape.
 func blindIndex(tb TB, key identitymodel.ExternalKey) identitymodel.BlindIndex {
@@ -696,6 +801,15 @@ func isNoContextFault(err error) bool {
 	var fault *faults.Fault
 	if errors.As(err, &fault) {
 		return fault.Code() == "IDENT-NO-CONTEXT" && fault.Category() == faults.CategoryAuthorization
+	}
+	return false
+}
+
+// isDeniedFault reports whether the error is the access-denied fault.
+func isDeniedFault(err error) bool {
+	var fault *faults.Fault
+	if errors.As(err, &fault) {
+		return fault.Code() == "IDENT-DENIED" && fault.Category() == faults.CategoryAuthorization
 	}
 	return false
 }
