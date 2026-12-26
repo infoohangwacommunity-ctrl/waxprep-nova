@@ -132,6 +132,7 @@ func (s *Service) RunRestoreDrill(ctx context.Context, tenant identity.TenantID,
 	if err != nil {
 		return RecoveryOutcomeSummary{}, err
 	}
+	s.noteDrillOutcome(string(outcome), s.now())
 	return RecoveryOutcomeSummary{Record: recordID, Sampled: len(objects), Verified: verified, Outcome: string(outcome)}, nil
 }
 

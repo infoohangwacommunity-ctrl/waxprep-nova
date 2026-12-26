@@ -377,6 +377,11 @@ type Storage struct {
 	QuotaMaxObjects int64
 	// QuotaMaxVersionsPerObject caps one object's version count.
 	QuotaMaxVersionsPerObject int64
+	// AuditSampleRate bounds what fraction of each audit batch's
+	// oldest-verified-first candidates one audit pass actually verifies;
+	// strictly between zero and one, because zero would silently disable
+	// verification.
+	AuditSampleRate float64
 }
 
 // DataLifecycle holds the data lifecycle's configuration, Stage 08: the

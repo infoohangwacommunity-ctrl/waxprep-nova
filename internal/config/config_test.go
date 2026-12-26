@@ -2635,3 +2635,58 @@ func FuzzLoad(f *testing.F) {
 		}
 	})
 }
+
+// TestLoadStorageAuditSampleRateBounds proves the audit sample rate's
+// parse and its open-closed bounds: the valid values inside (0, 1] load,
+// and zero, the negatives, the values above one, the NaN token and the
+// non-numbers all refuse with the invalid-value fault naming the key.
+func TestLoadStorageAuditSampleRateBounds(t *testing.T) {
+	loadWith := func(value string) (*Config, error) {
+		return Load(context.Background(), Map{
+			envNameEnv:                          string(EnvironmentDevelopment),
+			"WAXPREP_STORAGE_AUDIT_SAMPLE_RATE": value,
+		})
+	}
+	cfg, err := loadWith("0.25")
+	if err != nil {
+		t.Fatalf("the in-range rate must load: %v", err)
+	}
+	if cfg.Storage().AuditSampleRate != 0.25 {
+		t.Fatalf("the parsed rate crosses to the section: %v", cfg.Storage().AuditSampleRate)
+	}
+	if _, err := loadWith("1"); err != nil {
+		t.Fatalf("one is the inclusive upper bound: %v", err)
+	}
+	if _, err := loadWith("0.001"); err != nil {
+		t.Fatalf("the smallest rate loads: %v", err)
+	}
+	for _, value := range []string{"0", "-0.5", "1.5", "nan", "purple"} {
+		if _, err := loadWith(value); err == nil {
+			t.Fatalf("the rate %q must refuse", value)
+		}
+	}
+}
+
+// TestLoadStagingGraceFloorCrossRule proves the staging-grace floor rule:
+// a grace below the transient retention class floor refuses with the
+// invalid-combination fault, the floor itself loads, and the default
+// satisfies the rule.
+func TestLoadStagingGraceFloorCrossRule(t *testing.T) {
+	loadWith := func(value string) (*Config, error) {
+		return Load(context.Background(), Map{
+			envNameEnv:                        string(EnvironmentDevelopment),
+			"WAXPREP_LIFECYCLE_STAGING_GRACE": value,
+		})
+	}
+	if _, err := loadWith("9m59s"); err == nil {
+		t.Fatal("the below-floor grace must refuse")
+	} else if code, _ := faults.CodeOf(err); code != codeInvalidCombination {
+		t.Fatalf("the below-floor grace refuses with the combination fault: %s", code)
+	}
+	if _, err := loadWith("10m"); err != nil {
+		t.Fatalf("the floor itself loads: %v", err)
+	}
+	if _, err := loadWith("30m"); err != nil {
+		t.Fatalf("the default satisfies the rule: %v", err)
+	}
+}

@@ -609,6 +609,68 @@ func (s *Store) EventsByType(ctx context.Context, tenant identity.TenantID, even
 	return out, nil
 }
 
+// CountEvents counts one tenant's event rows — the log's depth, mirroring
+// the PostgreSQL wall service-actor shape.
+func (s *Store) CountEvents(ctx context.Context, tenant identity.TenantID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if err := guardTenant(sec, tenant); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !seesStudentRows(sec) {
+		return 0, nil
+	}
+	var count int64
+	for _, rec := range s.events {
+		if rec.Tenant == tenant {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// CountStaleDerivations counts the tenant's derived objects carrying an
+// invalidation event whose lineage edge is still live — the staleness
+// gauge's input, mirroring the PostgreSQL join's semantics.
+func (s *Store) CountStaleDerivations(ctx context.Context, tenant identity.TenantID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if err := guardTenant(sec, tenant); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !seesStudentRows(sec) {
+		return 0, nil
+	}
+	// A derived object is stale when it carries an invalidation event and
+	// still holds a live edge as the derivation of that event.
+	stale := make(map[[16]byte]bool)
+	for _, rec := range s.events {
+		if rec.Tenant != tenant || rec.Type != lifecyclemodel.EventDerivationInvalidated {
+			continue
+		}
+		for _, edge := range s.edges {
+			if edge.Tenant == tenant && edge.DerivedObject == rec.Object && edge.ValidTo.IsZero() {
+				stale[rec.Object] = true
+			}
+		}
+	}
+	return int64(len(stale)), nil
+}
+
 // LatestSeq returns the object's last appended sequence number; zero for an
 // object the log has never recorded.
 func (s *Store) LatestSeq(ctx context.Context, tenant identity.TenantID, object objectstore.ObjectID) (int, error) {

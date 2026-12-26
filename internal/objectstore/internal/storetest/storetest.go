@@ -1438,7 +1438,7 @@ func newKindRecord(tb TB, at time.Time) objectmodel.KindRecord {
 	return objectmodel.KindRecord{
 		ID:             objectmodel.NewKindID(),
 		Kind:           contractKind,
-		MetadataSchema: []byte(`{"v":1}`),
+		MetadataSchema: []byte(`{"v":1,"fields":{"topic":"string"}}`),
 		MaxSizeBytes:   4096,
 		MediaFamilies:  []objectmodel.MediaFamily{objectmodel.MediaText},
 		RetentionClass: objectmodel.ClassStandard,

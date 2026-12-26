@@ -1007,6 +1007,7 @@ func objectstoreSettings(cfg *config.Config) objectstore.Settings {
 			MaxObjects:           storage.QuotaMaxObjects,
 			MaxVersionsPerObject: storage.QuotaMaxVersionsPerObject,
 		},
+		AuditSampleRate: storage.AuditSampleRate,
 	}
 }
 

@@ -32,28 +32,37 @@ const (
 // Fixed detail sentences. A policy document's contents, a payload's bytes,
 // an object's kind — none of it ever reaches a detail.
 const (
-	detailPolicyInvalid   = "the policy document does not carry the declared contract's shape"
-	detailPolicyInactive  = "the policy is not in force for the decision"
-	detailTransitionBad   = "the state machine refuses the transition"
-	detailStateConflict   = "a concurrent transition won; re-evaluate and retry"
-	detailRetentionFloor  = "the policy expires below the retention class floor; floors bind everyone"
-	detailKindUnknown     = "no kind is registered with the slug"
-	detailKindDeprecated  = "the kind is deprecated and refuses new writes"
-	detailLineageMissing  = "a declared lineage input does not resolve"
-	detailSequenceGap     = "the per-object event sequence broke; the gap is repaired before the log grows"
-	detailEventReserved   = "the event type belongs to a vocabulary member no shipped code path may emit"
-	detailRecordUnknown   = "no lifecycle record is visible with the identity"
-	detailNilSettings     = "the datalifecycle settings are missing"
-	detailNilScope        = "the datalifecycle secrets scope is missing"
-	detailNilLogger       = "the datalifecycle logger is missing"
-	detailNilPool         = "the datalifecycle persistence pool is missing"
-	detailNilMeter        = "the datalifecycle meter is missing"
-	detailNilStore        = "the datalifecycle store is missing"
-	detailNilDecider      = "the datalifecycle authorization capability is missing"
-	detailDenied          = "the security context is not permitted this operation"
-	detailNilNow          = "the datalifecycle clock is missing"
-	detailStartState      = "the datalifecycle service is in the wrong start state"
-	detailDocumentMalform = "the serialized document is not the well-formed shape the contract declares"
+	detailPolicyInvalid     = "the policy document does not carry the declared contract's shape"
+	detailPolicyInactive    = "the policy is not in force for the decision"
+	detailTransitionBad     = "the state machine refuses the transition"
+	detailStateConflict     = "a concurrent transition won; re-evaluate and retry"
+	detailRetentionFloor    = "the policy expires below the retention class floor; floors bind everyone"
+	detailKindUnknown       = "no kind is registered with the slug"
+	detailKindDeprecated    = "the kind is deprecated and refuses new writes"
+	detailLineageMissing    = "a declared lineage input does not resolve"
+	detailSequenceGap       = "the per-object event sequence broke; the gap is repaired before the log grows"
+	detailEventReserved     = "the event type belongs to a vocabulary member no shipped code path may emit"
+	detailRecordUnknown     = "no lifecycle record is visible with the identity"
+	detailNilSettings       = "the datalifecycle settings are missing"
+	detailNilScope          = "the datalifecycle secrets scope is missing"
+	detailNilLogger         = "the datalifecycle logger is missing"
+	detailNilPool           = "the datalifecycle persistence pool is missing"
+	detailNilMeter          = "the datalifecycle meter is missing"
+	detailNilStore          = "the datalifecycle store is missing"
+	detailNilDecider        = "the datalifecycle authorization capability is missing"
+	detailDenied            = "the security context is not permitted this operation"
+	detailNilNow            = "the datalifecycle clock is missing"
+	detailStartState        = "the datalifecycle service is in the wrong start state"
+	detailDocumentMalform   = "the serialized document is not the well-formed shape the contract declares"
+	detailStagingGraceFloor = "the staging grace is below the transient retention class floor; floors bind everyone"
+)
+
+// Log event names for the sweep's gauge-read failures: loud, never fatal.
+// outcomeNone is the report's no-fact-yet token, a technical value.
+const (
+	eventDepthReadFailed = "datalifecycle_event_log_depth_read_failed"
+	eventStaleReadFailed = "datalifecycle_stale_derived_read_failed"
+	outcomeNone          = "none"
 )
 
 // Telemetry: meter scope and instrument names, snake_case, all constants.

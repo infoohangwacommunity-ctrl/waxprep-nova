@@ -7,6 +7,7 @@ import (
 	otelmetric "go.opentelemetry.io/otel/metric"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore/internal/objectmodel"
 )
 
 // instruments holds the objectstore's OTel instrument handles, created once
@@ -23,6 +24,12 @@ type instruments struct {
 	quotaRefusals    otelmetric.Int64Counter
 	repairs          otelmetric.Int64Counter
 	restores         otelmetric.Int64Counter
+	refcountDrifts   otelmetric.Int64Counter
+	bytesStored      otelmetric.Int64Gauge
+	blobCount        otelmetric.Int64Gauge
+	objectCount      otelmetric.Int64Gauge
+	versionsCount    otelmetric.Int64Gauge
+	quotaHeadroom    otelmetric.Float64Gauge
 }
 
 // newInstruments creates the objectstore's instruments under the injected
@@ -81,6 +88,36 @@ func newInstruments(meter otelmetric.Meter) (*instruments, error) {
 	if err != nil {
 		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the restores counter could not be created")
 	}
+	refcountDrifts, err := meter.Int64Counter(metricRefcountDrifts,
+		otelmetric.WithUnit("{drift}"), otelmetric.WithDescription("Reference-count drifts the reconcile pass found, fail-loud."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the refcount-drifts counter could not be created")
+	}
+	bytesStored, err := meter.Int64Gauge(metricBytesStored,
+		otelmetric.WithUnit("By"), otelmetric.WithDescription("The tenant's stored byte footprint."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the bytes-stored gauge could not be created")
+	}
+	blobCount, err := meter.Int64Gauge(metricBlobCount,
+		otelmetric.WithUnit("{blob}"), otelmetric.WithDescription("The tenant's blob rows, the dedup footprint."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the blob-count gauge could not be created")
+	}
+	objectCount, err := meter.Int64Gauge(metricObjectCount,
+		otelmetric.WithUnit("{object}"), otelmetric.WithDescription("The tenant's object count."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the object-count gauge could not be created")
+	}
+	versionsCount, err := meter.Int64Gauge(metricVersionsCount,
+		otelmetric.WithUnit("{version}"), otelmetric.WithDescription("The tenant's version count."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the versions-count gauge could not be created")
+	}
+	quotaHeadroom, err := meter.Float64Gauge(metricQuotaHeadroom,
+		otelmetric.WithUnit("1"), otelmetric.WithDescription("The tenant's remaining quota headroom ratio."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, "the quota-headroom gauge could not be created")
+	}
 	return &instruments{
 		uploadsCommitted: uploadsCommitted,
 		uploadsAbandoned: uploadsAbandoned,
@@ -92,7 +129,41 @@ func newInstruments(meter otelmetric.Meter) (*instruments, error) {
 		quotaRefusals:    quotaRefusals,
 		repairs:          repairs,
 		restores:         restores,
+		refcountDrifts:   refcountDrifts,
+		bytesStored:      bytesStored,
+		blobCount:        blobCount,
+		objectCount:      objectCount,
+		versionsCount:    versionsCount,
+		quotaHeadroom:    quotaHeadroom,
 	}, nil
+}
+
+// recordDrift records one reference-count drift.
+func (i *instruments) recordDrift(ctx context.Context) {
+	if i == nil {
+		return
+	}
+	i.refcountDrifts.Add(ctx, 1)
+}
+
+// recordFootprint records the tenant's footprint gauges: the byte, blob,
+// object and version counts, and the quota headroom ratio.
+func (i *instruments) recordFootprint(ctx context.Context, usage objectmodel.TenantUsage, blobs int64, quotas QuotaSettings) {
+	if i == nil {
+		return
+	}
+	i.bytesStored.Record(ctx, usage.Bytes)
+	i.blobCount.Record(ctx, blobs)
+	i.objectCount.Record(ctx, usage.Objects)
+	i.versionsCount.Record(ctx, usage.Versions)
+	headroom := float64(0)
+	if quotas.MaxBytes > 0 {
+		headroom = float64(quotas.MaxBytes-usage.Bytes) / float64(quotas.MaxBytes)
+		if headroom < 0 {
+			headroom = 0
+		}
+	}
+	i.quotaHeadroom.Record(ctx, headroom)
 }
 
 // recordAudit records one integrity check with its check type and outcome

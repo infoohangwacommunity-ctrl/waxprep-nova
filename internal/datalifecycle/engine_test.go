@@ -245,6 +245,7 @@ func newEngineFixture(tb testing.TB) *engineFixture {
 			MaxObjects:           100,
 			MaxVersionsPerObject: 10,
 		},
+		AuditSampleRate: 1,
 	}, serviceScope, logger, pool, &allowDecider{},
 		metricnoop.NewMeterProvider().Meter("waxprep-test"), clock)
 	if err != nil {

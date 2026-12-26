@@ -161,6 +161,11 @@ func (r KindRecord) Validate() error {
 	if r.MaxSizeBytes < 0 || r.MultipartHintBytes < 0 {
 		return fmt.Errorf("objectmodel: kind record carries impossible size ceilings")
 	}
+	if len(r.MetadataSchema) > 0 {
+		if _, err := DecodeMetadataSchema(r.MetadataSchema); err != nil {
+			return fmt.Errorf("objectmodel: kind record metadata schema is not the declared shape")
+		}
+	}
 	for _, family := range r.MediaFamilies {
 		if !family.Valid() {
 			return fmt.Errorf("objectmodel: kind record carries an unknown media family")

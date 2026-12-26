@@ -12,8 +12,10 @@ type dlInstruments struct {
 	uploadsCommitted   otelmetric.Int64Counter
 	transitionsApplied otelmetric.Int64Counter
 	eventsAppended     otelmetric.Int64Counter
+	policyEvaluations  otelmetric.Int64Counter
 	sweepLag           otelmetric.Float64Gauge
 	staleDerived       otelmetric.Int64Gauge
+	eventLogDepth      otelmetric.Int64Gauge
 }
 
 // newInstruments creates the datalifecycle's instruments under the
@@ -47,11 +49,23 @@ func newInstruments(meter otelmetric.Meter) (*dlInstruments, error) {
 	if err != nil {
 		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, detailInstrumentInit)
 	}
+	evaluations, err := meter.Int64Counter("waxprep_datalifecycle_policy_evaluations",
+		otelmetric.WithUnit("{evaluation}"), otelmetric.WithDescription("Lifecycle policy resolutions the commit seam evaluated."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, detailInstrumentInit)
+	}
+	depth, err := meter.Int64Gauge("waxprep_datalifecycle_event_log_depth",
+		otelmetric.WithUnit("{event}"), otelmetric.WithDescription("The tenant's event log depth."))
+	if err != nil {
+		return nil, faults.Wrap(err, faults.CategoryInternal, codeInstrumentInit, detailInstrumentInit)
+	}
 	return &dlInstruments{
 		uploadsCommitted:   uploads,
 		transitionsApplied: transitions,
 		eventsAppended:     events,
+		policyEvaluations:  evaluations,
 		sweepLag:           lag,
 		staleDerived:       stale,
+		eventLogDepth:      depth,
 	}, nil
 }

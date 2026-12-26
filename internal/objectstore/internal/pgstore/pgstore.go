@@ -152,7 +152,7 @@ UPDATE object_blobs
 	sqlBlobsForAudit = `
 SELECT algorithm, hash FROM object_blobs
     WHERE tenant_id = $1 AND state = 'available'
-    ORDER BY last_verified_at ASC LIMIT $2
+    ORDER BY last_verified_at ASC, id ASC LIMIT $2
 `
 	sqlCountBlobReferences = `
 SELECT count(*) FROM object_versions
@@ -175,6 +175,9 @@ SELECT
     (SELECT COALESCE(sum(size), 0) FROM object_blobs WHERE tenant_id = $1),
     (SELECT count(*) FROM object_records WHERE tenant_id = $1),
     (SELECT count(*) FROM object_versions WHERE tenant_id = $1)
+`
+	sqlCountBlobs = `
+SELECT count(*) FROM object_blobs WHERE tenant_id = $1
 `
 	sqlInsertObject = `
 INSERT INTO object_records (
@@ -732,6 +735,30 @@ func (s *Store) TenantUsage(ctx context.Context, tenant identity.TenantID) (obje
 		return objectmodel.TenantUsage{}, wrapStore(err)
 	}
 	return out, nil
+}
+
+// CountBlobs counts one tenant's blob rows — the dedup footprint. The
+// table answers service actors only, and a foreign tenant's question sees
+// the same nothing a missing row would show.
+func (s *Store) CountBlobs(ctx context.Context, tenant identity.TenantID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	ctx, sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if tenant != sec.Tenant() {
+		return 0, wrongTenant()
+	}
+	var count int64
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlCountBlobs, uuidArg(tenant)).Scan(&count)
+	})
+	if err != nil {
+		return 0, wrapStore(err)
+	}
+	return count, nil
 }
 
 // InsertObject creates one object record with its first version and its

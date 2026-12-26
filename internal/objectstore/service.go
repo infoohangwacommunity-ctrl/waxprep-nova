@@ -3,6 +3,7 @@ package objectstore
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"sync"
@@ -659,6 +660,9 @@ func (s *Service) AppendVersion(ctx context.Context, r persistence.Runner, req V
 	if kind.State != objectmodel.KindActive {
 		return ObjectRef{}, faults.New(faults.CategoryValidation, codeKindDeprecated, detailKindDeprecated)
 	}
+	if err := s.validateKindMetadata(kind, req.Metadata); err != nil {
+		return ObjectRef{}, err
+	}
 	if req.Size > ceilingFor(kind, s.settings.MaxObjectBytes) {
 		return ObjectRef{}, faults.New(faults.CategoryValidation, codeSizeExceeded, detailSizeExceeded)
 	}
@@ -738,6 +742,13 @@ func (s *Service) openRead(ctx context.Context, ref ObjectRef, spec objectmodel.
 	object, version, err := resolveVersion(ctx, store, sec, ref)
 	if err != nil {
 		return nil, ObjectStat{}, err
+	}
+	if verify == VerifyDefault {
+		kind, err := store.Kind(ctx, object.Kind)
+		if err != nil {
+			return nil, ObjectStat{}, err
+		}
+		verify = verifyModeForClass(kind.RetentionClass)
 	}
 	// The authorization decision runs first, on the object's own owner and
 	// kind — the same owner-class resource the presign issuance asks about —
@@ -1011,4 +1022,42 @@ func ownerFor(sec identity.SecurityContext, requested identity.PrincipalID) iden
 		return sec.Principal()
 	}
 	return requested
+}
+
+// validateKindMetadata proves one metadata document satisfies the kind's
+// declared schema: a kind with no schema accepts any JSON object (the
+// free-form arm still demands the object floor), a kind with a schema
+// accepts exactly the declared fields with their declared types.
+func (s *Service) validateKindMetadata(kind objectmodel.KindRecord, metadata []byte) error {
+	if len(kind.MetadataSchema) == 0 {
+		if len(metadata) == 0 {
+			return nil
+		}
+		var probe map[string]json.RawMessage
+		if err := json.Unmarshal(metadata, &probe); err != nil {
+			return faults.New(faults.CategoryValidation, codeMetadataInvalid, detailMetadataInvalid)
+		}
+		return nil
+	}
+	schema, err := objectmodel.DecodeMetadataSchema(kind.MetadataSchema)
+	if err != nil {
+		return faults.New(faults.CategoryValidation, codeMetadataInvalid, detailMetadataInvalid)
+	}
+	if err := schema.ValidateMetadataDocument(metadata); err != nil {
+		return faults.New(faults.CategoryValidation, codeMetadataInvalid, detailMetadataInvalid)
+	}
+	return nil
+}
+
+// verifyModeForClass resolves the default read verification from the
+// object's kind retention class: the durable and standard classes read
+// with full fidelity, the transient and brief classes sample, and every
+// other value defaults to full — the conservative arm.
+func verifyModeForClass(class objectmodel.RetentionClass) VerifyMode {
+	switch class {
+	case objectmodel.ClassTransient, objectmodel.ClassBrief:
+		return VerifySample
+	default:
+		return VerifyFull
+	}
 }

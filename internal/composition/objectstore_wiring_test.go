@@ -31,6 +31,7 @@ func storageSectionKeys() map[string]string {
 		"WAXPREP_STORAGE_QUOTA_MAX_BYTES":               "21474836480",
 		"WAXPREP_STORAGE_QUOTA_MAX_OBJECTS":             "2500",
 		"WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT": "17",
+		"WAXPREP_STORAGE_AUDIT_SAMPLE_RATE":             "0.25",
 	}
 }
 
@@ -66,6 +67,7 @@ func TestObjectstoreSettingsMapTheSection(t *testing.T) {
 			MaxObjects:           2500,
 			MaxVersionsPerObject: 17,
 		},
+		AuditSampleRate: 0.25,
 	}
 	if mapped != want {
 		t.Fatalf("objectstoreSettings = %+v, want %+v", mapped, want)

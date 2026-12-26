@@ -575,6 +575,31 @@ func (s *Store) BlobsForAudit(ctx context.Context, tenant identity.TenantID, lim
 	return refs, nil
 }
 
+// CountBlobs counts one tenant's blob rows — the dedup footprint. The
+// table answers service actors only, and a foreign tenant's question sees
+// the same nothing a missing row would show.
+func (s *Store) CountBlobs(ctx context.Context, tenant identity.TenantID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tenant != sec.Tenant() {
+		return 0, nil
+	}
+	var count int64
+	for _, rec := range s.blobs {
+		if sec.Kind() == identity.KindService && rec.Tenant == tenant {
+			count++
+		}
+	}
+	return count, nil
+}
+
 // CountBlobReferences recomputes one blob's reference count from the
 // version rows that cite it — the drift check's ground truth. The version
 // table answers service actors only, and a foreign tenant's question

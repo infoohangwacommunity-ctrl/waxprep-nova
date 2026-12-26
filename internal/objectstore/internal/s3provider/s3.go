@@ -655,6 +655,36 @@ func (d *Driver) PresignPut(ctx context.Context, key string, size int64, ttl tim
 	return presignedFrom(request, http.MethodPut, d.now().Add(ttl)), nil
 }
 
+// PresignUploadPart signs one part-write URL for an in-flight multipart
+// upload: the holder must send exactly the declared part size with the
+// signed headers, against the staged upload the capability named.
+func (d *Driver) PresignUploadPart(ctx context.Context, upload objectmodel.MultipartHandle, number int32, size int64, ttl time.Duration) (objectmodel.PresignedURL, error) {
+	if err := ctx.Err(); err != nil {
+		return objectmodel.PresignedURL{}, faults.Wrap(err, faults.CategoryCancelled, codeCancelled, detailCancelled)
+	}
+	ref, err := parseKey(upload.Key)
+	if err != nil {
+		return objectmodel.PresignedURL{}, err
+	}
+	if number < 1 || size < 0 {
+		return objectmodel.PresignedURL{}, faults.New(faults.CategoryValidation, codeSizeRejected, detailSizeRejected)
+	}
+	if ttl <= 0 {
+		return objectmodel.PresignedURL{}, faults.New(faults.CategoryValidation, codePresignFailed, detailTTLInvalid)
+	}
+	request, err := d.presigner.PresignUploadPart(ctx, &s3.UploadPartInput{
+		Bucket:        aws.String(d.bucket),
+		Key:           aws.String(ref.Key()),
+		UploadId:      aws.String(upload.UploadID),
+		PartNumber:    aws.Int32(number),
+		ContentLength: aws.Int64(size),
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return objectmodel.PresignedURL{}, classifyAnswer(err, sitePresign)
+	}
+	return presignedFrom(request, http.MethodPut, d.now().Add(ttl)), nil
+}
+
 // staticCredentials is the driver's private aws.CredentialsProvider: the two
 // credential lines parsed once inside secrets.Secret.Use and held for the
 // SDK's signer. Retrieve never fails — the shape was proved at construction

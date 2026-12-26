@@ -36,6 +36,12 @@ const (
 	VerifySample VerifyMode = "sample"
 	// VerifyNone streams without stamping: the repair path's internal use.
 	VerifyNone VerifyMode = "none"
+	// VerifyDefault resolves the mode from the object's kind retention
+	// class when the caller does not force one: the durable and standard
+	// classes read with full fidelity, the transient and brief classes
+	// sample, and every unknown class defaults to full — the conservative
+	// arm.
+	VerifyDefault VerifyMode = "default"
 )
 
 // hashAccumulator accumulates one SHA-256 over a stream without ever
@@ -130,6 +136,11 @@ type CommitOptions struct {
 	Reason          objectmodel.VersionReason
 	CorrectsVersion int
 	Correlation     string
+	// DeclaredHash is the hash a re-presented commit re-declares: a replay
+	// that re-declares a different hash contradicts the session's recorded
+	// facts and refuses with the idempotency conflict; the zero value
+	// re-presents nothing and keeps the absorb behaviour.
+	DeclaredHash objectmodel.ContentHash
 }
 
 // Transfers implements the byte-movement capability: the two-phase upload
@@ -432,6 +443,9 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 		return ObjectRef{}, err
 	}
 	if transfer.State == objectmodel.TransferCommitted {
+		if !opts.DeclaredHash.IsZero() && opts.DeclaredHash != transfer.DeclaredHash {
+			return ObjectRef{}, faults.New(faults.CategoryValidation, codeIdempotencyConflict, detailIdempotencyConflict)
+		}
 		object, err := store.Object(ctx, sec.Tenant(), transfer.Object)
 		if err != nil {
 			return ObjectRef{}, err
@@ -443,6 +457,12 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 	}
 	if s.now().After(transfer.StagingExpiresAt) {
 		return ObjectRef{}, faults.New(faults.CategoryValidation, codeTransferExpired, detailTransferExpired)
+	}
+	// A staging-session commit that re-declares a different hash than the
+	// session recorded contradicts the recorded facts before any byte
+	// moves.
+	if !opts.DeclaredHash.IsZero() && opts.DeclaredHash != transfer.DeclaredHash {
+		return ObjectRef{}, faults.New(faults.CategoryValidation, codeIdempotencyConflict, detailIdempotencyConflict)
 	}
 	state, ok := s.sessions.Load(session)
 	if !ok {
@@ -484,6 +504,13 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 			return ObjectRef{}, faults.New(faults.CategoryValidation, codeMediaForbidden, detailMediaForbidden)
 		}
 	}
+	// The metadata gate at the commit seam: the two-phase commit stores a
+	// metadata-free version today, but the gate stands at the seam so a
+	// future metadata-carrying commit cannot bypass the kind's declared
+	// schema.
+	if err := s.validateKindMetadata(kind, nil); err != nil {
+		return ObjectRef{}, err
+	}
 	ref := objectmodel.BlobRef{Tenant: transfer.Tenant, Algorithm: objectmodel.AlgorithmSHA256, Hash: hash}
 	// The staged bytes live at the session's staging key; the committed
 	// object's canonical bytes live at its content address. One streaming
@@ -500,6 +527,28 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 		if err := store.LockTenant(ctx, r, transfer.Tenant); err != nil {
 			return err
 		}
+		// The existing-object read precedes the commit's own inserts so the
+		// quota re-check below sees the pre-commit truth: the advisory lock
+		// has serialized the tenant's commits, the usage read sees every
+		// previously committed row, and no concurrent same-tenant commit can
+		// interleave between the read and this commit's own inserts.
+		existing, err := store.Object(ctx, sec.Tenant(), transfer.Object)
+		if err != nil && !errors.Is(err, objectmodel.ErrObjectNotFound) {
+			return err
+		}
+		// The commit-time quota re-check: the bytes increment is the
+		// declared size, conservative on a dedup hit; a fresh object counts
+		// one object, an append counts none; the versions-per-object cap
+		// stays the fence below.
+		if errors.Is(err, objectmodel.ErrObjectNotFound) {
+			if err := s.checkQuota(ctx, store, sec, transfer.Tenant, transfer.DeclaredSize, 1); err != nil {
+				return err
+			}
+		} else {
+			if err := s.checkQuota(ctx, store, sec, transfer.Tenant, transfer.DeclaredSize, 0); err != nil {
+				return err
+			}
+		}
 		if _, _, err := store.ReferenceBlob(ctx, r, objectmodel.BlobRecord{
 			ID: objectmodel.NewBlobID(), Tenant: ref.Tenant, Algorithm: ref.Algorithm, Hash: ref.Hash,
 			Size: transfer.DeclaredSize, ProviderKey: ref.Key(), KeyVersion: keys.Version(),
@@ -512,11 +561,8 @@ func (t *Transfers) CommitUpload(ctx context.Context, session objectmodel.Transf
 		// version — the revision and correction semantics the commit options
 		// carry; a session naming a fresh object creates the record with its
 		// initial version. The fence is the object's current version number:
-		// a concurrent append wins and the loser's transaction refuses.
-		existing, err := store.Object(ctx, sec.Tenant(), transfer.Object)
-		if err != nil && !errors.Is(err, objectmodel.ErrObjectNotFound) {
-			return err
-		}
+		// a concurrent append wins and the loser's transaction refuses. The
+		// existing-object read ran above, before this commit's own inserts.
 		// The object's committed live bindings, read BEFORE this
 		// transaction writes its own: the memory store has no
 		// transaction isolation, so a later read would already see
@@ -647,6 +693,132 @@ func (s *Service) landStagedBytes(ctx context.Context, provider objectmodel.Prov
 	defer stream.Close()
 	_, err = provider.Put(ctx, contentKey, stream, sealedSize)
 	return err
+}
+
+// IssueWritePresign mints one write capability for a staged upload: the
+// token binds the session's pre-minted object, the write-part operation,
+// the staged session's identifier and its declared content hash — the
+// upload-poisoning pin, so a client cannot swap content mid-session and
+// the commit re-verifies regardless. The session must carry a declared
+// hash; a hashless staging session has nothing to pin. The issuance runs
+// the authorization decision and records the presign audit event exactly
+// as the read issuance does.
+func (t *Transfers) IssueWritePresign(ctx context.Context, session objectmodel.TransferID) (string, time.Time, error) {
+	s := t.service
+	sec, err := secured(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	_, _, store, authority, err := s.live()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	transfer, err := s.loadSession(ctx, store, sec, session)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if transfer.State != objectmodel.TransferStaging {
+		return "", time.Time{}, faults.New(faults.CategoryValidation, codeSessionState, detailSessionState)
+	}
+	if s.now().After(transfer.StagingExpiresAt) {
+		return "", time.Time{}, faults.New(faults.CategoryValidation, codeTransferExpired, detailTransferExpired)
+	}
+	if transfer.DeclaredHash.IsZero() {
+		return "", time.Time{}, faults.New(faults.CategoryValidation, codePresignInvalid, detailWritePresignHash)
+	}
+	if _, err := s.decide(ctx, sec, identity.ActionObjectWrite, identity.Resource{
+		Shape: identity.ResourceOwnerClass, Tenant: sec.Tenant(), Owner: ownerFor(sec, transfer.Owner), Value: string(transfer.Kind),
+	}); err != nil {
+		return "", time.Time{}, err
+	}
+	ttl := s.settings.PresignTTL
+	if remaining := time.Until(transfer.StagingExpiresAt); remaining > 0 && remaining < ttl {
+		ttl = remaining
+	}
+	claim := PresignClaim{
+		Object: transfer.Object, Version: 1, Operation: PresignWritePart,
+		Audience: PresignAudience, TTL: ttl,
+		Session: session, DeclaredHash: transfer.DeclaredHash,
+	}
+	token, expires, err := authority.Issue(claim)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if sink := s.sinkOf(); sink != nil {
+		if err := poolTx(ctx, s.pool, func(r persistence.Runner) error {
+			return sink.OnPresignIssued(ctx, r, PresignFact{
+				Tenant: sec.Tenant(), Object: transfer.Object, Version: 0,
+				Operation: PresignWritePart, ExpiresAt: expires,
+				Actor: sec.Principal(), IssuedAt: s.now(),
+			})
+		}); err != nil {
+			return "", time.Time{}, err
+		}
+	}
+	s.meter.presignsIssued.Add(ctx, 1)
+	return token, expires, nil
+}
+
+// RedeemWritePresign verifies one write capability against its session and
+// mints the presigned part URL (or the whole-object URL for a single-shot
+// session). Possession is not authorization: the redeemer's own context
+// runs the decision again, and the session's staging window must still be
+// open. The token's pinned session and declared hash must match the
+// session's recorded facts — a token replayed against another session
+// refuses.
+func (t *Transfers) RedeemWritePresign(ctx context.Context, token string, session objectmodel.TransferID, part int32, size int64) (objectmodel.PresignedURL, error) {
+	s := t.service
+	sec, err := secured(ctx)
+	if err != nil {
+		return objectmodel.PresignedURL{}, err
+	}
+	_, provider, store, authority, err := s.live()
+	if err != nil {
+		return objectmodel.PresignedURL{}, err
+	}
+	transfer, err := s.loadSession(ctx, store, sec, session)
+	if err != nil {
+		return objectmodel.PresignedURL{}, err
+	}
+	if transfer.State != objectmodel.TransferStaging {
+		return objectmodel.PresignedURL{}, faults.New(faults.CategoryValidation, codeSessionState, detailSessionState)
+	}
+	if s.now().After(transfer.StagingExpiresAt) {
+		return objectmodel.PresignedURL{}, faults.New(faults.CategoryValidation, codeTransferExpired, detailTransferExpired)
+	}
+	expect := PresignClaim{
+		Object: transfer.Object, Version: 1, Operation: PresignWritePart, Audience: PresignAudience,
+		Session: session, DeclaredHash: transfer.DeclaredHash,
+	}
+	expires, err := authority.Verify(token, expect)
+	if err != nil {
+		return objectmodel.PresignedURL{}, err
+	}
+	if _, err := s.decide(ctx, sec, identity.ActionObjectWrite, identity.Resource{
+		Shape: identity.ResourceOwnerClass, Tenant: sec.Tenant(), Owner: ownerFor(sec, transfer.Owner), Value: string(transfer.Kind),
+	}); err != nil {
+		return objectmodel.PresignedURL{}, err
+	}
+	presigner, ok := provider.(objectmodel.Presigner)
+	if !ok {
+		return objectmodel.PresignedURL{}, faults.New(faults.CategoryConfiguration, codeProviderConfig, detailProviderConfig)
+	}
+	ttl := s.settings.PresignTTL
+	if remaining := time.Until(expires); remaining > 0 && remaining < ttl {
+		ttl = remaining
+	}
+	stagingKey := stagingKeyOf(transfer.Tenant, session)
+	if part >= 1 {
+		if transfer.ProviderUploadID == "" {
+			return objectmodel.PresignedURL{}, faults.New(faults.CategoryValidation, codeUploadRange, detailUploadRange)
+		}
+		handle := objectmodel.MultipartHandle{Key: stagingKey, UploadID: transfer.ProviderUploadID}
+		return presigner.PresignUploadPart(ctx, handle, part, size, ttl)
+	}
+	if part != 0 {
+		return objectmodel.PresignedURL{}, faults.New(faults.CategoryValidation, codeUploadRange, detailUploadRange)
+	}
+	return presigner.PresignPut(ctx, stagingKey, size, ttl)
 }
 
 // AbortUpload abandons one session: the provider upload aborts, staging

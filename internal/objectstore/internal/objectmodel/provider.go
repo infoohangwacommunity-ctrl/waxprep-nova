@@ -83,6 +83,11 @@ type Presigner interface {
 
 	// PresignPut signs one whole-object write URL.
 	PresignPut(ctx context.Context, key string, size int64, ttl time.Duration) (PresignedURL, error)
+
+	// PresignUploadPart signs one part-write URL for an in-flight multipart
+	// upload: the holder must send exactly the declared part size with the
+	// signed headers, against the staged upload the capability named.
+	PresignUploadPart(ctx context.Context, upload MultipartHandle, number int32, size int64, ttl time.Duration) (PresignedURL, error)
 }
 
 // VersionInfo is one provider-held version of one key's bytes: the

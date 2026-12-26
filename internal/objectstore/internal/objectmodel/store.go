@@ -71,6 +71,10 @@ type Store interface {
 	// tables for the quota checks.
 	TenantUsage(ctx context.Context, tenant identity.TenantID) (TenantUsage, error)
 
+	// CountBlobs counts one tenant's blob rows — the dedup footprint —
+	// the footprint gauges' count input.
+	CountBlobs(ctx context.Context, tenant identity.TenantID) (int64, error)
+
 	// InsertObject creates one object record with its first version and
 	// bindings in one transaction.
 	InsertObject(ctx context.Context, r persistence.Runner, object ObjectRecord, version ObjectVersion, bindings []Attachment) (ObjectRecord, error)

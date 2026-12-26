@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
@@ -58,6 +59,11 @@ func (s *Service) RunAuditPass(ctx context.Context, tenant identity.TenantID, li
 	if err != nil {
 		return 0, err
 	}
+	// The configured rate bounds what fraction of the batch the pass
+	// verifies — the store's oldest-verified-first ordering is the age
+	// weighting, the rate the reduction. The reconcile pass applies no
+	// rate: it is a consistency walk, not a verification sample.
+	candidates = auditSample(candidates, s.settings.AuditSampleRate)
 	checked := 0
 	for _, ref := range candidates {
 		blob, err := store.Blob(ctx, ref)
@@ -144,6 +150,16 @@ func (s *Service) RunReconcilePass(ctx context.Context, tenant identity.TenantID
 	if err != nil {
 		return 0, err
 	}
+	// The footprint gauges ride the reconcile pass — the one pass that
+	// already walks the metadata: the counts and the headroom ratio record
+	// per pass, and a read failure logs loudly without failing the sweep.
+	usage, err := store.TenantUsage(ctx, tenant)
+	if err == nil {
+		blobs, countErr := store.CountBlobs(ctx, tenant)
+		if countErr == nil {
+			s.meter.recordFootprint(ctx, usage, blobs, s.settings.Quotas)
+		}
+	}
 	now := s.now()
 	reaped := 0
 	// Invariant (a): expired staging sessions. The bytes were never data:
@@ -196,6 +212,8 @@ func (s *Service) RunReconcilePass(ctx context.Context, tenant identity.TenantID
 			return reaped, err
 		}
 		if citations != blob.RefCount {
+			s.meter.recordDrift(ctx)
+			s.logger.Warn(ctx, eventDrift)
 			return reaped, faults.New(faults.CategoryInternal, codeRefcountDrift, detailRefcountDrift)
 		}
 		if _, err := provider.Head(ctx, blob.ProviderKey); err != nil {
@@ -306,4 +324,23 @@ func (s *Service) repairFromVersions(ctx context.Context, keys *crypt.KeySet, pr
 		return true, nil
 	}
 	return false, nil
+}
+
+// auditSample cuts the oldest-verified-first candidate list to the
+// configured fraction: the store's ordering is the age weighting, the rate
+// bounds how much of the batch the pass verifies, and at least one
+// candidate is always checked when any exist — a rate that rounds to zero
+// on a small batch is not a skipped audit.
+func auditSample(candidates []objectmodel.BlobRef, rate float64) []objectmodel.BlobRef {
+	if len(candidates) == 0 || rate >= 1 {
+		return candidates
+	}
+	count := int(math.Ceil(rate * float64(len(candidates))))
+	if count < 1 {
+		count = 1
+	}
+	if count > len(candidates) {
+		count = len(candidates)
+	}
+	return candidates[:count]
 }

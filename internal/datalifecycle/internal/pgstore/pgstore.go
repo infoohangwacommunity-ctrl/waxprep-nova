@@ -186,6 +186,17 @@ SELECT event_id, tenant_id, object_id, seq, type, payload_version, payload,
     ORDER BY event_id ASC
     LIMIT $4
 `
+	sqlCountEvents = `
+SELECT count(*) FROM lifecycle_events WHERE tenant_id = $1
+`
+	sqlCountStaleDerivations = `
+SELECT count(DISTINCT e.object_id)
+    FROM lifecycle_events e
+    JOIN lineage_edges le ON le.tenant_id = e.tenant_id
+        AND le.derived_object_id = e.object_id
+        AND le.valid_to IS NULL
+    WHERE e.tenant_id = $1 AND e.type = 'derivation.invalidated'
+`
 	sqlInsertLineage = `
 INSERT INTO lineage_edges (
     id, tenant_id, derived_object_id, derived_version, input_object_id,
@@ -669,6 +680,54 @@ func (s *Store) EventsByType(ctx context.Context, tenant identity.TenantID, even
 		return nil, wrapStore(err)
 	}
 	return out, nil
+}
+
+// CountEvents counts one tenant's event rows — the log's depth. The log
+// answers service actors only, and a foreign tenant's question sees the
+// same nothing a missing row would show.
+func (s *Store) CountEvents(ctx context.Context, tenant identity.TenantID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	ctx, sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if tenant != sec.Tenant() {
+		return 0, wrongTenant()
+	}
+	var count int64
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlCountEvents, uuidArg(tenant)).Scan(&count)
+	})
+	if err != nil {
+		return 0, wrapStore(err)
+	}
+	return count, nil
+}
+
+// CountStaleDerivations counts the tenant's derived objects carrying an
+// invalidation event whose lineage edge is still live — the staleness
+// gauge's input, the Conformance metric.
+func (s *Store) CountStaleDerivations(ctx context.Context, tenant identity.TenantID) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	ctx, sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if tenant != sec.Tenant() {
+		return 0, wrongTenant()
+	}
+	var count int64
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		return r.QueryRow(ctx, sqlCountStaleDerivations, uuidArg(tenant)).Scan(&count)
+	})
+	if err != nil {
+		return 0, wrapStore(err)
+	}
+	return count, nil
 }
 
 // LatestSeq returns the object's last appended sequence number; zero for an

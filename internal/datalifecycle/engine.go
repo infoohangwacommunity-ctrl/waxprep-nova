@@ -3,6 +3,10 @@ package datalifecycle
 import (
 	"context"
 	"errors"
+	"time"
+
+	otelattribute "go.opentelemetry.io/otel/attribute"
+	otelmetric "go.opentelemetry.io/otel/metric"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle/internal/lifecyclemodel"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
@@ -28,10 +32,17 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 	}
 	now := s.now()
 	applied := 0
+	var oldest time.Time
 	err := s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
 		due, err := s.store.ClaimDueTransitions(ctx, r, tenant, limit)
 		if err != nil {
 			return err
+		}
+		if len(due) > 0 {
+			// The oldest due candidate's wait is the sweeper's lag: the
+			// due-scan is oldest-first, so the first candidate is the
+			// oldest.
+			oldest = due[0].EnteredAt
 		}
 		for _, record := range due {
 			// The sweep resolves the same policy the commit resolved:
@@ -80,11 +91,40 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 				return err
 			}
 			applied++
-			s.meter.transitionsApplied.Add(ctx, 1)
+			s.meter.transitionsApplied.Add(ctx, 1,
+				otelmetric.WithAttributes(otelattribute.String(attrFrom, string(record.State))),
+				otelmetric.WithAttributes(otelattribute.String(attrTo, string(target))))
 		}
 		return nil
 	})
+	// The sweeper's honesty gauges: the oldest due candidate's wait is the
+	// lag, and the log's depth and the stale-derivation count ride the same
+	// pass. A read failure logs loudly without failing the sweep.
+	if err == nil {
+		s.recordSweepGauges(ctx, tenant, oldest)
+	}
 	return applied, err
+}
+
+// recordSweepGauges records the sweeper's honesty gauges after one pass:
+// the oldest due candidate's wait is the lag, the log's depth and the
+// stale-derivation count ride the same read. Read failures log loudly
+// without failing the sweep.
+func (s *Service) recordSweepGauges(ctx context.Context, tenant identity.TenantID, oldest time.Time) {
+	if !oldest.IsZero() {
+		lag := s.now().Sub(oldest)
+		s.meter.sweepLag.Record(ctx, lag.Seconds())
+	}
+	if depth, err := s.store.CountEvents(ctx, tenant); err == nil {
+		s.meter.eventLogDepth.Record(ctx, depth)
+	} else {
+		s.logger.Warn(ctx, eventDepthReadFailed)
+	}
+	if stale, err := s.store.CountStaleDerivations(ctx, tenant); err == nil {
+		s.meter.staleDerived.Record(ctx, stale)
+	} else {
+		s.logger.Warn(ctx, eventStaleReadFailed)
+	}
 }
 
 // RecordLineage is the producer's duty made mechanical: one derived

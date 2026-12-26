@@ -97,6 +97,16 @@ type Store interface {
 	// object: the invalidation fan-out's walk, valid_to still open.
 	LiveEdgesByInput(ctx context.Context, tenant identity.TenantID, input objectstore.ObjectID) ([]LineageRecord, error)
 
+	// CountEvents counts one tenant's event rows — the log's depth, the
+	// depth gauge's input.
+	CountEvents(ctx context.Context, tenant identity.TenantID) (int64, error)
+
+	// CountStaleDerivations counts the tenant's derived objects carrying an
+	// invalidation event whose lineage edge is still live: the staleness
+	// gauge's input. Zero before consumers exist means no consumers, not no
+	// staleness.
+	CountStaleDerivations(ctx context.Context, tenant identity.TenantID) (int64, error)
+
 	// EdgesByDerived returns one derived object's edges, live and closed:
 	// the recorded parentage with its history.
 	EdgesByDerived(ctx context.Context, tenant identity.TenantID, derived objectstore.ObjectID) ([]LineageRecord, error)

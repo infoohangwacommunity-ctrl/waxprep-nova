@@ -76,6 +76,7 @@ const (
 	detailTransitionInvalid   = "the reverse transition is not one the restore surface may perform"
 	detailKindInvalid         = "the kind declaration does not carry the registry's required shape"
 	detailMetadataInvalid     = "the metadata document does not satisfy the kind's declared schema"
+	detailWritePresignHash    = "the write capability requires the session's declared hash"
 	detailKeyResolution       = "the objectstore key material could not be resolved from the vault"
 	detailCredentialBad       = "the storage credential material is not in the expected form"
 	detailStartState          = "the objectstore service is in the wrong start state"
@@ -106,6 +107,9 @@ const (
 	metricBlobCount        = "waxprep_objectstore_blob_count"
 	metricQuotaRefusals    = "waxprep_objectstore_quota_refusals"
 	metricRestores         = "waxprep_objectstore_restores"
+	metricObjectCount      = "waxprep_objectstore_object_count"
+	metricVersionsCount    = "waxprep_objectstore_versions_count"
+	metricQuotaHeadroom    = "waxprep_objectstore_quota_headroom_ratio"
 
 	attrOutcome  = "outcome"
 	attrCheck    = "check"

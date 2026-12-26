@@ -62,6 +62,7 @@ type Settings struct {
 	PresignTTL             time.Duration
 	StagingTTL             time.Duration
 	Quotas                 QuotaSettings
+	AuditSampleRate        float64
 }
 
 // Validate proves the settings internally consistent: provider-block
@@ -92,6 +93,11 @@ func (s Settings) Validate() error {
 		return faults.New(faults.CategoryConfiguration, codeProviderConfig, detailProviderConfig)
 	}
 	if s.Quotas.MaxBytes <= 0 || s.Quotas.MaxObjects <= 0 || s.Quotas.MaxVersionsPerObject <= 0 {
+		return faults.New(faults.CategoryConfiguration, codeProviderConfig, detailProviderConfig)
+	}
+	// The audit sample rate is the open-closed (0, 1]: zero would silently
+	// disable verification.
+	if s.AuditSampleRate <= 0 || s.AuditSampleRate > 1 {
 		return faults.New(faults.CategoryConfiguration, codeProviderConfig, detailProviderConfig)
 	}
 	return nil

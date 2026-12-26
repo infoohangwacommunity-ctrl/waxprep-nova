@@ -84,7 +84,7 @@ func (f *fixture) buildKind(slug string) objectmodel.KindRecord {
 	return objectmodel.KindRecord{
 		ID:             objectmodel.NewKindID(),
 		Kind:           objectmodel.KindSlug(slug),
-		MetadataSchema: []byte(`{"fields":{}}`),
+		MetadataSchema: []byte(`{"v":1,"fields":{"topic":"string"}}`),
 		MaxSizeBytes:   4096,
 		MediaFamilies:  []objectmodel.MediaFamily{objectmodel.MediaText},
 		RetentionClass: objectmodel.ClassStandard,

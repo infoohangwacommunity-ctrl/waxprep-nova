@@ -114,6 +114,7 @@ const (
 	envNameStorageQuotaMaxBytes      = "WAXPREP_STORAGE_QUOTA_MAX_BYTES"
 	envNameStorageQuotaMaxObjects    = "WAXPREP_STORAGE_QUOTA_MAX_OBJECTS"
 	envNameStorageQuotaMaxVersions   = "WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT"
+	envNameStorageAuditSampleRate    = "WAXPREP_STORAGE_AUDIT_SAMPLE_RATE"
 
 	envNameLifecycleSweepInterval     = "WAXPREP_LIFECYCLE_SWEEP_INTERVAL"
 	envNameLifecycleSweepBatch        = "WAXPREP_LIFECYCLE_SWEEP_BATCH"
@@ -296,6 +297,12 @@ const (
 	defaultStorageQuotaMaxVersions = 50
 	minStorageQuotaMaxVersions     = 1
 	maxStorageQuotaMaxVersions     = 10000
+
+	// The audit sample rate defaults to auditing every candidate the batch
+	// claims: sampling is a deliberate opt-in reduction, never a silent
+	// behavior change on upgrade. The bounds are the open-closed (0, 1]:
+	// zero would silently disable verification.
+	defaultStorageAuditSampleRate = 1.0
 )
 
 // The data-lifecycle section's safe defaults and bounds, Stage 08: the
@@ -323,6 +330,14 @@ const (
 	minLifecycleStagingGrace     = 5 * time.Minute
 	defaultLifecycleStagingGrace = 30 * time.Minute
 	maxLifecycleStagingGrace     = 24 * time.Hour
+
+	// transientRetentionFloor mirrors the datalifecycle's own
+	// retention-class floor for the transient class: the reaping grace
+	// must cover it. Config cannot import the datalifecycle (the cycle
+	// runs datalifecycle → objectstore → secrets → config), so the value
+	// is mirrored deliberately and pinned behaviorally by the
+	// datalifecycle suite's cross-check.
+	transientRetentionFloor = 10 * time.Minute
 
 	defaultLifecycleDrillInterval = 168 * time.Hour
 	maxLifecycleDrillInterval     = 720 * time.Hour
@@ -522,6 +537,7 @@ func newBuilder() *builder {
 				QuotaMaxBytes:             defaultStorageQuotaMaxBytes,
 				QuotaMaxObjects:           defaultStorageQuotaMaxObjects,
 				QuotaMaxVersionsPerObject: defaultStorageQuotaMaxVersions,
+				AuditSampleRate:           defaultStorageAuditSampleRate,
 			},
 			dataLifecycle: DataLifecycle{
 				SweepInterval:         defaultLifecycleSweepInterval,
@@ -673,6 +689,8 @@ func (b *builder) apply(key, value string) error {
 		return b.applyInt64Setting(envNameStorageQuotaMaxObjects, value, minStorageQuotaMaxObjects, maxStorageQuotaMaxObjects, &b.cfg.storage.QuotaMaxObjects)
 	case envNameStorageQuotaMaxVersions:
 		return b.applyInt64Setting(envNameStorageQuotaMaxVersions, value, minStorageQuotaMaxVersions, maxStorageQuotaMaxVersions, &b.cfg.storage.QuotaMaxVersionsPerObject)
+	case envNameStorageAuditSampleRate:
+		return b.applyAuditSampleRate(value)
 	case envNameLifecycleSweepInterval:
 		return b.applyDurationSetting(envNameLifecycleSweepInterval, value, maxLifecycleSweepInterval, &b.cfg.dataLifecycle.SweepInterval)
 	case envNameLifecycleSweepBatch:
@@ -747,6 +765,22 @@ func (b *builder) applySampleRatio(value string) error {
 		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameTelSample, fmt.Sprintf("must be a number within [%g, %g]", minSampleRatio, maxSampleRatio)))
 	}
 	b.cfg.telemetry.SampleRatio = ratio
+	return nil
+}
+
+// applyAuditSampleRate parses WAXPREP_STORAGE_AUDIT_SAMPLE_RATE and
+// enforces the open-closed (0, 1] range: zero would silently disable
+// verification, so the lower bound is exclusive. NaN is rejected
+// explicitly because it compares false against both bounds.
+func (b *builder) applyAuditSampleRate(value string) error {
+	rate, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return faults.Wrap(err, faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageAuditSampleRate, "must be a number"))
+	}
+	if math.IsNaN(rate) || rate <= 0 || rate > 1 {
+		return faults.New(faults.CategoryConfiguration, codeInvalidValue, settingDetail(envNameStorageAuditSampleRate, fmt.Sprintf("must be a number within (%g, %g]", 0.0, 1.0)))
+	}
+	b.cfg.storage.AuditSampleRate = rate
 	return nil
 }
 
@@ -1109,6 +1143,14 @@ func (b *builder) validate() error {
 	case providerTokenMemory:
 		// The memory provider needs no block; production refuses the
 		// selection itself in the production rules below.
+	}
+	// The staging-grace floor rule: the reaping grace must cover the
+	// transient retention class's floor, because the reaper must not reap a
+	// session whose class floor still binds it — floors bind everyone. The
+	// mirrored constant is pinned behaviorally by the datalifecycle suite.
+	if b.cfg.dataLifecycle.StagingGrace < transientRetentionFloor {
+		return faults.New(faults.CategoryConfiguration, codeInvalidCombination,
+			settingDetail(envNameLifecycleStagingGrace, "must be at least the transient retention class floor of "+transientRetentionFloor.String()+"; floors bind everyone"))
 	}
 	if b.cfg.env != EnvironmentProduction {
 		return nil

@@ -393,6 +393,7 @@ func testSettings() Settings {
 			MaxObjects:           100,
 			MaxVersionsPerObject: 10,
 		},
+		AuditSampleRate: 1,
 	}
 }
 

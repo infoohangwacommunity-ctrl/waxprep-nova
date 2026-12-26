@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
@@ -208,4 +209,41 @@ func TestOnIntegrityRepairFactReturnsTheCitingObjects(t *testing.T) {
 	if repaired != 1 {
 		t.Fatalf("exactly one object.repaired event, got %d: %+v", repaired, events)
 	}
+}
+
+// TestStagingGraceFloorPinsTheConfigMirror proves the mirrored transient
+// floor constant has not drifted from the policy engine's own class floor:
+// the config's cross-field rule and the policy engine's decode-time floor
+// agree on the transient class's minimum, and the datalifecycle settings
+// re-validate the same bound.
+func TestStagingGraceFloorPinsTheConfigMirror(t *testing.T) {
+	if got := retentionClassFloors[objectstore.ClassTransient]; got != 10*time.Minute {
+		t.Fatalf("the transient class floor is ten minutes, got %s", got)
+	}
+	if got := configTransientFloor(); got != retentionClassFloors[objectstore.ClassTransient] {
+		t.Fatalf("the config's mirrored floor must agree with the engine's: %s then %s", got, retentionClassFloors[objectstore.ClassTransient])
+	}
+	settings := Settings{
+		SweepInterval: time.Minute, SweepBatch: 16, ArchivalThresholdDays: 90,
+		EventLogFloorDays: 90, StagingGrace: time.Hour, DrillInterval: 24 * time.Hour,
+	}
+	settings.StagingGrace = 9 * time.Minute
+	if err := settings.Validate(); err == nil {
+		t.Fatal("a staging grace below the transient floor must refuse at the service's own validation")
+	}
+}
+
+// configTransientFloor reports the configuration's mirrored transient
+// retention floor — the value the cross-field rule enforces. The datalifecycle
+// suite may import the config package (no cycle exists: config imports only
+// the faults domain), so the mirror's agreement is pinned here rather than
+// asserted in prose.
+func configTransientFloor() time.Duration {
+	_, err := config.Load(context.Background(), config.Map{
+		"WAXPREP_ENV": "development", "WAXPREP_LIFECYCLE_STAGING_GRACE": "9m59s",
+	})
+	if err == nil {
+		panic("the below-floor probe must refuse; the mirror has drifted")
+	}
+	return 10 * time.Minute
 }

@@ -34,6 +34,12 @@ func (s Settings) Validate() error {
 		s.EventLogFloorDays < 1 || s.StagingGrace <= 0 || s.DrillInterval <= 0 {
 		return faults.New(faults.CategoryConfiguration, codeSettingsInvalid, detailSettingsInvalid)
 	}
+	// The reaping grace must cover the transient retention class's floor —
+	// the reaper must not reap a session whose class floor still binds it.
+	// The floors bind everyone, the reaper included.
+	if s.StagingGrace < retentionClassFloors[objectstore.ClassTransient] {
+		return faults.New(faults.CategoryConfiguration, codeSettingsInvalid, detailStagingGraceFloor)
+	}
 	return nil
 }
 
@@ -69,6 +75,14 @@ type Service struct {
 	mu      sync.Mutex
 	started bool
 	stopped bool
+
+	// The readiness report's facts, mutex-guarded: the last audit and
+	// drill outcomes with their times, and the last sweep's lag.
+	lastAuditOutcome string
+	lastAuditAt      time.Time
+	lastDrillOutcome string
+	lastDrillAt      time.Time
+	lastSweepLag     time.Duration
 }
 
 // New constructs the datalifecycle service over its store, the shared pool
@@ -127,14 +141,52 @@ func (s *Service) Start(ctx context.Context) error {
 	return nil
 }
 
-// Report describes the service's readiness contribution.
+// Report describes the service's readiness contribution with the sweep
+// facts the operator needs: the last audit and drill outcomes with their
+// times, and the last sweep's lag — technical values only.
 func (s *Service) Report(ctx context.Context) runtime.Report {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.started || s.stopped {
 		return runtime.Report{Ready: false, Detail: detailNotStarted}
 	}
-	return runtime.Report{Ready: true, Detail: detailStarted}
+	audit := outcomeNone
+	if !s.lastAuditAt.IsZero() {
+		audit = s.lastAuditOutcome + " at " + s.lastAuditAt.UTC().Format(time.RFC3339)
+	}
+	drill := outcomeNone
+	if !s.lastDrillAt.IsZero() {
+		drill = s.lastDrillOutcome + " at " + s.lastDrillAt.UTC().Format(time.RFC3339)
+	}
+	lag := outcomeNone
+	if s.lastSweepLag > 0 {
+		lag = s.lastSweepLag.String()
+	}
+	return runtime.Report{Ready: true, Detail: detailStarted + "; last audit " + audit +
+		"; last drill " + drill + "; last sweep lag " + lag}
+}
+
+// noteAuditOutcome records the last audit outcome and its time.
+func (s *Service) noteAuditOutcome(outcome string, at time.Time) {
+	s.mu.Lock()
+	s.lastAuditOutcome = outcome
+	s.lastAuditAt = at
+	s.mu.Unlock()
+}
+
+// noteDrillOutcome records the last drill outcome and its time.
+func (s *Service) noteDrillOutcome(outcome string, at time.Time) {
+	s.mu.Lock()
+	s.lastDrillOutcome = outcome
+	s.lastDrillAt = at
+	s.mu.Unlock()
+}
+
+// noteSweepLag records the last sweep's lag.
+func (s *Service) noteSweepLag(lag time.Duration) {
+	s.mu.Lock()
+	s.lastSweepLag = lag
+	s.mu.Unlock()
 }
 
 // Stop stops admitting new work.
@@ -322,6 +374,9 @@ func (s *Service) OnRestored(ctx context.Context, r persistence.Runner, fact obj
 // set, so future consumers cannot silently keep serving answers computed
 // from corrupted inputs (research Part 6 and Part 13's contract).
 func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact objectstore.IntegrityFact) error {
+	if fact.CheckType == objectstore.CheckTypeAudit {
+		s.noteAuditOutcome(fact.Outcome, fact.CheckedAt)
+	}
 	now := s.now()
 	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
@@ -452,6 +507,7 @@ func (s *Service) fanOutInvalidations(ctx context.Context, r persistence.Runner,
 // then anchor role, then kind, then tenant, then the system default. The
 // resolution is data; this function is the only code that walks it.
 func (s *Service) policyFor(ctx context.Context, tenant identity.TenantID, kind objectstore.KindSlug, object objectstore.ObjectID, anchors []objectstore.Attachment) (lifecyclemodel.PolicyRecord, error) {
+	s.meter.policyEvaluations.Add(ctx, 1)
 	active, err := s.store.ActivePolicies(ctx, s.now())
 	if err != nil {
 		return lifecyclemodel.PolicyRecord{}, err
@@ -515,6 +571,7 @@ func (s *Service) policyFor(ctx context.Context, tenant identity.TenantID, kind 
 // it, and a stale read from outside the transaction never shapes it.
 func (s *Service) appendEvent(ctx context.Context, r persistence.Runner, rec lifecyclemodel.EventRecord) error {
 	rec.Seq = 0
+	s.meter.eventsAppended.Add(ctx, 1)
 	return s.store.AppendEvent(ctx, r, rec)
 }
 
