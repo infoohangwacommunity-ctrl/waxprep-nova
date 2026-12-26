@@ -2,6 +2,7 @@ package datalifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle/internal/lifecyclemodel"
@@ -80,42 +81,89 @@ func (s *Service) RunRestoreDrill(ctx context.Context, tenant identity.TenantID,
 		return RecoveryOutcomeSummary{}, err
 	}
 	now := s.now()
-	manifest := make([]byte, 0, 1024)
+	// The manifest is the drill's own evidence document: the sampled
+	// object versions with each sample's outcome. The record's own columns
+	// carry the start, the finish and the outcome; the document carries the
+	// sampled evidence set — never a duplicate of the columns, because a
+	// second home for a fact is drift surface for zero evidence value.
+	entries := make([]drillSample, 0, len(objects))
 	verified := 0
 	for _, summary := range objects {
-		stream, _, err := s.objects.Read(ctx, summary.Ref, objectstore.RangeSpec{}, objectstore.VerifyFull)
+		entry := drillSample{Object: summary.Ref.Object.String(), Version: int(summary.Ref.Version)}
+		stream, stat, err := s.objects.Read(ctx, summary.Ref, objectstore.RangeSpec{}, objectstore.VerifyFull)
 		if err != nil {
+			entry.Outcome = objectstore.OutcomeFailed
+			entries = append(entries, entry)
 			continue
 		}
 		if err := stream.Close(); err != nil {
+			entry.Outcome = objectstore.OutcomeFailed
+			entries = append(entries, entry)
 			continue
 		}
+		entry.Hash = stat.Blob.Hash.String()
+		entry.Outcome = objectstore.OutcomePassed
+		entries = append(entries, entry)
 		verified++
-		manifest = append(manifest, []byte(summary.Ref.Object.String()+"\n")...)
 	}
 	outcome := lifecyclemodel.OutcomeSucceeded
 	if len(objects) > 0 && verified < len(objects) {
 		outcome = lifecyclemodel.OutcomeFailed
 	}
+	manifest, err := json.Marshal(drillManifest{Version: drillManifestVersion, Sampled: entries})
+	if err != nil {
+		return RecoveryOutcomeSummary{}, err
+	}
+	var recordID lifecyclemodel.RecoveryID
 	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
 		inserted, err := s.store.InsertRecoveryRecord(ctx, r, lifecyclemodel.RecoveryRecord{
 			ID: lifecyclemodel.NewRecoveryID(), ManifestKind: lifecyclemodel.ManifestDrill,
-			Manifest: manifest, StartedAt: now,
+			Manifest: manifest, StartedAt: now, Outcome: lifecyclemodel.OutcomeRunning,
 		})
 		if err != nil {
 			return err
 		}
-		return s.store.FinishRecoveryRecord(ctx, r, inserted.ID, outcome, s.now(), "")
+		recordID = inserted.ID
+		// The finished row is the evidence document's home: the reference is
+		// the row's own identifier, the drill-log scheme the record's own.
+		return s.store.FinishRecoveryRecord(ctx, r, inserted.ID, outcome, s.now(),
+			drillEvidenceScheme+inserted.ID.String())
 	})
 	if err != nil {
 		return RecoveryOutcomeSummary{}, err
 	}
-	return RecoveryOutcomeSummary{Sampled: len(objects), Verified: verified, Outcome: string(outcome)}, nil
+	return RecoveryOutcomeSummary{Record: recordID, Sampled: len(objects), Verified: verified, Outcome: string(outcome)}, nil
 }
 
-// RecoveryOutcomeSummary is the drill's report.
+// RecoveryOutcomeSummary is the drill's report: the recovery record's
+// identifier, the sample counts and the outcome token.
 type RecoveryOutcomeSummary struct {
+	Record   lifecyclemodel.RecoveryID
 	Sampled  int
 	Verified int
 	Outcome  string
 }
+
+// drillManifest is the restore drill's evidence document (version 1): the
+// sampled object versions with each sample's outcome. The manifest is a
+// serialized technical document — identifiers, version numbers, content
+// addresses and outcome tokens, never content.
+type drillManifest struct {
+	Version int           `json:"v"`
+	Sampled []drillSample `json:"sampled"`
+}
+
+// drillSample is one sampled object's drill outcome.
+type drillSample struct {
+	Object  string `json:"object"`
+	Version int    `json:"version"`
+	Hash    string `json:"hash,omitempty"`
+	Outcome string `json:"outcome"`
+}
+
+// The drill document's version gate and the evidence scheme, named once so
+// the encoder, the manifest and the record's evidence reference agree.
+const (
+	drillManifestVersion = 1
+	drillEvidenceScheme  = "drill-log://"
+)

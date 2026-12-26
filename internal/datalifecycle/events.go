@@ -25,6 +25,21 @@ type commitEventPayload struct {
 	Rule    string `json:"policy"`
 }
 
+// versionEventPayload is the object.version.added payload (version 1):
+// the appended version's own facts, with the correction pointer present
+// exactly when the append is a correction naming the version it corrects.
+type versionEventPayload struct {
+	Version  int    `json:"v"`
+	Object   string `json:"object"`
+	Number   int    `json:"version"`
+	Kind     string `json:"kind"`
+	Hash     string `json:"hash"`
+	Size     int64  `json:"size"`
+	Reason   string `json:"reason"`
+	Corrects int    `json:"corrects_version,omitempty"`
+	Rule     string `json:"policy"`
+}
+
 // anchorEventPayload is the attachment.bound payload (version 1).
 type anchorEventPayload struct {
 	Version    string `json:"v"`
@@ -55,9 +70,11 @@ type integrityEventPayload struct {
 	Check   string `json:"check"`
 }
 
-// quarantineEventPayload is the object.quarantined payload (version 1).
+// quarantineEventPayload is the object.quarantined payload (version 1):
+// the quarantined object and the failed blob's content address.
 type quarantineEventPayload struct {
 	Version int    `json:"v"`
+	Object  string `json:"object"`
 	Hash    string `json:"hash"`
 }
 
@@ -87,6 +104,16 @@ func commitPayload(fact objectstore.CommitFact) []byte {
 		Version: 1, Object: fact.Object.String(), Number: fact.Version,
 		Kind: string(fact.Kind), Hash: fact.Blob.Hash.String(), Size: fact.Size,
 		Reason: string(fact.Reason), Rule: systemDefaultRule,
+	})
+	return raw
+}
+
+// versionPayload renders the object.version.added payload.
+func versionPayload(fact objectstore.CommitFact) []byte {
+	raw, _ := json.Marshal(versionEventPayload{
+		Version: 1, Object: fact.Object.String(), Number: fact.Version,
+		Kind: string(fact.Kind), Hash: fact.Blob.Hash.String(), Size: fact.Size,
+		Reason: string(fact.Reason), Corrects: fact.Corrects, Rule: systemDefaultRule,
 	})
 	return raw
 }
@@ -123,9 +150,12 @@ func integrityPayload(fact objectstore.IntegrityFact) []byte {
 	return raw
 }
 
-// quarantinePayload renders the object.quarantined payload.
-func quarantinePayload(fact objectstore.IntegrityFact) []byte {
-	raw, _ := json.Marshal(quarantineEventPayload{Version: 1, Hash: fact.Blob.Hash.String()})
+// quarantinePayload renders the object.quarantined payload for one citing
+// object of the failed blob.
+func quarantinePayload(fact objectstore.IntegrityFact, object objectstore.ObjectID) []byte {
+	raw, _ := json.Marshal(quarantineEventPayload{
+		Version: 1, Object: object.String(), Hash: fact.Blob.Hash.String(),
+	})
 	return raw
 }
 

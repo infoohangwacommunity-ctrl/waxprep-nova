@@ -2,6 +2,7 @@ package datalifecycle
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -136,9 +137,13 @@ func (s *Service) Stop(ctx context.Context) error {
 }
 
 // OnCommit is the objectstore's lifecycle seam: it applies the kind's
-// default policy, records the initial lifecycle record and appends the
-// object.committed and attachment.bound events — on the commit's own
-// Runner, so the facts and their records commit together or not at all.
+// default policy, records the lifecycle record and appends the events —
+// object.committed for the fresh object, object.version.added for every
+// appended version — on the commit's own Runner, so the facts and their
+// records commit together or not at all. A correction append additionally
+// fans one derivation.invalidated event per live lineage edge whose
+// input is the corrected object: the propagation contract's correction
+// leg, in the same transaction as the version it describes.
 func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objectstore.CommitFact) error {
 	policy, err := s.policyFor(ctx, fact.Tenant, fact.Kind, fact.Object, fact.Anchors)
 	if err != nil {
@@ -158,10 +163,16 @@ func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objec
 	}); err != nil {
 		return err
 	}
+	eventType := lifecyclemodel.EventObjectCommitted
+	payload := commitPayload(fact)
+	if fact.Version > 1 {
+		eventType = lifecyclemodel.EventObjectVersionAdded
+		payload = versionPayload(fact)
+	}
 	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
 		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: fact.Object,
-		Type: lifecyclemodel.EventObjectCommitted, PayloadVersion: 1,
-		Payload: commitPayload(fact), OccurredAt: now, RecordedAt: now,
+		Type: eventType, PayloadVersion: 1,
+		Payload: payload, OccurredAt: now, RecordedAt: now,
 		Correlation: fact.Correlation,
 	}); err != nil {
 		return err
@@ -182,6 +193,12 @@ func (s *Service) OnCommit(ctx context.Context, r persistence.Runner, fact objec
 		}
 	}
 	s.meter.uploadsCommitted.Add(ctx, 1)
+	if fact.Version > 1 && fact.Reason == objectstore.ReasonCorrect {
+		// The correction leg of the propagation contract: one invalidation
+		// per live edge whose input is the corrected object — the same
+		// Runner transaction as the version event above it.
+		return s.fanOutInvalidations(ctx, r, fact.Tenant, []objectstore.ObjectID{fact.Object}, now)
+	}
 	return nil
 }
 
@@ -208,9 +225,12 @@ func (s *Service) OnQuotaRefused(ctx context.Context, fact objectstore.QuotaFact
 }
 
 // OnIntegrity records one integrity outcome and — when the outcome is a
-// failure — runs the invalidation fan-out through the live lineage edges,
-// so future consumers cannot silently keep serving answers computed from
-// corrupted inputs (research Part 13's propagation contract).
+// failure — lands the quarantine on every citing object: each object's
+// state flips through the objectstore's fenced projection with its
+// lifecycle record and its own object.quarantined event, and the
+// propagation fan-out walks the live lineage edges of the same citing
+// set, so future consumers cannot silently keep serving answers computed
+// from corrupted inputs (research Part 6 and Part 13's contract).
 func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact objectstore.IntegrityFact) error {
 	now := s.now()
 	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
@@ -223,31 +243,54 @@ func (s *Service) OnIntegrity(ctx context.Context, r persistence.Runner, fact ob
 	if fact.Outcome == objectstore.OutcomePassed {
 		return nil
 	}
-	if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
-		ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant,
-		Type: lifecyclemodel.EventObjectQuarantined, PayloadVersion: 1,
-		Payload: quarantinePayload(fact), OccurredAt: fact.CheckedAt, RecordedAt: now,
-	}); err != nil {
-		return err
-	}
-	return s.invalidateInputs(ctx, r, fact.Tenant, fact.Blob, fact.CheckedAt)
-}
-
-// invalidateInputs appends one derivation.invalidated event per live edge
-// whose input is an object version citing the blob: the propagation
-// contract's mechanical fan-out, in the same transaction as the
-// quarantine.
-func (s *Service) invalidateInputs(ctx context.Context, r persistence.Runner, tenant identity.TenantID, blob objectstore.BlobRef, at time.Time) error {
-	// The versions citing the blob are the objectstore's rows; the edges
-	// are this package's. The citing set is the fan-out's seed — a
-	// decision-input read on its own transaction, so a concurrent version
-	// either makes it into this fan-out or waits for the next integrity
-	// fact: the propagation contract's at-least-once shape.
-	citing, err := s.objects.ObjectsCitingBlob(ctx, blob)
+	citing, err := s.objects.ObjectsCitingBlob(ctx, fact.Blob)
 	if err != nil {
 		return err
 	}
-	return s.fanOutInvalidations(ctx, r, tenant, citing, at)
+	return s.quarantineCitingObjects(ctx, r, fact, citing)
+}
+
+// quarantineCitingObjects walks the failed blob's citing objects: each
+// object not already quarantined flips through the objectstore's fenced
+// state projection (a concurrent transition wins, the fence absorbs the
+// loser — the sweep's own tolerance), carries one lifecycle record with
+// the integrity trigger naming the check, and one object.quarantined event
+// naming the object; then the propagation fan-out walks the live lineage
+// edges of the same citing set. All of it on the fact's own Runner: the
+// blob's quarantine, the objects' quarantine and the invalidations are
+// one transaction.
+func (s *Service) quarantineCitingObjects(ctx context.Context, r persistence.Runner, fact objectstore.IntegrityFact, citing []objectstore.ObjectID) error {
+	now := s.now()
+	for _, object := range citing {
+		stat, err := s.objects.Stat(ctx, objectstore.ObjectRef{Tenant: fact.Tenant, Object: object})
+		if err != nil {
+			continue // the sweep's orphan tolerance: at-least-once, not all-or-nothing
+		}
+		if stat.State == objectstore.ObjectQuarantined {
+			continue // already landed; the record and the event exist
+		}
+		if err := s.objects.SetState(ctx, r, fact.Tenant, object, stat.State, objectstore.ObjectQuarantined, fact.CheckedAt); err != nil {
+			if errors.Is(err, objectstore.ErrStateStale) {
+				continue
+			}
+			return err
+		}
+		if _, err := s.store.InsertLifecycleRecord(ctx, r, lifecyclemodel.LifecycleRecord{
+			ID: lifecyclemodel.NewLifecycleRecordID(), Tenant: fact.Tenant, Object: object,
+			State: objectstore.ObjectQuarantined, EnteredAt: fact.CheckedAt,
+			TriggerKind: lifecyclemodel.TriggerIntegrity, TriggerRef: fact.CheckType,
+		}); err != nil {
+			return err
+		}
+		if err := s.appendEvent(ctx, r, lifecyclemodel.EventRecord{
+			ID: lifecyclemodel.NewEventID(), Tenant: fact.Tenant, Object: object,
+			Type: lifecyclemodel.EventObjectQuarantined, PayloadVersion: 1,
+			Payload: quarantinePayload(fact, object), OccurredAt: fact.CheckedAt, RecordedAt: now,
+		}); err != nil {
+			return err
+		}
+	}
+	return s.fanOutInvalidations(ctx, r, fact.Tenant, citing, fact.CheckedAt)
 }
 
 // fanOutInvalidations is the fan-out's loop, seeded with the citing

@@ -32,6 +32,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -172,6 +173,7 @@ const (
 	maintenancePayloadEmpty   = "{}"
 	turnPayloadVersion        = 1
 	turnIDKeyPrefix           = "turn-"
+	sweepIDKeyPrefix          = "sweep-"
 	eventTurnHandedOff        = "scheduled turn handed off"
 	attrJobID                 = "job_id"
 	attrOccurrenceID          = "occurrence_id"
@@ -699,6 +701,18 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 		return fail(err)
 	}
 
+	// Stage 08 sweep kinds: the objectstore's audit and reconcile passes,
+	// the lifecycle sweep and the restore drill, registered before the
+	// engine freezes the registry. The registration reads the lifecycle
+	// settings' batch through the holder, so the holder's lifecycle
+	// configuration is assigned here — once, before any goroutine that
+	// could read it exists — and the write-once holder rule holds exactly
+	// as it did for the Stage 05 targets.
+	housekeeping.lifecycleCfg = datalifecycleSettings(cfg)
+	if err := registerStage08Kinds(registry, &housekeeping); err != nil {
+		return fail(err)
+	}
+
 	// 5g. Job engine: the claimer, workers, reaper and maintenance loop
 	// over the job store, with its own fixed meter scope. The engine is
 	// constructed owning nothing — its goroutines begin at Start — so
@@ -763,7 +777,6 @@ func compose(ctx context.Context, s Settings, b builders) (*App, error) {
 	}
 	housekeeping.securityBudget = cfg.Identity().EventRetention
 	housekeeping.storageCfg = objectstoreSettings(cfg)
-	housekeeping.lifecycleCfg = datalifecycleSettings(cfg)
 
 	// 5j. Attach order matches the runtime's Start order — health,
 	// persistence, identity, objectstore, jobs, scheduler; the pool was
@@ -1343,6 +1356,67 @@ func batchOf(run jobs.Run) int {
 	return 100
 }
 
+// sweepCadence pairs one registered sweep kind with the configured
+// cadence its period rides on.
+type sweepCadence struct {
+	kind     jobs.Kind
+	interval time.Duration
+}
+
+// sweepCadences maps the four registered sweep kinds to the cadences the
+// configuration owns: the three storage-and-lifecycle sweeps ride the
+// lifecycle sweep interval — the one sweep cadence the
+// WAXPREP_LIFECYCLE_* section defines, the objectstore owning no separate
+// audit or reconcile knob — and the restore drill rides its own drill
+// interval. An interval of zero or less schedules nothing: an unconfigured
+// sweep never runs.
+func sweepCadences(cfg datalifecycle.Settings) []sweepCadence {
+	return []sweepCadence{
+		{kind: kindAuditSweep, interval: cfg.SweepInterval},
+		{kind: kindReconcile, interval: cfg.SweepInterval},
+		{kind: kindLifecycle, interval: cfg.SweepInterval},
+		{kind: kindRestoreDrill, interval: cfg.DrillInterval},
+	}
+}
+
+// enqueueDueSweeps enqueues each sweep kind for the period its cadence
+// falls in. The idempotency key names the kind, the tenant and the period
+// boundary — the interval-truncated wall clock — so repeats inside one
+// period are absorbed, the next boundary mints the next job, and a
+// payload change mid-period is the engine's idempotency conflict,
+// answered as dispatched, the turn dispatcher's own rule. The effective
+// cadence is the maintenance interval coarsened to each kind's period,
+// which is the design the Stage 08 record names: the maintenance pass
+// carries the sweeps on their configured cadences.
+func enqueueDueSweeps(ctx context.Context, engine *jobs.Engine, cfg datalifecycle.Settings,
+	tenant identity.TenantID, now time.Time) error {
+	payload, err := json.Marshal(sweepPayload{Version: sweepPayloadVersion, Batch: cfg.SweepBatch})
+	if err != nil {
+		return err
+	}
+	for _, cadence := range sweepCadences(cfg) {
+		if cadence.interval <= 0 {
+			continue
+		}
+		period := now.UTC().Truncate(cadence.interval)
+		_, err := engine.Enqueue(ctx, jobs.EnqueueRequest{
+			Kind:           cadence.kind,
+			PayloadVersion: sweepPayloadVersion,
+			Payload:        payload,
+			RunAt:          period,
+			IdempotencyKey: sweepIDKeyPrefix + string(cadence.kind) + "-" +
+				tenant.String() + "-" + strconv.FormatInt(period.Unix(), 10),
+		})
+		if errors.Is(err, jobs.ErrIdempotencyConflict) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // maintenancePayload is the typed, deliberately empty payload of the
 // housekeeping job: the engine self-enqueues the record on a schedule and
 // the handler derives everything it does from its own wiring, so the
@@ -1457,6 +1531,14 @@ func runMaintenance(ctx context.Context, targets maintenanceTargets) jobs.Result
 		return jobs.Result{Fault: err}
 	}
 	if _, err := targets.service.RecalculateDueTimes(ctx); err != nil {
+		return jobs.Result{Fault: err}
+	}
+	// The Stage 08 sweep rides the maintenance pass: each configured kind
+	// is enqueued for the period the wall clock falls in, with the
+	// kind-tenant-period idempotency key absorbing the repeats. The
+	// wall-clock choice matches the prune-cutoff rule above.
+	if err := enqueueDueSweeps(ctx, targets.engine, targets.lifecycleCfg,
+		identity.PlatformTenantID, time.Now().UTC()); err != nil {
 		return jobs.Result{Fault: err}
 	}
 	return jobs.Result{Outcome: jobs.OutcomeDone}
