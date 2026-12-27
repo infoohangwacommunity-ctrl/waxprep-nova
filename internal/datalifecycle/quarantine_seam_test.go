@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle/internal/lifecyclemodel"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/objectstore"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/persistence"
@@ -306,4 +307,72 @@ func TestRunRestoreDrillRecordsItsEvidence(t *testing.T) {
 	if manifest.Version != 1 || len(manifest.Sampled) != 0 {
 		t.Fatalf("the manifest carries the empty sample set: %+v", manifest)
 	}
+}
+
+// TestSweepAppliesTieredArchivalWithoutFailingThePass proves the tier leg's
+// honesty arm on the memory driver: a tier:true policy's archival
+// transition flips the state to archived inside the sweep's transaction,
+// and the tier instruction — which the memory provider cannot honor —
+// skips loudly without failing the sweep (research Part 11: providers
+// without deep classes keep archival a state only).
+func TestSweepAppliesTieredArchivalWithoutFailingThePass(t *testing.T) {
+	f := newEngineFixture(t)
+	f.registerObjectKind(t)
+	// One kind-scoped policy whose single transition carries the tier
+	// action: the kind outranks the system default in the resolution
+	// order, so the sweep's evaluation is deterministic.
+	document := []byte(`{"v":1,"policy":"tiered-archival","states":{"on_commit":"active"},"transitions":[{"when":{"state":"active","age_days":730},"to":"archived","tier":true}],"retention":{"class":"standard","floor_days":90},"verify_reads":"full"}`)
+	policyID := f.insertPolicyDocument(t, document, quarantineKindSlug)
+	ref := f.uploadQuarantineObject(t, "tiered archival probe")
+	f.commit(t, func(ctx context.Context, r persistence.Runner) error {
+		return f.service.OnCommit(ctx, r, commitFact(ref.Object, nil))
+	})
+	// Force the object's record due with an age past the transition's rule.
+	f.commit(t, func(ctx context.Context, r persistence.Runner) error {
+		_, err := f.store.InsertLifecycleRecord(ctx, r, lifecyclemodel.LifecycleRecord{
+			ID: lifecyclemodel.NewLifecycleRecordID(), Tenant: identity.PlatformTenantID, Object: ref.Object,
+			State: objectstore.ObjectActive, EnteredAt: time.Now().UTC().Add(-800 * 24 * time.Hour),
+			TriggerKind: TriggerPolicy, TriggerRef: policyID.String(),
+			TriggerRule: systemDefaultRule, PolicyRef: policyID, PolicyVersion: 1,
+		})
+		return err
+	})
+	// The sweep applies the archival transition; the memory provider's
+	// capability refusal skips the tier instruction loudly.
+	applied, err := f.service.RunSweep(f.ctx, identity.PlatformTenantID, 16)
+	if err != nil {
+		t.Fatalf("the sweep must not fail on the tier capability refusal: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("exactly one transition applies, got %d", applied)
+	}
+	stat, err := f.objects.Stat(f.ctx, ref)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if stat.State != objectstore.ObjectArchived {
+		t.Fatalf("the object is archived, got %s", stat.State)
+	}
+}
+
+// insertPolicyDocument writes one document-carrying policy through the
+// store, the sweep's tier tests' construction seam.
+func (f *engineFixture) insertPolicyDocument(tb testing.TB, document []byte, kind objectstore.KindSlug) PolicyID {
+	tb.Helper()
+	rec := PolicyRecord{
+		PolicyID:      NewPolicyID(),
+		Version:       1,
+		AppliesShape:  AppliesKind,
+		AppliesValue:  string(kind),
+		Document:      document,
+		EffectiveFrom: time.Now().UTC().Add(-time.Hour),
+		State:         PolicyActive,
+		CreatedBy:     f.sec.Principal(),
+		CreatedAt:     time.Now().UTC(),
+	}
+	f.commit(tb, func(ctx context.Context, r persistence.Runner) error {
+		_, err := f.store.InsertPolicy(ctx, r, rec)
+		return err
+	})
+	return rec.PolicyID
 }

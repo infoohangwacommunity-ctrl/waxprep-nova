@@ -450,6 +450,49 @@ func newConfiguredService(tb testing.TB, settings Settings, overPostgreSQL bool)
 	return fixture
 }
 
+// newConfiguredServiceWithProvider builds the fixture over an injected
+// provider double — the tier and repair tests' construction seam.
+func newConfiguredServiceWithProvider(tb testing.TB, overPostgreSQL bool, provider objectmodel.Provider) (*serviceFixture, objectmodel.Provider) {
+	tb.Helper()
+	poolScope, serviceScope := testScopes(tb, createTestDatabase(tb))
+	pool := newTestPool(tb, poolScope)
+	clock := newMutableClock()
+	decider := &recordingDecider{policy: ownerRuleOrServiceGrant}
+	service, err := New(testSettings(), serviceScope, testLogger(tb), pool, decider,
+		metricnoop.NewMeterProvider().Meter(testMeterName), clock.Now)
+	if err != nil {
+		tb.Fatalf("construct service: %v", err)
+	}
+	service.buildProvider = func() (objectmodel.Provider, error) { return provider, nil }
+	var store objectmodel.Store
+	if overPostgreSQL {
+		pgStore, err := pgstore.New(pool)
+		if err != nil {
+			tb.Fatalf("construct postgres store: %v", err)
+		}
+		store = pgStore
+		service.buildStore = func(*persistence.Pool) (objectmodel.Store, error) { return pgStore, nil }
+	} else {
+		mem := memstore.New(clock.Now)
+		store = mem
+		service.buildStore = func(*persistence.Pool) (objectmodel.Store, error) { return mem, nil }
+	}
+	serviceSec, err := identity.NewServiceContext(identity.NewPrincipalID(), identity.PlatformTenantID)
+	if err != nil {
+		tb.Fatalf("service context: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		tb.Fatalf("start service: %v", err)
+	}
+	fixture := &serviceFixture{
+		service: service, store: store, provider: &countingProvider{Provider: provider}, pool: pool,
+		clock: clock, decider: decider, serviceSec: serviceSec,
+		student: identity.NewPrincipalID(),
+	}
+	fixture.registerKind(tb, testKindSlug, 0, nil)
+	return fixture, provider
+}
+
 // newTestService builds the fast-path fixture: the memory metadata store
 // over the base settings.
 func newTestService(tb testing.TB) *serviceFixture {

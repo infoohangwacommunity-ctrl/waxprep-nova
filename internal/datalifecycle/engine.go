@@ -33,6 +33,7 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 	now := s.now()
 	applied := 0
 	var oldest time.Time
+	var tiered []objectstore.ObjectID
 	err := s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
 		due, err := s.store.ClaimDueTransitions(ctx, r, tenant, limit)
 		if err != nil {
@@ -94,6 +95,15 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 			s.meter.transitionsApplied.Add(ctx, 1,
 				otelmetric.WithAttributes(otelattribute.String(attrFrom, string(record.State))),
 				otelmetric.WithAttributes(otelattribute.String(attrTo, string(target))))
+			// The tier action's candidates: the transitions whose fired
+			// policy leg carries tier:true. The byte-plane instruction
+			// executes after the transaction commits — the archived state
+			// is the primary fact, the storage class the provider-side
+			// consequence (research Part 11: providers without deep
+			// classes keep archival a state only).
+			if document.shouldTier(record.State, target) {
+				tiered = append(tiered, record.Object)
+			}
 		}
 		return nil
 	})
@@ -102,6 +112,16 @@ func (s *Service) RunSweep(ctx context.Context, tenant identity.TenantID, limit 
 	// pass. A read failure logs loudly without failing the sweep.
 	if err == nil {
 		s.recordSweepGauges(ctx, tenant, oldest)
+		// The tier instructions ride the sweep's own cadence: each
+		// archived-with-tier object's bytes move into the infrequent-
+		// access class through the provider's ETag-pinned transition.
+		// A provider without the capability keeps archival a state — the
+		// instruction is skipped loudly, never failing the sweep.
+		for _, object := range tiered {
+			if err := s.objects.TransitionBlobClass(ctx, tenant, object); err != nil {
+				s.logger.Warn(ctx, eventTierFailed)
+			}
+		}
 	}
 	return applied, err
 }

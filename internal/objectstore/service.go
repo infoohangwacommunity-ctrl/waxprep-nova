@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -598,6 +599,61 @@ func (s *Service) SetState(ctx context.Context, r persistence.Runner, tenant ide
 		return err
 	}
 	return store.SetObjectState(ctx, r, tenant, id, from, to, at)
+}
+
+// TransitionBlobClass moves one archived object's bytes into the
+// infrequent-access storage class through the provider's own
+// ETag-pinned class transition, executing the policy's tier action
+// (research Part 11: the sweeper instructs the provider). A provider
+// without the class-transition capability answers the configuration
+// fault — archival stays a state, exactly as the research records for
+// providers without deep classes. A metadata-only object (no blob on
+// its current version) has no bytes to tier and answers success.
+func (s *Service) TransitionBlobClass(ctx context.Context, tenant identity.TenantID, id objectmodel.ObjectID) error {
+	sec, err := secured(ctx)
+	if err != nil {
+		return err
+	}
+	if err := requireTenant(sec, tenant); err != nil {
+		return err
+	}
+	keys, provider, store, _, err := s.live()
+	if err != nil {
+		return err
+	}
+	_ = keys
+	if _, err := s.decide(ctx, sec, identity.ActionObjectManage,
+		identity.Resource{Shape: identity.ResourceTenant, Tenant: sec.Tenant()}); err != nil {
+		return err
+	}
+	version, err := store.CurrentVersion(ctx, sec.Tenant(), id)
+	if err != nil {
+		return err
+	}
+	if version.BlobHash.IsZero() {
+		// A metadata-only version has no bytes to tier.
+		return nil
+	}
+	ref := objectmodel.BlobRef{Tenant: sec.Tenant(), Algorithm: objectmodel.AlgorithmSHA256, Hash: version.BlobHash}
+	blob, err := store.Blob(ctx, ref)
+	if err != nil {
+		if errors.Is(err, objectmodel.ErrBlobNotFound) {
+			// The blob row is the content-address truth; its absence is
+			// the dangling case the reconcile pass quarantines. Nothing
+			// to tier.
+			return nil
+		}
+		return err
+	}
+	transitioner, ok := provider.(objectmodel.ClassTransitioner)
+	if !ok {
+		return faults.New(faults.CategoryConfiguration, codeProviderConfig, detailProviderConfig)
+	}
+	stat, err := provider.Head(ctx, blob.ProviderKey)
+	if err != nil {
+		return err
+	}
+	return transitioner.TransitionClass(ctx, blob.ProviderKey, objectmodel.StorageClassInfrequentAccess, stat.ETag)
 }
 
 // RestoreObject performs one audited reverse state transition on the

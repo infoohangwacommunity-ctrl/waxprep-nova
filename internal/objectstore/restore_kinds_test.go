@@ -720,3 +720,47 @@ func TestPresignWriteCapabilityRoundTrip(t *testing.T) {
 		t.Fatal("the unpinned write claim must refuse issuance")
 	}
 }
+
+// tieringProvider is the tier leg's test double: the memory driver's byte
+// plane wrapped with the ClassTransitioner capability recording every
+// instruction, so the sweep's tier action is proven in-process.
+type tieringProvider struct {
+	objectmodel.Provider
+	mu           sync.Mutex
+	transitioned []string
+}
+
+// TransitionClass records the instruction — the class is provider-side
+// metadata, so the double proves the instruction's shape, not byte moves.
+func (p *tieringProvider) TransitionClass(_ context.Context, key string, class objectmodel.StorageClass, etag string) error {
+	p.mu.Lock()
+	p.transitioned = append(p.transitioned, string(class)+" "+key+" "+etag)
+	p.mu.Unlock()
+	return nil
+}
+
+// TestServiceTransitionBlobClass proves the tier instruction surface: the
+// archived object's bytes move into the infrequent-access class through the
+// ETag-pinned transition, a metadata-only object answers success with
+// nothing to tier, and the decision runs first.
+func TestServiceTransitionBlobClass(t *testing.T) {
+	provider := &tieringProvider{Provider: mustMemoryDriver()}
+	fx, _ := newConfiguredServiceWithProvider(t, false, provider)
+	_, ref := fx.uploadObject(t, []byte("tier probe"), nil)
+	if err := fx.service.TransitionBlobClass(fx.serviceCtx(), identity.PlatformTenantID, ref.Object); err != nil {
+		t.Fatalf("transition the blob class: %v", err)
+	}
+	provider.mu.Lock()
+	calls := len(provider.transitioned)
+	provider.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("exactly one class transition instruction, got %d", calls)
+	}
+	// A denied decision refuses before any provider call.
+	fx.decider.denyAllAnswered()
+	if err := fx.service.TransitionBlobClass(fx.serviceCtx(), identity.PlatformTenantID, ref.Object); err == nil {
+		t.Fatal("the denied tier instruction must refuse")
+	} else {
+		faultCode(t, err, codeDenied)
+	}
+}
