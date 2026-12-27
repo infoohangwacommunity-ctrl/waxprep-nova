@@ -273,6 +273,15 @@ func TestFrequentStatementsUseTheirIndexesAtScale(t *testing.T) {
 	}
 	defer seeder.Close(context.Background())
 	firstObject, sharedInput := seedLifecycleScale(ctx, t, seeder)
+	// ANALYZE the seeded tables before any plan assertion: the planner's
+	// row estimates decide the plans, and autovacuum's own analyze timing
+	// is a race the suite must not depend on — the statistics are made
+	// deterministic here so the plan pins are evidence, never flakes.
+	for _, table := range []string{"lifecycle_records", "lifecycle_events", "lineage_edges"} {
+		if _, err := seeder.Exec(ctx, "ANALYZE "+table); err != nil {
+			t.Fatalf("analyze %s: %v", table, err)
+		}
+	}
 
 	store, err := New(pool)
 	if err != nil {

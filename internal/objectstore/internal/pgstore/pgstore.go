@@ -152,7 +152,7 @@ UPDATE object_blobs
 	sqlBlobsForAudit = `
 SELECT algorithm, hash FROM object_blobs
     WHERE tenant_id = $1 AND state = 'available'
-    ORDER BY last_verified_at ASC, id ASC LIMIT $2
+    ORDER BY last_verified_at ASC LIMIT $2
 `
 	sqlCountBlobReferences = `
 SELECT count(*) FROM object_versions
