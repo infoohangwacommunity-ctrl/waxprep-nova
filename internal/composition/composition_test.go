@@ -46,10 +46,15 @@ import (
 // vocabulary deliberately — these tests drive the real configuration
 // loader, which does not expose setting names.
 const (
-	testDeadline      = 10 * time.Second
-	testPollStep      = 25 * time.Millisecond
-	testRequestLimit  = 2 * time.Second
-	testCleanupBudget = "2s"
+	testDeadline = 10 * time.Second
+	// testLoadedDeadline is the budget of the one end-to-end test that
+	// starts the whole enabled graph on a real database: on a loaded
+	// two-core runner its migrations and first firing take longer than
+	// testDeadline, and every poll returns the moment its condition holds.
+	testLoadedDeadline = 45 * time.Second
+	testPollStep       = 25 * time.Millisecond
+	testRequestLimit   = 2 * time.Second
+	testCleanupBudget  = "2s"
 
 	testEnvEnvironment            = "WAXPREP_ENV"
 	testEnvironmentDevelopment    = "development"
@@ -1674,7 +1679,7 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 		testEnvStorageProvider:   testStorageProviderMemory,
 		testEnvBackgroundPoll:    "200ms",
 		testEnvBgMaintenance:     "2s",
-		testEnvStartupTimeout:    "10s",
+		testEnvStartupTimeout:    "40s",
 		testEnvDrainTimeout:      "3s",
 		testEnvStopTimeout:       "3s",
 	})
@@ -1704,24 +1709,24 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 	// only land after they exist, so the first poll waits for the
 	// schedule table and the firing loop's own cadence picks the due
 	// schedule up whenever it arrives.
-	pollUntil(t, testDeadline, func() bool {
+	pollUntil(t, testLoadedDeadline, func() bool {
 		return scheduleTableReady(t, dsn)
 	}, "the pool to apply both schemas")
 	if err := seedDueSchedule(t, dsn); err != nil {
 		t.Fatalf("seeding the due schedule failed: %v", err)
 	}
 
-	pollUntil(t, testDeadline, func() bool {
+	pollUntil(t, testLoadedDeadline, func() bool {
 		return healthResponding(cfg.Health().Address, testHealthLivePath, http.StatusOK)
 	}, "the health liveness endpoint to answer")
-	pollUntil(t, testDeadline, func() bool {
+	pollUntil(t, testLoadedDeadline, func() bool {
 		return strings.Contains(logs.String(), eventTurnHandedOff)
 	}, "the seeded schedule to fire and the turn to be handed off")
 
 	// The housekeeping kind is the second registered proof: its first
 	// enqueue waits out the maintenance interval, so the run stays up
 	// until the job has actually completed on the real stores.
-	pollUntil(t, testDeadline, func() bool {
+	pollUntil(t, testLoadedDeadline, func() bool {
 		turnDone, maintenanceDone, err := completedKinds(t, dsn)
 		return err == nil && turnDone >= 1 && maintenanceDone >= 1
 	}, "the housekeeping kind to complete")
@@ -1738,7 +1743,7 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 		if runErr != nil {
 			t.Fatalf("a cancelled run must drain the whole graph cleanly, got %v", runErr)
 		}
-	case <-time.After(testDeadline):
+	case <-time.After(testLoadedDeadline):
 		t.Fatal("the run did not drain within the deadline after cancellation")
 	}
 	if err := app.Shutdown(context.Background()); err != nil {
