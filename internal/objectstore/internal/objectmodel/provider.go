@@ -50,10 +50,11 @@ type Provider interface {
 
 	// DeleteIfUnreferenced removes one blob's bytes after the metadata
 	// layer proved no reference remains. This is the SPI's only destructive
-	// call: gated to exactly two call sites in the shipped code — the
-	// reconciliation sweeper's orphan reaping and the abort path of failed
-	// multipart sessions — both operating exclusively on bytes that never
-	// became objects (Part 10 of the Stage 08 research). On versioned
+	// call: gated to exactly three call sites in the shipped code — the
+	// reconciliation sweeper's expired-staging reaping, the post-commit
+	// staging reap and the abort path of failed multipart sessions — all
+	// three operating exclusively on bytes that never became objects
+	// (Part 10 of the Stage 08 research). On versioned
 	// endpoints the delete writes a delete marker: the current view stops
 	// serving the key and prior versions remain for the repair path.
 	DeleteIfUnreferenced(ctx context.Context, key string) error
