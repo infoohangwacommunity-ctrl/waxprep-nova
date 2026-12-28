@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 
@@ -1712,9 +1713,14 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 	pollUntil(t, testLoadedDeadline, func() bool {
 		return scheduleTableReady(t, dsn)
 	}, "the pool to apply both schemas")
-	if err := seedDueSchedule(t, dsn); err != nil {
-		t.Fatalf("seeding the due schedule failed: %v", err)
-	}
+	var seedErr error
+	pollUntil(t, testLoadedDeadline, func() bool {
+		seedErr = seedDueSchedule(t, dsn)
+		if seedErr != nil && !isDeadlock(seedErr) {
+			t.Fatalf("seeding the due schedule failed: %v", seedErr)
+		}
+		return seedErr == nil
+	}, "the due schedule to seed despite a migration deadlock")
 
 	pollUntil(t, testLoadedDeadline, func() bool {
 		return healthResponding(cfg.Health().Address, testHealthLivePath, http.StatusOK)
@@ -1794,6 +1800,14 @@ func seedDueSchedule(t *testing.T, dsn string) error {
 		return err
 	}
 	defer conn.Close(context.Background())
+	// The schedule and its single revision are one test transaction. If the
+	// concurrent scheduler migration deadlocks with the seed, a retry rolls
+	// the whole attempt back rather than leaving an orphan schedule.
+	tx, err := conn.BeginTx(context.Background(), pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -1805,7 +1819,7 @@ func seedDueSchedule(t *testing.T, dsn string) error {
 		`"Selectors":{"Months":null,"DaysOfMonth":null,"Weekdays":null,"Hours":null,"Minutes":null},` +
 		`"SetPosition":null,"Until":null,"Count":0}],` +
 		`"exclusions":null,"extras":null}`
-	_, err = conn.Exec(context.Background(), `
+	_, err = tx.Exec(context.Background(), `
                 INSERT INTO schedule_records
                         (id, owner, state, revision_number, next_due, fired_count,
                          skipped_count, created_at, updated_at)
@@ -1814,14 +1828,24 @@ func seedDueSchedule(t *testing.T, dsn string) error {
 	if err != nil {
 		return err
 	}
-	_, err = conn.Exec(context.Background(), `
+	_, err = tx.Exec(context.Background(), `
                 INSERT INTO schedule_revisions
                         (schedule_id, number, zone_name, rules_json, instruction,
                          missed_policy, overlap_policy, usefulness_interval, created_at)
                 VALUES ($1, 1, 'UTC', $2::jsonb, $3, 'run-once-late', 'skip',
                         86400000000000, $4)`,
 		id[:], rules, integrationInstruction, due)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(context.Background())
+}
+
+// isDeadlock identifies PostgreSQL's retryable deadlock SQLSTATE without
+// treating unrelated seeding errors as timing races.
+func isDeadlock(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 }
 
 // completedKinds counts the succeeded jobs of the two composition-registered

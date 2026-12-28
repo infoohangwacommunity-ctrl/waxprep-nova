@@ -199,6 +199,11 @@ func ownerQueries(ctx context.Context, t TB, factory func(t TB) StorePair, now f
 		t.Fatalf("create first: %v", err)
 	}
 	second, secondRevision := newFixture(t, now, 4)
+	// Make the ordering explicit before storing: changing the local struct
+	// afterwards cannot change the memory store's copy or the SQL row, and
+	// equal creation instants otherwise leave the result to the tie-breaker.
+	second.CreatedAt = first.CreatedAt.Add(time.Second)
+	second.UpdatedAt = second.CreatedAt
 	if err := pair.Primary.Create(ctx, second, secondRevision); err != nil {
 		t.Fatalf("create second: %v", err)
 	}
@@ -210,8 +215,6 @@ func ownerQueries(ctx context.Context, t TB, factory func(t TB) StorePair, now f
 	if err := pair.Primary.Cancel(ctx, foreign.ID, foreign.Owner); err != nil {
 		t.Fatalf("cancel foreign: %v", err)
 	}
-	second.CreatedAt = first.CreatedAt.Add(time.Second)
-	second.UpdatedAt = second.CreatedAt
 	listed, err := pair.Peer.ListByOwner(ctx, schedmodel.OwnerQuery{Owner: first.Owner, Limit: 10})
 	if err != nil {
 		t.Fatalf("list by owner: %v", err)
