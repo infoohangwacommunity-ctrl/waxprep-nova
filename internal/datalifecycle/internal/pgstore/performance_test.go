@@ -35,7 +35,7 @@ const performanceRecordCount = 100_000
 
 // performanceEventObjects is the number of objects the seeded event log
 // covers, ten sequenced events each.
-const performanceEventObjects = 1_000
+const performanceEventObjects = 10_000
 
 // performanceLiveEdges is the number of live lineage edges the fan-out
 // walk's shared input object carries.
@@ -79,10 +79,10 @@ func tenantBytes() []byte {
 // hundred ninety-nine dormant, the states the claim walks, plus one
 // archived row the claim must never see — entered over a hundred days,
 // operator-triggered so the trigger coupling's CHECK holds without a
-// policy reference; ten sequenced events for each of a thousand of the
-// seeded objects; and two thousand lineage edges off one shared input
-// object, half live and half closed, so the live-edge walk's partial
-// index is the only thing that can answer it cheaply.
+// policy reference; ten sequenced events for each of ten thousand of the
+// seeded objects, one hundred thousand events in total; and two thousand
+// lineage edges off one shared input object, half live and half closed, so
+// the live-edge walk's partial index is the only thing that can answer it cheaply.
 func seedLifecycleScale(ctx context.Context, t *testing.T, conn *pgx.Conn) (firstObject, sharedInput objectstore.ObjectID) {
 	t.Helper()
 	seedStamp(ctx, t, conn)
@@ -110,11 +110,19 @@ func seedLifecycleScale(ctx context.Context, t *testing.T, conn *pgx.Conn) (firs
 	copy(firstObject[:], recordRows[0][2].([]byte))
 
 	eventCount := performanceEventObjects * 10
+	// A type poll only exercises its (tenant, type, event_id) index when
+	// the selected type is a minority of the log. If every seeded event has
+	// the polled type, PostgreSQL is free to walk the primary key and filter
+	// instead, making the plan assertion a flake rather than an index proof.
+	eventTypes := [...]string{
+		"object.state.changed", "object.version.added",
+		"lineage.recorded", "integrity.verified",
+	}
 	eventRows := make([][]any, eventCount)
 	for i := 0; i < eventCount; i++ {
 		eventRows[i] = []any{
 			uuidBytes(), tenantBytes(), recordRows[i%performanceEventObjects][2],
-			i/performanceEventObjects + 1, "object.state.changed", 1,
+			i/performanceEventObjects + 1, eventTypes[i%len(eventTypes)], 1,
 			[]byte(`{"v":1}`), base.Add(time.Duration(i) * time.Second), base.Add(time.Duration(i) * time.Second), "",
 		}
 	}
