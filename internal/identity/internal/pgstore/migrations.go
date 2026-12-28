@@ -5,14 +5,16 @@ import (
 )
 
 // The identity schema steps, one named declaration per step, versions 6
-// through 11 in the global ascending scheme (jobs holds 1, 3 and 5; the
-// scheduler 2 and 4). Every step creates its table, seeds what the step
-// itself owns, and then installs that table's row-level security policies —
-// in that order, inside the same script, so a policy never exists without
-// its data path and the migrator's seed writes run before FORCE ROW LEVEL
-// SECURITY makes even the table owner subject to the policies. Later steps
-// must never run DML against an earlier step's tables: the migrator owns
-// them, and FORCE RLS applies to the owner too, which is exactly the point.
+// through 11 and 21 in the global ascending scheme (jobs holds 1, 3 and 5;
+// the scheduler 2, 4 and 12; the Stage 08 research reserves 13 through 20
+// for the object storage and data lifecycle steps). Every step creates its
+// table, seeds what the step itself owns, and then installs that table's
+// row-level security policies — in that order, inside the same script, so
+// a policy never exists without its data path and the migrator's seed
+// writes run before FORCE ROW LEVEL SECURITY makes even the table owner
+// subject to the policies. Later steps must never run DML against an
+// earlier step's tables: the migrator owns them, and FORCE RLS applies to
+// the owner too, which is exactly the point.
 //
 // What is deliberately absent from every table: any column that could hold
 // a descriptive fact about a student as a person. No name, no age, no
@@ -237,13 +239,41 @@ CREATE POLICY security_events_service ON security_events FOR ALL TO PUBLIC USING
 ALTER TABLE security_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE security_events FORCE ROW LEVEL SECURITY;
 `
+
+	// migrationIdentityV7 widens the access-grants action vocabulary with
+	// Stage 08's object and lifecycle actions (owner decision D13) and seeds
+	// the two day-one storage grants the approved research ordered (Part
+	// 18): object-manage and lifecycle-manage for service-kind principals
+	// inside the platform tenant, fixed identifiers, the identity-v5
+	// precedent repeating. object-purge joins the CHECK constraint as
+	// reserved vocabulary only — no row seeds it, no code path emits it.
+	// The first statement is the sanctioned reconciliation with this
+	// header's no-later-step-DML rule: access_grants is an earlier step's
+	// table under FORCE ROW LEVEL SECURITY, so the seed's own INSERT must
+	// pass through the wall the policy built, and set_config stamps this
+	// migration's own transaction with the service actor kind to let it
+	// through the wall's own gate — transaction-local through set_config's
+	// is_local flag, the stamp dies at commit and leaves no trace on the
+	// connection. Identity owns these tables; the seed is this step's own
+	// data, ordered by the approved research, not another owner's DML.
+	migrationIdentityV7 = `
+select set_config('wax.actor_kind', 'service', true);
+ALTER TABLE access_grants DROP CONSTRAINT IF EXISTS access_grants_action_check;
+ALTER TABLE access_grants ADD CONSTRAINT access_grants_action CHECK (action IN ('schedule-manage', 'job-manage', 'maintenance-run', 'identity-manage', 'owner-read', 'object-read', 'object-write', 'object-manage', 'kind-register', 'policy-activate', 'lifecycle-manage', 'object-purge'));
+INSERT INTO access_grants (
+    id, subject_shape, subject_principal_kind, action, resource_shape,
+    resource_tenant, compatibility, granted_at, version
+) VALUES
+    ('0193d2c6-0000-7000-8000-000000000005', 'principal-kind', 'service', 'object-manage', 'tenant', '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c', 'additive', '2026-12-24T00:00:00Z', 1),
+    ('0193d2c6-0000-7000-8000-000000000006', 'principal-kind', 'service', 'lifecycle-manage', 'tenant', '0193d2c5-8f1a-7a4e-9b6c-1d2e3f4a5b6c', 'additive', '2026-12-24T00:00:00Z', 1);
+`
 )
 
 // ownerIdentity is the migration owner identity: the package tree whose
 // gate entry owns these tables.
 const ownerIdentity = "internal/identity"
 
-// The schema steps as migration declarations, versions 6 through 11.
+// The schema steps as migration declarations, versions 6 through 11 and 21.
 var (
 	migrationIdentityStepV1 = persistence.Migration{
 		Version:       6,
@@ -287,6 +317,13 @@ var (
 		SQL:           migrationIdentityV6,
 		Compatibility: persistence.CompatibilityCompatible,
 	}
+	migrationIdentityStepV7 = persistence.Migration{
+		Version:       21,
+		Name:          "identity-v7-object-grants",
+		Owner:         ownerIdentity,
+		SQL:           migrationIdentityV7,
+		Compatibility: persistence.CompatibilityCompatible,
+	}
 )
 
 // Migrations returns the identity schema steps, ordered by version.
@@ -298,5 +335,6 @@ func Migrations() []persistence.Migration {
 		migrationIdentityStepV4,
 		migrationIdentityStepV5,
 		migrationIdentityStepV6,
+		migrationIdentityStepV7,
 	}
 }

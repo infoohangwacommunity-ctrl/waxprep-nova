@@ -218,6 +218,62 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 	if got := cfg.SecretFileRoot(); got != "secrets" {
 		t.Errorf("SecretFileRoot() = %q, want the default credential root directory", got)
 	}
+	storage := cfg.Storage()
+	if storage.Provider != "" {
+		t.Errorf("Storage().Provider = %q, want the honest empty selection with no default", storage.Provider)
+	}
+	if storage.FilesystemRoot != "" || storage.S3Endpoint != "" || storage.S3Region != "" || storage.S3Bucket != "" {
+		t.Errorf("Storage() provider block = (%q, %q, %q, %q), want every block field unset", storage.FilesystemRoot, storage.S3Endpoint, storage.S3Region, storage.S3Bucket)
+	}
+	if storage.S3ForcePathStyle {
+		t.Errorf("Storage().S3ForcePathStyle = true, want false")
+	}
+	if storage.CredentialsRequirementName != "" {
+		t.Errorf("Storage().CredentialsRequirementName = %q, want empty; no credential name is a value", storage.CredentialsRequirementName)
+	}
+	if storage.MaxObjectBytes != 64<<20 {
+		t.Errorf("Storage().MaxObjectBytes = %d, want the 64MiB default", storage.MaxObjectBytes)
+	}
+	if storage.MultipartThresholdBytes != 32<<20 {
+		t.Errorf("Storage().MultipartThresholdBytes = %d, want the 32MiB default", storage.MultipartThresholdBytes)
+	}
+	if storage.MultipartPartBytes != 8<<20 {
+		t.Errorf("Storage().MultipartPartBytes = %d, want the 8MiB default", storage.MultipartPartBytes)
+	}
+	if storage.PresignTTL != 5*time.Minute {
+		t.Errorf("Storage().PresignTTL = %v, want the 5m default", storage.PresignTTL)
+	}
+	if storage.StagingTTL != 6*time.Hour {
+		t.Errorf("Storage().StagingTTL = %v, want the 6h default", storage.StagingTTL)
+	}
+	if storage.QuotaMaxBytes != 10<<30 {
+		t.Errorf("Storage().QuotaMaxBytes = %d, want the 10GiB default", storage.QuotaMaxBytes)
+	}
+	if storage.QuotaMaxObjects != 10000 {
+		t.Errorf("Storage().QuotaMaxObjects = %d, want the 10000 default", storage.QuotaMaxObjects)
+	}
+	if storage.QuotaMaxVersionsPerObject != 50 {
+		t.Errorf("Storage().QuotaMaxVersionsPerObject = %d, want the 50 default", storage.QuotaMaxVersionsPerObject)
+	}
+	dataLifecycle := cfg.DataLifecycle()
+	if dataLifecycle.SweepInterval != 5*time.Minute {
+		t.Errorf("DataLifecycle().SweepInterval = %v, want the 5m default", dataLifecycle.SweepInterval)
+	}
+	if dataLifecycle.SweepBatch != 100 {
+		t.Errorf("DataLifecycle().SweepBatch = %d, want the 100 default", dataLifecycle.SweepBatch)
+	}
+	if dataLifecycle.ArchivalThresholdDays != 730 {
+		t.Errorf("DataLifecycle().ArchivalThresholdDays = %d, want the 730 default", dataLifecycle.ArchivalThresholdDays)
+	}
+	if dataLifecycle.EventLogFloorDays != 365 {
+		t.Errorf("DataLifecycle().EventLogFloorDays = %d, want the 365 default", dataLifecycle.EventLogFloorDays)
+	}
+	if dataLifecycle.StagingGrace != 30*time.Minute {
+		t.Errorf("DataLifecycle().StagingGrace = %v, want the 30m default", dataLifecycle.StagingGrace)
+	}
+	if dataLifecycle.DrillInterval != 168*time.Hour {
+		t.Errorf("DataLifecycle().DrillInterval = %v, want the 168h default", dataLifecycle.DrillInterval)
+	}
 	summary := cfg.Summary()
 	for _, want := range []string{
 		"environment=development",
@@ -228,6 +284,7 @@ func TestLoadDevelopmentDefaultsApply(t *testing.T) {
 		"drain_timeout=15s",
 		"stop_timeout=20s",
 		"background=disabled slots=4 queues=1",
+		"storage=provider=none",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("Summary() = %q, missing %q", summary, want)
@@ -387,7 +444,7 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 		},
 		{
 			name: "background enabled",
-			src:  Map{"WAXPREP_BACKGROUND_ENABLED": "true"},
+			src:  Map{"WAXPREP_BACKGROUND_ENABLED": "true", "WAXPREP_STORAGE_PROVIDER": "memory"},
 			verify: func(t *testing.T, cfg *Config) {
 				if !cfg.Background().Enabled {
 					t.Errorf("Background().Enabled = false, want true")
@@ -656,6 +713,195 @@ func TestLoadOverridesEverySetting(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "storage provider memory",
+			src:  Map{"WAXPREP_STORAGE_PROVIDER": "memory"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().Provider; got != "memory" {
+					t.Errorf("Storage().Provider = %q, want memory", got)
+				}
+			},
+		},
+		{
+			name: "storage filesystem root",
+			src:  Map{"WAXPREP_STORAGE_FILESYSTEM_ROOT": "/srv/waxprep/objects"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().FilesystemRoot; got != "/srv/waxprep/objects" {
+					t.Errorf("Storage().FilesystemRoot = %q, want the supplied absolute operator path", got)
+				}
+			},
+		},
+		{
+			name: "storage s3 endpoint",
+			src:  Map{"WAXPREP_STORAGE_S3_ENDPOINT": "https://storage.example:9000"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().S3Endpoint; got != "https://storage.example:9000" {
+					t.Errorf("Storage().S3Endpoint = %q, want the supplied base address", got)
+				}
+			},
+		},
+		{
+			name: "storage s3 region",
+			src:  Map{"WAXPREP_STORAGE_S3_REGION": "eu-central-1"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().S3Region; got != "eu-central-1" {
+					t.Errorf("Storage().S3Region = %q, want the supplied region", got)
+				}
+			},
+		},
+		{
+			name: "storage s3 bucket",
+			src:  Map{"WAXPREP_STORAGE_S3_BUCKET": "waxprep-media"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().S3Bucket; got != "waxprep-media" {
+					t.Errorf("Storage().S3Bucket = %q, want the supplied bucket", got)
+				}
+			},
+		},
+		{
+			name: "storage s3 force path style",
+			src:  Map{"WAXPREP_STORAGE_S3_FORCE_PATH_STYLE": "true"},
+			verify: func(t *testing.T, cfg *Config) {
+				if !cfg.Storage().S3ForcePathStyle {
+					t.Errorf("Storage().S3ForcePathStyle = false, want true")
+				}
+			},
+		},
+		{
+			name: "storage credentials requirement name",
+			src:  Map{"WAXPREP_STORAGE_CREDENTIALS": "object-storage-credentials"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().CredentialsRequirementName; got != "object-storage-credentials" {
+					t.Errorf("Storage().CredentialsRequirementName = %q, want the requirement name", got)
+				}
+			},
+		},
+		{
+			name: "storage max object bytes",
+			src:  Map{"WAXPREP_STORAGE_MAX_OBJECT_BYTES": "134217728"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().MaxObjectBytes; got != 128<<20 {
+					t.Errorf("Storage().MaxObjectBytes = %d, want 128MiB", got)
+				}
+			},
+		},
+		{
+			name: "storage multipart threshold",
+			src:  Map{"WAXPREP_STORAGE_MULTIPART_THRESHOLD_BYTES": "67108864"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().MultipartThresholdBytes; got != 64<<20 {
+					t.Errorf("Storage().MultipartThresholdBytes = %d, want 64MiB", got)
+				}
+			},
+		},
+		{
+			name: "storage multipart part",
+			src:  Map{"WAXPREP_STORAGE_MULTIPART_PART_BYTES": "16777216"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().MultipartPartBytes; got != 16<<20 {
+					t.Errorf("Storage().MultipartPartBytes = %d, want 16MiB", got)
+				}
+			},
+		},
+		{
+			name: "storage presign ttl",
+			src:  Map{"WAXPREP_STORAGE_PRESIGN_TTL": "2m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().PresignTTL; got != 2*time.Minute {
+					t.Errorf("Storage().PresignTTL = %v, want 2m", got)
+				}
+			},
+		},
+		{
+			name: "storage staging ttl",
+			src:  Map{"WAXPREP_STORAGE_STAGING_TTL": "12h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().StagingTTL; got != 12*time.Hour {
+					t.Errorf("Storage().StagingTTL = %v, want 12h", got)
+				}
+			},
+		},
+		{
+			name: "storage quota max bytes",
+			src:  Map{"WAXPREP_STORAGE_QUOTA_MAX_BYTES": "21474836480"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().QuotaMaxBytes; got != 20<<30 {
+					t.Errorf("Storage().QuotaMaxBytes = %d, want 20GiB", got)
+				}
+			},
+		},
+		{
+			name: "storage quota max objects",
+			src:  Map{"WAXPREP_STORAGE_QUOTA_MAX_OBJECTS": "2500"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().QuotaMaxObjects; got != 2500 {
+					t.Errorf("Storage().QuotaMaxObjects = %d, want 2500", got)
+				}
+			},
+		},
+		{
+			name: "storage quota max versions",
+			src:  Map{"WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT": "17"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.Storage().QuotaMaxVersionsPerObject; got != 17 {
+					t.Errorf("Storage().QuotaMaxVersionsPerObject = %d, want 17", got)
+				}
+			},
+		},
+		{
+			name: "lifecycle sweep interval",
+			src:  Map{"WAXPREP_LIFECYCLE_SWEEP_INTERVAL": "7m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.DataLifecycle().SweepInterval; got != 7*time.Minute {
+					t.Errorf("DataLifecycle().SweepInterval = %v, want 7m", got)
+				}
+			},
+		},
+		{
+			name: "lifecycle sweep batch",
+			src:  Map{"WAXPREP_LIFECYCLE_SWEEP_BATCH": "250"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.DataLifecycle().SweepBatch; got != 250 {
+					t.Errorf("DataLifecycle().SweepBatch = %d, want 250", got)
+				}
+			},
+		},
+		{
+			name: "lifecycle archival threshold days",
+			src:  Map{"WAXPREP_LIFECYCLE_ARCHIVAL_THRESHOLD_DAYS": "365"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.DataLifecycle().ArchivalThresholdDays; got != 365 {
+					t.Errorf("DataLifecycle().ArchivalThresholdDays = %d, want 365", got)
+				}
+			},
+		},
+		{
+			name: "lifecycle event log floor days",
+			src:  Map{"WAXPREP_LIFECYCLE_EVENT_LOG_FLOOR_DAYS": "180"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.DataLifecycle().EventLogFloorDays; got != 180 {
+					t.Errorf("DataLifecycle().EventLogFloorDays = %d, want 180", got)
+				}
+			},
+		},
+		{
+			name: "lifecycle staging grace",
+			src:  Map{"WAXPREP_LIFECYCLE_STAGING_GRACE": "45m"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.DataLifecycle().StagingGrace; got != 45*time.Minute {
+					t.Errorf("DataLifecycle().StagingGrace = %v, want 45m", got)
+				}
+			},
+		},
+		{
+			name: "lifecycle drill interval",
+			src:  Map{"WAXPREP_LIFECYCLE_DRILL_INTERVAL": "336h"},
+			verify: func(t *testing.T, cfg *Config) {
+				if got := cfg.DataLifecycle().DrillInterval; got != 336*time.Hour {
+					t.Errorf("DataLifecycle().DrillInterval = %v, want 336h", got)
+				}
+			},
+		},
 	}
 	for _, row := range rows {
 		cfg, err := Load(context.Background(), devSource(row.src))
@@ -876,6 +1122,50 @@ func TestLoadInvalidValueFaults(t *testing.T) {
 		{"int parse scheduler preview count", "WAXPREP_SCHEDULER_PREVIEW_COUNT", "some"},
 		{"preview count below range", "WAXPREP_SCHEDULER_PREVIEW_COUNT", "-1"},
 		{"preview count above range", "WAXPREP_SCHEDULER_PREVIEW_COUNT", "21"},
+		{"unknown storage provider", "WAXPREP_STORAGE_PROVIDER", "cloud"},
+		{"storage endpoint no scheme", "WAXPREP_STORAGE_S3_ENDPOINT", "storage.example:9000"},
+		{"storage endpoint ftp scheme", "WAXPREP_STORAGE_S3_ENDPOINT", "ftp://storage.example"},
+		{"storage endpoint empty host", "WAXPREP_STORAGE_S3_ENDPOINT", "https://"},
+		{"storage endpoint embedded credentials", "WAXPREP_STORAGE_S3_ENDPOINT", "https://aladdin:opensesame@storage.example:9000"},
+		{"storage endpoint query string", "WAXPREP_STORAGE_S3_ENDPOINT", "https://storage.example:9000?token=abcd"},
+		{"storage endpoint fragment", "WAXPREP_STORAGE_S3_ENDPOINT", "https://storage.example:9000#section"},
+		{"storage endpoint bucket path", "WAXPREP_STORAGE_S3_ENDPOINT", "https://storage.example:9000/waxprep-media"},
+		{"storage root parent traversal", "WAXPREP_STORAGE_FILESYSTEM_ROOT", "../objects"},
+		{"storage root traversal inside", "WAXPREP_STORAGE_FILESYSTEM_ROOT", "/srv/objects/../secrets"},
+		{"bool parse storage path style", "WAXPREP_STORAGE_S3_FORCE_PATH_STYLE", "maybe"},
+		{"int64 parse max object bytes", "WAXPREP_STORAGE_MAX_OBJECT_BYTES", "huge"},
+		{"max object bytes below range", "WAXPREP_STORAGE_MAX_OBJECT_BYTES", "-1"},
+		{"max object bytes above range", "WAXPREP_STORAGE_MAX_OBJECT_BYTES", "1073741825"},
+		{"multipart threshold below range", "WAXPREP_STORAGE_MULTIPART_THRESHOLD_BYTES", "-1"},
+		{"multipart threshold above range", "WAXPREP_STORAGE_MULTIPART_THRESHOLD_BYTES", "536870913"},
+		{"multipart part below the s3 minimum", "WAXPREP_STORAGE_MULTIPART_PART_BYTES", "4194304"},
+		{"multipart part above range", "WAXPREP_STORAGE_MULTIPART_PART_BYTES", "67108865"},
+		{"duration parse presign ttl", "WAXPREP_STORAGE_PRESIGN_TTL", "soon"},
+		{"presign ttl above range", "WAXPREP_STORAGE_PRESIGN_TTL", "90m"},
+		{"duration parse staging ttl", "WAXPREP_STORAGE_STAGING_TTL", "later"},
+		{"staging ttl above range", "WAXPREP_STORAGE_STAGING_TTL", "25h"},
+		{"quota max bytes below range", "WAXPREP_STORAGE_QUOTA_MAX_BYTES", "-1"},
+		{"quota max bytes above range", "WAXPREP_STORAGE_QUOTA_MAX_BYTES", "1099511627777"},
+		{"quota max objects below range", "WAXPREP_STORAGE_QUOTA_MAX_OBJECTS", "-1"},
+		{"quota max objects above range", "WAXPREP_STORAGE_QUOTA_MAX_OBJECTS", "1000001"},
+		{"quota max versions below range", "WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT", "-1"},
+		{"quota max versions above range", "WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT", "10001"},
+		{"duration parse lifecycle sweep interval", "WAXPREP_LIFECYCLE_SWEEP_INTERVAL", "rarely"},
+		{"lifecycle sweep interval above range", "WAXPREP_LIFECYCLE_SWEEP_INTERVAL", "90m"},
+		{"int parse lifecycle sweep batch", "WAXPREP_LIFECYCLE_SWEEP_BATCH", "many"},
+		{"lifecycle sweep batch below range", "WAXPREP_LIFECYCLE_SWEEP_BATCH", "-1"},
+		{"lifecycle sweep batch above range", "WAXPREP_LIFECYCLE_SWEEP_BATCH", "10001"},
+		{"int parse archival threshold days", "WAXPREP_LIFECYCLE_ARCHIVAL_THRESHOLD_DAYS", "several"},
+		{"archival threshold days below range", "WAXPREP_LIFECYCLE_ARCHIVAL_THRESHOLD_DAYS", "-1"},
+		{"archival threshold days above range", "WAXPREP_LIFECYCLE_ARCHIVAL_THRESHOLD_DAYS", "36501"},
+		{"int parse event log floor days", "WAXPREP_LIFECYCLE_EVENT_LOG_FLOOR_DAYS", "some"},
+		{"event log floor days below range", "WAXPREP_LIFECYCLE_EVENT_LOG_FLOOR_DAYS", "-1"},
+		{"event log floor days above range", "WAXPREP_LIFECYCLE_EVENT_LOG_FLOOR_DAYS", "36501"},
+		{"duration parse staging grace", "WAXPREP_LIFECYCLE_STAGING_GRACE", "immediately"},
+		{"staging grace below minimum", "WAXPREP_LIFECYCLE_STAGING_GRACE", "4m"},
+		{"staging grace above range", "WAXPREP_LIFECYCLE_STAGING_GRACE", "25h"},
+		{"duration parse drill interval", "WAXPREP_LIFECYCLE_DRILL_INTERVAL", "eventually"},
+		{"drill interval above range", "WAXPREP_LIFECYCLE_DRILL_INTERVAL", "721h"},
 	}
 	for _, row := range rows {
 		err := loadErr(Map{row.key: row.value})
@@ -928,6 +1218,11 @@ func TestLoadZeroDurationsRejected(t *testing.T) {
 		"WAXPREP_DATABASE_IDLE_TRANSACTION_TIMEOUT",
 		"WAXPREP_DATABASE_MIGRATION_STATEMENT_TIMEOUT",
 		"WAXPREP_DATABASE_MIGRATION_LOCK_TIMEOUT",
+		"WAXPREP_STORAGE_PRESIGN_TTL",
+		"WAXPREP_STORAGE_STAGING_TTL",
+		"WAXPREP_LIFECYCLE_SWEEP_INTERVAL",
+		"WAXPREP_LIFECYCLE_STAGING_GRACE",
+		"WAXPREP_LIFECYCLE_DRILL_INTERVAL",
 	} {
 		err := loadErr(Map{key: "0s"})
 		if err == nil {
@@ -1398,7 +1693,8 @@ func TestSummaryExactLines(t *testing.T) {
 		"health_address=0.0.0.0:8080\n" +
 		"lifecycle=startup_timeout=5s drain_timeout=4s stop_timeout=3s\n" +
 		"background=disabled slots=4 queues=1\n" +
-		"database=statement_timeout=5s lock_timeout=2s idle_tx_timeout=10s"
+		"database=statement_timeout=5s lock_timeout=2s idle_tx_timeout=10s\n" +
+		"storage=provider=none"
 	if got := cfg.Summary(); got != want {
 		t.Errorf("Summary() = %q, want %q", got, want)
 	}
@@ -1778,6 +2074,10 @@ func TestLoadBackgroundLeaseCombinations(t *testing.T) {
 		"WAXPREP_BACKGROUND_ENABLED":       "true",
 		"WAXPREP_BACKGROUND_HEARTBEAT":     "29s",
 		"WAXPREP_BACKGROUND_DRAIN_RESERVE": "29s",
+		// The enabled load names a provider because the storage section's
+		// consumer belongs to the enabled block: the honest-selection rule
+		// requires the key exactly when the objectstore will be constructed.
+		"WAXPREP_STORAGE_PROVIDER": "memory",
 	}))
 	if err != nil {
 		t.Fatalf("Load with heartbeat and drain reserve just under the lease failed: %v", err)
@@ -1856,8 +2156,9 @@ func TestLoadSecretFileRootForms(t *testing.T) {
 }
 
 // TestLoadUnknownNewSectionKeysFault pins the fail-closed vocabulary of the
-// new sections: a misspelled background, scheduler or provenance key is an
-// unknown setting and never a silent ignore, whatever the value.
+// new sections: a misspelled background, scheduler, provenance, storage or
+// lifecycle key is an unknown setting and never a silent ignore, whatever
+// the value.
 func TestLoadUnknownNewSectionKeysFault(t *testing.T) {
 	for _, key := range []string{
 		"WAXPREP_BACKGROUND_ENABLE",
@@ -1866,6 +2167,12 @@ func TestLoadUnknownNewSectionKeysFault(t *testing.T) {
 		"WAXPREP_SCHEDULER_MINGAP",
 		"WAXPREP_SCHEDULER_RECOVERY_GRACE_PERIOD",
 		"WAXPREP_PROVENANCE_ACCESS",
+		"WAXPREP_STORAGE_PROVIDE",
+		"WAXPREP_STORAGE_MAX_OBJECT_BYTE",
+		"WAXPREP_STORAGE_MULTIPART_TRESHOLD_BYTES",
+		"WAXPREP_LIFECYCLE_SWEEP_INTERVL",
+		"WAXPREP_LIFECYCLE_ARCHIVAL_THRESHOLD",
+		"WAXPREP_LIFECYCLE_DRILL_INTERAL",
 	} {
 		err := loadErr(devSource(Map{key: "1"}))
 		if err == nil {
@@ -1887,6 +2194,7 @@ func TestSummaryRendersBackgroundFacts(t *testing.T) {
 		"WAXPREP_BACKGROUND_ENABLED": "true",
 		"WAXPREP_BACKGROUND_SLOTS":   "8",
 		"WAXPREP_BACKGROUND_QUEUES":  "default, maintenance",
+		"WAXPREP_STORAGE_PROVIDER":   "memory",
 	}))
 	if err != nil {
 		t.Fatalf("Load of an enabled background section failed: %v", err)
@@ -1900,6 +2208,336 @@ func TestSummaryRendersBackgroundFacts(t *testing.T) {
 	}
 	if strings.Contains(summary, ".wax") {
 		t.Errorf("Summary() = %q renders a path, which is not a summary fact", summary)
+	}
+}
+
+// s3Block is the complete, valid s3 selection the storage rules test carves
+// its missing-key cases out of: one key removed per case, so each fault can
+// name exactly the key the selection lacks.
+func s3Block() Map {
+	return Map{
+		"WAXPREP_STORAGE_PROVIDER":    "s3",
+		"WAXPREP_STORAGE_S3_ENDPOINT": "https://storage.example:9000",
+		"WAXPREP_STORAGE_S3_REGION":   "eu-central-1",
+		"WAXPREP_STORAGE_S3_BUCKET":   "waxprep-media",
+		"WAXPREP_STORAGE_CREDENTIALS": "object-storage-credentials",
+	}
+}
+
+// TestLoadStorageProviderSelectionRules pins the storage section's
+// cross-field rules: the provider selection is required exactly when the
+// background block that constructs the objectstore runs, each selection's
+// own block must be complete (each missing key named by its fault), the s3
+// selection accepts only the objectstore credential requirement's name, and
+// production refuses the memory provider outright.
+func TestLoadStorageProviderSelectionRules(t *testing.T) {
+	// The honest-selection rule, scoped to the section's consumer: a
+	// background-enabled deployment without a provider is a missing
+	// requirement, never an inherited default.
+	err := loadErr(devSource(Map{
+		"WAXPREP_BACKGROUND_ENABLED": "true",
+	}))
+	if err == nil {
+		t.Fatal("Load accepted a background-enabled deployment with no storage provider")
+	}
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-MISSING-REQUIRED" {
+		t.Fatalf("the missing provider must carry CFG-MISSING-REQUIRED, got %q (%v)", code, err)
+	}
+	if f, ok := err.(*faults.Fault); !ok || !strings.Contains(f.Detail(), "WAXPREP_STORAGE_PROVIDER") {
+		t.Fatalf("the missing-provider fault must name WAXPREP_STORAGE_PROVIDER, got %v", err)
+	}
+	if f, ok := err.(*faults.Fault); !ok || !strings.Contains(f.Detail(), "no default") {
+		t.Fatalf("the missing-provider fault must state the no-default rule, got %v", err)
+	}
+	// A disabled background section needs no provider: the Stage 04
+	// graph never constructs the objectstore.
+	if _, err := Load(context.Background(), devSource(Map{})); err != nil {
+		t.Fatalf("a background-disabled deployment needs no provider selection: %v", err)
+	}
+	// A background-enabled deployment with the memory provider loads in
+	// development.
+	if _, err := Load(context.Background(), devSource(Map{
+		"WAXPREP_BACKGROUND_ENABLED": "true",
+		"WAXPREP_STORAGE_PROVIDER":   "memory",
+	})); err != nil {
+		t.Fatalf("the memory provider must load when background execution is enabled: %v", err)
+	}
+
+	// The per-selection completeness rules run even while the section is
+	// unused: a selected provider with an incomplete block is a broken
+	// configuration, and it fails closed instead of waiting to be
+	// switched on.
+	err = loadErr(devSource(Map{"WAXPREP_STORAGE_PROVIDER": "filesystem"}))
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-MISSING-REQUIRED" {
+		t.Fatalf("the filesystem selection without a root must carry CFG-MISSING-REQUIRED, got %q (%v)", code, err)
+	}
+	if f, ok := err.(*faults.Fault); !ok || !strings.Contains(f.Detail(), "WAXPREP_STORAGE_FILESYSTEM_ROOT") {
+		t.Fatalf("the filesystem fault must name the missing root key, got %v", err)
+	}
+	for _, row := range []struct {
+		name    string
+		missing string
+	}{
+		{"endpoint", "WAXPREP_STORAGE_S3_ENDPOINT"},
+		{"region", "WAXPREP_STORAGE_S3_REGION"},
+		{"bucket", "WAXPREP_STORAGE_S3_BUCKET"},
+		{"credentials", "WAXPREP_STORAGE_CREDENTIALS"},
+	} {
+		src := s3Block()
+		delete(src, row.missing)
+		err := loadErr(devSource(src))
+		if err == nil {
+			t.Errorf("%s: Load accepted the s3 selection without its %s", row.name, row.missing)
+			continue
+		}
+		if code, ok := faults.CodeOf(err); !ok || code != "CFG-MISSING-REQUIRED" {
+			t.Errorf("%s: the incomplete s3 block must carry CFG-MISSING-REQUIRED, got %q (%v)", row.name, code, err)
+			continue
+		}
+		if f, ok := err.(*faults.Fault); !ok || !strings.Contains(f.Detail(), row.missing) {
+			t.Errorf("%s: the fault must name the missing key %s, got %v", row.name, row.missing, err)
+		}
+	}
+	// The complete s3 block loads in development.
+	if _, err := Load(context.Background(), devSource(s3Block())); err != nil {
+		t.Fatalf("the complete s3 block must load: %v", err)
+	}
+
+	// The s3 selection accepts exactly the objectstore credential
+	// requirement's name; any other value is an invalid value, never a
+	// silent second convention.
+	wrong := s3Block()
+	wrong["WAXPREP_STORAGE_CREDENTIALS"] = "some-other-credential"
+	err = loadErr(devSource(wrong))
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-INVALID-VALUE" {
+		t.Fatalf("a wrong credential requirement name must carry CFG-INVALID-VALUE, got %q (%v)", code, err)
+	}
+	if f, ok := err.(*faults.Fault); !ok || !strings.Contains(f.Detail(), "WAXPREP_STORAGE_CREDENTIALS") {
+		t.Fatalf("the wrong-credentials fault must name the key, got %v", err)
+	}
+	if f, ok := err.(*faults.Fault); !ok || strings.Contains(f.Detail(), "some-other-credential") {
+		t.Fatalf("the wrong-credentials fault must never echo the supplied name, got %v", err)
+	}
+
+	// Production refuses the memory provider: an object that lands in it
+	// dies with the process, which no retention floor can honour.
+	err = loadErr(Map{"WAXPREP_ENV": "production", "WAXPREP_STORAGE_PROVIDER": "memory"})
+	if code, ok := faults.CodeOf(err); !ok || code != "CFG-PROD-RESTRICTION" {
+		t.Fatalf("the memory provider in production must carry CFG-PROD-RESTRICTION, got %q (%v)", code, err)
+	}
+	if f, ok := err.(*faults.Fault); !ok || !strings.Contains(f.Detail(), "WAXPREP_STORAGE_PROVIDER") {
+		t.Fatalf("the production memory fault must name the provider key, got %v", err)
+	}
+	// Production accepts the complete s3 block.
+	production := Map{"WAXPREP_ENV": "production"}
+	for key, value := range s3Block() {
+		production[key] = value
+	}
+	if _, err := Load(context.Background(), production); err != nil {
+		t.Fatalf("the complete s3 block must load in production: %v", err)
+	}
+}
+
+// TestLoadStorageEndpointForms pins the s3 endpoint parser: the base address
+// — scheme and host, nothing else — is the one accepted shape, embedded
+// credentials are refused with the secrets-subsystem rule, and unlike the
+// telemetry endpoint a plain-http address needs no separate permission,
+// because a private S3-compatible endpoint is a legitimate selection.
+func TestLoadStorageEndpointForms(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+	}{
+		{"no scheme", "storage.example:9000"},
+		{"ftp scheme", "ftp://storage.example"},
+		{"empty host", "https://"},
+		{"embedded credentials", "https://aladdin:opensesame@storage.example:9000"},
+		{"query string", "https://storage.example:9000?token=abcd"},
+		{"fragment", "https://storage.example:9000#section"},
+		{"bucket path", "https://storage.example:9000/waxprep-media"},
+		{"invalid escape", "https://storage.example:9000/%zz"},
+	} {
+		err := loadErr(Map{"WAXPREP_STORAGE_S3_ENDPOINT": row.value})
+		if err == nil {
+			t.Errorf("%s: Load accepted the s3 endpoint", row.name)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", row.name, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-VALUE" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-VALUE", row.name, got)
+		}
+		if !strings.Contains(f.Detail(), "WAXPREP_STORAGE_S3_ENDPOINT") {
+			t.Errorf("%s: fault detail %q does not name the key", row.name, f.Detail())
+		}
+		if strings.Contains(f.Detail(), row.value) {
+			t.Errorf("%s: fault detail %q echoes the endpoint", row.name, f.Detail())
+		}
+	}
+	for _, value := range []string{
+		"https://storage.example:9000",
+		"http://minio.internal:9000",
+		"https://storage.example:9000/",
+	} {
+		cfg, err := Load(context.Background(), devSource(Map{"WAXPREP_STORAGE_S3_ENDPOINT": value}))
+		if err != nil {
+			t.Errorf("Load of the base address %q failed: %v", value, err)
+			continue
+		}
+		if got := cfg.Storage().S3Endpoint; got != value {
+			t.Errorf("Storage().S3Endpoint = %q, want the supplied base address preserved", got)
+		}
+	}
+	// The credential in the URL is never echoed, in any rendering.
+	err := loadErr(Map{"WAXPREP_STORAGE_S3_ENDPOINT": "https://aladdin:opensesame@storage.example:9000"})
+	var f *faults.Fault
+	if !errors.As(err, &f) {
+		t.Fatalf("error %v is not a *faults.Fault", err)
+	}
+	for _, secret := range []string{"aladdin", "opensesame"} {
+		if strings.Contains(f.Error(), secret) {
+			t.Errorf("fault rendering %q leaks the credential %q", f.Error(), secret)
+		}
+	}
+}
+
+// TestLoadStorageFilesystemRootForms pins the filesystem-root parser: it
+// accepts the credential-root shape plus the absolute operator paths, cleans
+// what it stores, and refuses an empty value or any parent-directory
+// segment. The fault detail names the key and the constraint, never the
+// supplied path.
+func TestLoadStorageFilesystemRootForms(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"relative operator path", "objects/stage08", "objects/stage08"},
+		{"absolute operator path", "/srv/waxprep/objects", "/srv/waxprep/objects"},
+		{"redundant dot cleaned", "./objects", "objects"},
+		{"double separator cleaned", "/srv//objects", "/srv/objects"},
+		{"trailing separator cleaned", "/srv/objects/", "/srv/objects"},
+		{"dot-prefixed name is not traversal", "..objects/keys", "..objects/keys"},
+	} {
+		cfg, err := Load(context.Background(), devSource(Map{"WAXPREP_STORAGE_FILESYSTEM_ROOT": row.value}))
+		if err != nil {
+			t.Errorf("%s: Load failed: %v", row.name, err)
+			continue
+		}
+		if got := cfg.Storage().FilesystemRoot; got != row.want {
+			t.Errorf("%s: Storage().FilesystemRoot = %q, want %q", row.name, got, row.want)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"parent traversal", "../objects"},
+		{"parent traversal inside", "/srv/objects/../secrets"},
+		{"parent traversal at the end", "/srv/objects/.."},
+	} {
+		err := loadErr(Map{"WAXPREP_STORAGE_FILESYSTEM_ROOT": row.value})
+		if err == nil {
+			t.Errorf("%s: Load accepted the filesystem root", row.name)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", row.name, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-VALUE" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-VALUE", row.name, got)
+		}
+		if !strings.Contains(f.Detail(), "WAXPREP_STORAGE_FILESYSTEM_ROOT") {
+			t.Errorf("%s: fault detail %q does not name the key", row.name, f.Detail())
+		}
+		if strings.Contains(f.Detail(), "objects") {
+			t.Errorf("%s: fault detail %q echoes the supplied path", row.name, f.Detail())
+		}
+	}
+}
+
+// TestLoadStorageQuotaZeroIsRefused pins the quota rule: zero-means-
+// unbounded is refused — a quota section that exists must be real — and the
+// refusal is an invalid value naming the key, never a silent unbounded
+// default.
+func TestLoadStorageQuotaZeroIsRefused(t *testing.T) {
+	for _, key := range []string{
+		"WAXPREP_STORAGE_QUOTA_MAX_BYTES",
+		"WAXPREP_STORAGE_QUOTA_MAX_OBJECTS",
+		"WAXPREP_STORAGE_QUOTA_MAX_VERSIONS_PER_OBJECT",
+	} {
+		err := loadErr(devSource(Map{key: "0"}))
+		if err == nil {
+			t.Errorf("%s: Load accepted a zero quota, which would mean unbounded", key)
+			continue
+		}
+		var f *faults.Fault
+		if !errors.As(err, &f) {
+			t.Errorf("%s: error %v is not a *faults.Fault", key, err)
+			continue
+		}
+		if got := f.Code(); got != "CFG-INVALID-VALUE" {
+			t.Errorf("%s: fault code = %s, want CFG-INVALID-VALUE", key, got)
+		}
+		if !strings.Contains(f.Detail(), key) {
+			t.Errorf("%s: fault detail %q does not name the key", key, f.Detail())
+		}
+	}
+}
+
+// TestSummaryRendersStorageFacts pins what the storage section contributes
+// to the summary: the provider, and for the s3 selection the bucket — and
+// nothing else. No credential requirement name, no endpoint, no path of
+// any kind.
+func TestSummaryRendersStorageFacts(t *testing.T) {
+	cfg, err := Load(context.Background(), devSource(s3Block()))
+	if err != nil {
+		t.Fatalf("Load of the complete s3 block failed: %v", err)
+	}
+	summary := cfg.Summary()
+	if !strings.Contains(summary, "storage=provider=s3 bucket=waxprep-media") {
+		t.Errorf("Summary() = %q, missing the s3 provider and bucket facts", summary)
+	}
+	for _, banned := range []string{
+		"object-storage-credentials",
+		"storage.example",
+		"eu-central-1",
+		"credentials",
+	} {
+		if strings.Contains(summary, banned) {
+			t.Errorf("Summary() = %q renders %q, which is not a summary fact", summary, banned)
+		}
+	}
+
+	memory, err := Load(context.Background(), devSource(Map{"WAXPREP_STORAGE_PROVIDER": "memory"}))
+	if err != nil {
+		t.Fatalf("Load of the memory selection failed: %v", err)
+	}
+	if got := memory.Summary(); !strings.Contains(got, "storage=provider=memory") {
+		t.Errorf("Summary() = %q, missing the memory provider fact", got)
+	}
+	if strings.Contains(memory.Summary(), " bucket=") {
+		t.Errorf("Summary() = %q renders a bucket the memory provider does not have", memory.Summary())
+	}
+
+	filesystem, err := Load(context.Background(), devSource(Map{
+		"WAXPREP_STORAGE_PROVIDER":        "filesystem",
+		"WAXPREP_STORAGE_FILESYSTEM_ROOT": "/srv/waxprep/objects",
+	}))
+	if err != nil {
+		t.Fatalf("Load of the filesystem selection failed: %v", err)
+	}
+	if got := filesystem.Summary(); !strings.Contains(got, "storage=provider=filesystem") {
+		t.Errorf("Summary() = %q, missing the filesystem provider fact", got)
+	}
+	if strings.Contains(filesystem.Summary(), "/srv") {
+		t.Errorf("Summary() = %q renders the storage root path, which is not a summary fact", filesystem.Summary())
 	}
 }
 
@@ -1960,6 +2598,9 @@ func FuzzLoad(f *testing.F) {
 	f.Add("WAXPREP_SCHEDULER_PREVIEW_COUNT", "3", "WAXPREP_PROVENANCE_ACCESS_FILE", ".wax/provenance-access.json")
 	f.Add("WAXPREP_TELEMETRY_ENDPOIN", "https://collector.example", "WAXPREP_", "")
 	f.Add("PATH", "/usr/bin", "HOME", "/home/operator")
+	f.Add("WAXPREP_STORAGE_PROVIDER", "memory", "WAXPREP_LIFECYCLE_SWEEP_INTERVAL", "5m")
+	f.Add("WAXPREP_STORAGE_S3_ENDPOINT", "https://aladdin:opensesame@storage.example:9000/bucket", "WAXPREP_STORAGE_QUOTA_MAX_BYTES", "10")
+	f.Add("WAXPREP_LIFECYCLE_STAGING_GRACE", "3m", "WAXPREP_STORAGE_MULTIPART_PART_BYTES", "4194304")
 	f.Add("WAXPREP_ENV", "staging", "WAXPREP_TELEMETRY_SAMPLE", "nan")
 	f.Add("WAXPREP_LOG_LEVEL", "verbose", "WAXPREP_TELEMETRY_QUEUE", "many")
 	f.Fuzz(func(t *testing.T, key1, value1, key2, value2 string) {
@@ -1993,4 +2634,59 @@ func FuzzLoad(f *testing.F) {
 			t.Fatalf("the same source produced different summaries: %q vs %q", cfg.Summary(), again.Summary())
 		}
 	})
+}
+
+// TestLoadStorageAuditSampleRateBounds proves the audit sample rate's
+// parse and its open-closed bounds: the valid values inside (0, 1] load,
+// and zero, the negatives, the values above one, the NaN token and the
+// non-numbers all refuse with the invalid-value fault naming the key.
+func TestLoadStorageAuditSampleRateBounds(t *testing.T) {
+	loadWith := func(value string) (*Config, error) {
+		return Load(context.Background(), Map{
+			envNameEnv:                          string(EnvironmentDevelopment),
+			"WAXPREP_STORAGE_AUDIT_SAMPLE_RATE": value,
+		})
+	}
+	cfg, err := loadWith("0.25")
+	if err != nil {
+		t.Fatalf("the in-range rate must load: %v", err)
+	}
+	if cfg.Storage().AuditSampleRate != 0.25 {
+		t.Fatalf("the parsed rate crosses to the section: %v", cfg.Storage().AuditSampleRate)
+	}
+	if _, err := loadWith("1"); err != nil {
+		t.Fatalf("one is the inclusive upper bound: %v", err)
+	}
+	if _, err := loadWith("0.001"); err != nil {
+		t.Fatalf("the smallest rate loads: %v", err)
+	}
+	for _, value := range []string{"0", "-0.5", "1.5", "nan", "purple"} {
+		if _, err := loadWith(value); err == nil {
+			t.Fatalf("the rate %q must refuse", value)
+		}
+	}
+}
+
+// TestLoadStagingGraceFloorCrossRule proves the staging-grace floor rule:
+// a grace below the transient retention class floor refuses with the
+// invalid-combination fault, the floor itself loads, and the default
+// satisfies the rule.
+func TestLoadStagingGraceFloorCrossRule(t *testing.T) {
+	loadWith := func(value string) (*Config, error) {
+		return Load(context.Background(), Map{
+			envNameEnv:                        string(EnvironmentDevelopment),
+			"WAXPREP_LIFECYCLE_STAGING_GRACE": value,
+		})
+	}
+	if _, err := loadWith("9m59s"); err == nil {
+		t.Fatal("the below-floor grace must refuse")
+	} else if code, _ := faults.CodeOf(err); code != codeInvalidCombination {
+		t.Fatalf("the below-floor grace refuses with the combination fault: %s", code)
+	}
+	if _, err := loadWith("10m"); err != nil {
+		t.Fatalf("the floor itself loads: %v", err)
+	}
+	if _, err := loadWith("30m"); err != nil {
+		t.Fatalf("the default satisfies the rule: %v", err)
+	}
 }

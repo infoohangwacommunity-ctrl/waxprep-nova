@@ -193,6 +193,94 @@ func TestSecurityEventsRefuseSubjectsAndForeignTenants(t *testing.T) {
 	}
 }
 
+// TestPruneSecurityEventsMirrorsEveryWall proves the memory store's retention
+// prune mirrors every PostgreSQL wall: service contexts only, each tenant's
+// sweep confined to its own events, and the strict pre-cutoff comparison.
+// The memory model can hold a second tenant's events directly, so the
+// per-tenant visibility is probed on both sides of the wall.
+func TestPruneSecurityEventsMirrorsEveryWall(t *testing.T) {
+	store, ctx, clock := memFixture(t)
+	early := clock().Add(-2 * time.Hour)
+	platformEvent := identitymodel.SecurityEvent{
+		ID: identitymodel.NewEventID(), OccurredAt: early, Kind: identitymodel.EventDenied,
+		Tenant: identitymodel.PlatformTenantID, Reason: identitymodel.ReasonNoGrant,
+	}
+	foreignEvent := identitymodel.SecurityEvent{
+		ID: identitymodel.NewEventID(), OccurredAt: early, Kind: identitymodel.EventDenied,
+		Tenant: identitymodel.TenantID{0x33}, Reason: identitymodel.ReasonNoGrant,
+	}
+	if err := store.AppendSecurityEvent(ctx, platformEvent); err != nil {
+		t.Fatalf("append platform event: %v", err)
+	}
+	foreignCtx := foreignScope(t)
+	if err := store.AppendSecurityEvent(foreignCtx, foreignEvent); err != nil {
+		t.Fatalf("append foreign event: %v", err)
+	}
+	// A subject context is denied, and a contextless call is the
+	// no-context fault, before any event is touched.
+	subject, err := identitymodel.NewSecurityContext(
+		identitymodel.NewPrincipalID(), identitymodel.KindStudent,
+		identitymodel.PlatformTenantID, identitymodel.SessionID{},
+		identitymodel.TrustResolved, identitymodel.BasisWebhookVerified)
+	if err != nil {
+		t.Fatalf("subject context: %v", err)
+	}
+	if _, err := store.PruneSecurityEvents(identitymodel.WithContext(context.Background(), subject), clock()); !isDenied(t, err) {
+		t.Fatalf("a subject context must not prune the audit trail, got %v", err)
+	}
+	if _, err := store.PruneSecurityEvents(context.Background(), clock()); !isNoContext(t, err) {
+		t.Fatalf("a contextless prune must be the no-context fault, got %v", err)
+	}
+	// The platform's sweep removes only the platform tenant's pre-cutoff
+	// event: the foreign tenant's equally old event stays, because the
+	// memory mirror scopes the delete to the asking tenant the way the
+	// row-level security policy does.
+	removed, err := store.PruneSecurityEvents(ctx, clock().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("platform prune: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("the platform prune removed %d events, want exactly its own pre-cutoff one", removed)
+	}
+	foreignLeft, err := store.SecurityEvents(foreignCtx, identitymodel.TenantID{0x33})
+	if err != nil {
+		t.Fatalf("foreign events: %v", err)
+	}
+	if len(foreignLeft) != 1 || foreignLeft[0].ID != foreignEvent.ID {
+		t.Fatalf("the foreign tenant's event must survive the platform sweep: %+v", foreignLeft)
+	}
+	// The foreign tenant's own sweep removes its event — and nothing of a
+	// platform tenant that no longer has one to lose.
+	swept, err := store.PruneSecurityEvents(foreignCtx, clock())
+	if err != nil {
+		t.Fatalf("foreign prune: %v", err)
+	}
+	if swept != 1 {
+		t.Fatalf("the foreign prune removed %d events, want exactly its own pre-cutoff one", swept)
+	}
+	platformLeft, err := store.SecurityEvents(ctx, identitymodel.PlatformTenantID)
+	if err != nil {
+		t.Fatalf("platform events: %v", err)
+	}
+	if len(platformLeft) != 0 {
+		t.Fatalf("the platform tenant's audit trail must be empty after its own sweep, got %+v", platformLeft)
+	}
+}
+
+// isDenied reports whether the error is the access-denied fault.
+func isDenied(t *testing.T, err error) bool {
+	t.Helper()
+	var fault *faults.Fault
+	return errors.As(err, &fault) && fault.Code() == codeDenied
+}
+
+// isNoContext reports whether the error is the no-context fault.
+func isNoContext(t *testing.T, err error) bool {
+	t.Helper()
+	var fault *faults.Fault
+	return errors.As(err, &fault) && fault.Code() == codeNoContext
+}
+
 // TestSessionRefusesForeignTenants proves a session outside the context's
 // tenant is not-found for both the read and the revocation.
 func TestSessionRefusesForeignTenants(t *testing.T) {

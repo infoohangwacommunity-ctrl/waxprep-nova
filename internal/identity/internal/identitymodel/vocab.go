@@ -116,10 +116,43 @@ const (
 	ActionOwnerRead Action = "owner-read"
 )
 
+// The actions Stage 08's object storage and data lifecycle stage adds by
+// owner decision (D13). The service-scoped ones name what the platform's
+// own subsystems may be granted; the owner rule keeps covering a student's
+// own reads and writes without any grant row.
+const (
+	// ActionObjectRead covers reading stored objects. A student's own
+	// reads ride the structural owner rule; the constant names the read a
+	// service grant could allow.
+	ActionObjectRead Action = "object-read"
+	// ActionObjectWrite covers writing stored objects and their
+	// versions. A student's own writes ride the structural owner rule; the
+	// constant names the write a service grant could allow.
+	ActionObjectWrite Action = "object-write"
+	// ActionObjectManage covers the object storage service's own
+	// bookkeeping: the storage surface's records, kinds and housekeeping.
+	ActionObjectManage Action = "object-manage"
+	// ActionKindRegister covers registering object kinds, the storage
+	// vocabulary data future stages write under owner approval.
+	ActionKindRegister Action = "kind-register"
+	// ActionPolicyActivate covers activating lifecycle policies, the
+	// recorded decision that makes a retention rule govern.
+	ActionPolicyActivate Action = "policy-activate"
+	// ActionLifecycleManage covers the data lifecycle's own bookkeeping:
+	// the retention sweeps and the events they append.
+	ActionLifecycleManage Action = "lifecycle-manage"
+	// ActionObjectPurge is reserved: the deferred deletion stage's verb;
+	// emitted by no shipped code path — vocabulary only, no grant is
+	// seeded for it.
+	ActionObjectPurge Action = "object-purge"
+)
+
 // Valid reports whether the value is one of the fixed actions.
 func (a Action) Valid() bool {
 	switch a {
-	case ActionScheduleManage, ActionJobManage, ActionMaintenanceRun, ActionIdentityManage, ActionOwnerRead:
+	case ActionScheduleManage, ActionJobManage, ActionMaintenanceRun, ActionIdentityManage,
+		ActionOwnerRead, ActionObjectRead, ActionObjectWrite, ActionObjectManage,
+		ActionKindRegister, ActionPolicyActivate, ActionLifecycleManage, ActionObjectPurge:
 		return true
 	default:
 		return false

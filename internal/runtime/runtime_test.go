@@ -21,6 +21,8 @@ import (
 
 	otelmetric "go.opentelemetry.io/otel/metric"
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 // Test vocabulary: fixed budgets, component names, call tokens, wire forms
@@ -349,6 +351,7 @@ func TestNewValidatesOptionsAndComponents(t *testing.T) {
 	for _, poisoned := range []Lifecycle{
 		{StartupTimeout: 0, DrainTimeout: testDrainTimeout, StopTimeout: testStopTimeout},
 		{StartupTimeout: testStartupTimeout, DrainTimeout: 0, StopTimeout: testStopTimeout},
+		{StartupTimeout: testStartupTimeout, DrainTimeout: testDrainTimeout, StopTimeout: 0},
 		{StartupTimeout: testStartupTimeout, DrainTimeout: testDrainTimeout, StopTimeout: -1},
 	} {
 		if _, err := New(Options{Lifecycle: poisoned, Logger: logger, Meter: meter}); err == nil {
@@ -1567,5 +1570,266 @@ func TestSetReadinessLogsVerdictTransitionsOnly(t *testing.T) {
 	cancel()
 	if err := waitRunResult(t, done, testDeadline); err != nil {
 		t.Fatalf("shutdown must stay clean: %v", err)
+	}
+}
+
+// TestHealthServiceReportRefusesBeforeStart pins the boundary the Report
+// contract names first: a service that has never started is not ready, and
+// the withdrawal does not depend on any stop having begun.
+func TestHealthServiceReportRefusesBeforeStart(t *testing.T) {
+	hs, err := NewHealthService(addrLoopbackZero)
+	if err != nil {
+		t.Fatalf("valid health address rejected: %v", err)
+	}
+	rep := hs.Report(context.Background())
+	if rep.Ready {
+		t.Fatalf("a health service that has not started must not claim readiness, got %+v", rep)
+	}
+	if rep.Detail != detailHealthNotBound {
+		t.Fatalf("unstarted report detail = %q, want %q", rep.Detail, detailHealthNotBound)
+	}
+}
+
+// TestHealthServiceStopWithdrawsReadinessWhileDraining pins the withdrawal
+// semantics the Report contract promises: readiness is withdrawn the moment
+// the drain begins, not when it happens to finish, and the lifecycle flags
+// stay honest afterwards — stopping holds for the whole drain and stopped is
+// set exactly when the serve goroutine has ended. The blocking prober keeps
+// the drain deterministically in flight while the withdrawal is observed.
+func TestHealthServiceStopWithdrawsReadinessWhileDraining(t *testing.T) {
+	hs, err := NewHealthService(addrLoopbackZero)
+	if err != nil {
+		t.Fatalf("valid health address rejected: %v", err)
+	}
+	prober := &blockingProber{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	hs.Bind(prober)
+	if err := hs.Start(context.Background()); err != nil {
+		t.Fatalf("health start failed: %v", err)
+	}
+	address := boundAddress(t, hs)
+	liveURL := schemeHTTPTest + address + healthLivePath
+
+	requestDone := make(chan struct{})
+	client := &http.Client{Timeout: testInflightDeadline}
+	go func() {
+		defer close(requestDone)
+		response, getErr := client.Get(liveURL)
+		if getErr == nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+		}
+	}()
+	select {
+	case <-prober.entered:
+	case <-time.After(testDeadline):
+		t.Fatalf("the in-flight request never reached the prober within %s", testDeadline)
+	}
+
+	// Before any stop, the bound service is ready.
+	if rep := hs.Report(context.Background()); !rep.Ready {
+		t.Fatalf("the bound service must report ready before the stop, got %+v", rep)
+	}
+
+	// The drain stays open until the request is released, so the withdrawal
+	// is observable while the stop is still in flight.
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- hs.Stop(context.Background()) }()
+	withdrawDeadline := time.Now().Add(testDeadline)
+	for {
+		if rep := hs.Report(context.Background()); !rep.Ready {
+			break
+		}
+		if time.Now().After(withdrawDeadline) {
+			t.Fatal("readiness was not withdrawn while the drain was in flight")
+		}
+		time.Sleep(testPollStep)
+	}
+	select {
+	case <-requestDone:
+		t.Fatal("the request must still be in flight when readiness withdraws")
+	default:
+	}
+
+	close(prober.release)
+	select {
+	case stopErr := <-stopDone:
+		if stopErr != nil {
+			t.Fatalf("a drain that finishes inside its budget must return nil, got %v", stopErr)
+		}
+	case <-time.After(testDeadline):
+		t.Fatalf("Stop did not return within %s", testDeadline)
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(testDeadline):
+		t.Fatalf("the drained request never completed within %s", testDeadline)
+	}
+
+	// The lifecycle flags stay honest after the drain: stopping was set
+	// before the drain began and stopped is set once it really ended.
+	hs.mu.Lock()
+	stopping, stopped := hs.stopping, hs.stopped
+	hs.mu.Unlock()
+	if !stopping {
+		t.Fatal("stopping must be set for the whole stop")
+	}
+	if !stopped {
+		t.Fatal("stopped must be set once the serve goroutine ended")
+	}
+}
+
+// TestAttachRecordsEachNameForDuplicateDetection pins the Attach-side
+// registration: a name attached once through Attach must be refused on its
+// second attach, so the duplicate detection covers late registrations and
+// not only the names the constructor recorded.
+func TestAttachRecordsEachNameForDuplicateDetection(t *testing.T) {
+	log := &callLog{}
+	rt := newTestRuntime(t, &fakeComponent{name: compAlpha, log: log, ready: true})
+	if err := rt.Attach(&fakeComponent{name: compBeta, log: log, ready: true}); err != nil {
+		t.Fatalf("attaching a fresh name must succeed, got %v", err)
+	}
+	if err := rt.Attach(&fakeComponent{name: compBeta, log: log, ready: true}); err == nil {
+		t.Fatal("a name attached once must be refused on its second attach")
+	} else {
+		assertFault(t, err, codeDuplicateComponent, faults.CategoryConfiguration)
+	}
+}
+
+// TestRollbackLogsTheStopFailureOfAStartedComponent pins the rollback's
+// stop-sequence honesty: when a later component's Start fails, the already
+// started components are stopped, and a stop that fails while rolling back
+// is logged with its component — the rollback's results ride on no returned
+// error, so the log is their report.
+func TestRollbackLogsTheStopFailureOfAStartedComponent(t *testing.T) {
+	log := &callLog{}
+	var buf bytes.Buffer
+	logger, err := logging.New(slog.LevelInfo, &buf)
+	if err != nil {
+		t.Fatalf("logger: %v", err)
+	}
+	rt, err := New(Options{
+		Lifecycle: testLifecycle(),
+		Logger:    logger,
+		Meter:     noopTestMeter(),
+	},
+		&fakeComponent{name: compAlpha, log: log, ready: true, stopErr: errors.New(errBetaStopText)},
+		&fakeComponent{name: compBeta, log: log,
+			startErr: faults.New(faults.CategoryDependency, codeTestBetaStart, errBetaStartText)})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+	runErr := rt.Run(context.Background())
+	if runErr == nil {
+		t.Fatal("a failed start must fail the run")
+	}
+	assertFault(t, runErr, codeTestBetaStart, faults.CategoryDependency)
+	if got := log.count(callEntry(compAlpha, callStop)); got != 1 {
+		t.Fatalf("the started component stopped %d times, want 1", got)
+	}
+	if !strings.Contains(buf.String(), eventComponentStopFailed) {
+		t.Fatalf("the rollback must log the stop failure: %s", buf.String())
+	}
+	if !strings.Contains(buf.String(), compAlpha) {
+		t.Fatalf("the stop-failure log must name the component: %s", buf.String())
+	}
+
+	// The mirror case: a rollback whose stops all succeed logs no stop
+	// failure at all.
+	cleanLog := &callLog{}
+	var cleanBuf bytes.Buffer
+	cleanLogger, err := logging.New(slog.LevelInfo, &cleanBuf)
+	if err != nil {
+		t.Fatalf("logger: %v", err)
+	}
+	rt2, err := New(Options{
+		Lifecycle: testLifecycle(),
+		Logger:    cleanLogger,
+		Meter:     noopTestMeter(),
+	},
+		&fakeComponent{name: compAlpha, log: cleanLog, ready: true},
+		&fakeComponent{name: compBeta, log: cleanLog,
+			startErr: faults.New(faults.CategoryDependency, codeTestBetaStart, errBetaStartText)})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+	if err := rt2.Run(context.Background()); err == nil {
+		t.Fatal("the failed start must still fail the run")
+	}
+	if strings.Contains(cleanBuf.String(), eventComponentStopFailed) {
+		t.Fatalf("a clean rollback must log no stop failure: %s", cleanBuf.String())
+	}
+}
+
+// TestRunRecordsShutdownSuccessOutcome pins the shutdown metric's verdict
+// vocabulary: a clean shutdown records the shutdown operation with the
+// success outcome, and no failure datapoint exists for it.
+func TestRunRecordsShutdownSuccessOutcome(t *testing.T) {
+	log := &callLog{}
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() { _ = provider.Shutdown(context.Background()) }()
+	meter := provider.Meter(scopeTest)
+	rt, err := New(Options{
+		Lifecycle: testLifecycle(),
+		Logger:    newTestLogger(t),
+		Meter:     meter,
+	},
+		&fakeComponent{name: compAlpha, log: log, ready: true})
+	if err != nil {
+		t.Fatalf("runtime construction failed: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rt.Run(ctx) }()
+	awaitPhase(t, rt, PhaseReady, testDeadline)
+	cancel()
+	if err := waitRunResult(t, done, testDeadline); err != nil {
+		t.Fatalf("clean shutdown must return nil, got %v", err)
+	}
+
+	var collected metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &collected); err != nil {
+		t.Fatalf("metric collection failed: %v", err)
+	}
+	foundSuccess := false
+	for _, scope := range collected.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if m.Name != metricNameOperations {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok {
+				t.Fatalf("the operations metric is %T, want an int64 sum", m.Data)
+			}
+			for _, point := range sum.DataPoints {
+				var operation, outcome string
+				iter := point.Attributes.Iter()
+				for iter.Next() {
+					kv := iter.Attribute()
+					switch string(kv.Key) {
+					case metricAttrOperation:
+						operation = kv.Value.Emit()
+					case metricAttrOutcome:
+						outcome = kv.Value.Emit()
+					}
+				}
+				if operation != metricOpShutdown {
+					continue
+				}
+				switch outcome {
+				case metricOutcomeSuccess:
+					foundSuccess = true
+				case metricOutcomeFailure:
+					t.Fatalf("a clean shutdown must not record the failure outcome, got a datapoint with %s=%s", metricAttrOutcome, outcome)
+				}
+			}
+		}
+	}
+	if !foundSuccess {
+		t.Fatalf("a clean shutdown must record the shutdown operation with the %s outcome", metricOutcomeSuccess)
 	}
 }

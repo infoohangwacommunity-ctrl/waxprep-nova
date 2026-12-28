@@ -389,6 +389,62 @@ func TestServiceStartStateGuards(t *testing.T) {
 	}
 }
 
+// TestServicePruneSecurityEvents proves the retention surface's service
+// guard and delegation: a subject context and an unauthenticated call are
+// refused with the authorization fault before the store is touched, and a
+// service context prunes exactly the pre-cutoff events.
+func TestServicePruneSecurityEvents(t *testing.T) {
+	service, store := serviceFixture(t)
+	attached := service.attachForTest()
+	early := time.Now().UTC().Add(-2 * time.Hour)
+	cutoff := time.Now().UTC().Add(-time.Hour)
+	fresh := time.Now().UTC()
+	for _, occurredAt := range []time.Time{early, fresh} {
+		if err := store.AppendSecurityEvent(attached, identitymodel.SecurityEvent{
+			ID:         identitymodel.NewEventID(),
+			OccurredAt: occurredAt,
+			Kind:       identitymodel.EventDenied,
+			Tenant:     PlatformTenantID,
+			Reason:     ReasonNoGrant,
+		}); err != nil {
+			t.Fatalf("append event: %v", err)
+		}
+	}
+	// A subject context and a contextless call are both denied: the
+	// audit trail's retention is the platform's own.
+	if _, err := service.PruneSecurityEvents(serviceContextFor(t, NewPrincipalID()), cutoff); err == nil {
+		t.Fatal("a subject context must not prune the audit trail")
+	} else if code, ok := faults.CodeOf(err); !ok || code != codeDenied {
+		t.Fatalf("a subject context must be refused with %s, got %v", codeDenied, err)
+	}
+	if _, err := service.PruneSecurityEvents(context.Background(), cutoff); err == nil {
+		t.Fatal("an unauthenticated call must not prune the audit trail")
+	} else if code, ok := faults.CodeOf(err); !ok || code != codeDenied {
+		t.Fatalf("an unauthenticated call must be refused with %s, got %v", codeDenied, err)
+	}
+	// The service context prunes exactly the pre-cutoff events.
+	removed, err := service.PruneSecurityEvents(attached, cutoff)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("the prune removed %d events, want exactly the pre-cutoff one", removed)
+	}
+	lister, ok := store.(interface {
+		SecurityEvents(context.Context, TenantID) ([]SecurityEvent, error)
+	})
+	if !ok {
+		t.Fatal("the memory store must expose the audit-trail read")
+	}
+	events, err := lister.SecurityEvents(attached, PlatformTenantID)
+	if err != nil {
+		t.Fatalf("security events: %v", err)
+	}
+	if len(events) != 1 || !events[0].OccurredAt.After(cutoff) {
+		t.Fatalf("only the post-cutoff event may survive the prune: %+v", events)
+	}
+}
+
 // serviceContextFor builds one subject context for the given principal.
 func serviceContextFor(t *testing.T, principal PrincipalID) context.Context {
 	t.Helper()

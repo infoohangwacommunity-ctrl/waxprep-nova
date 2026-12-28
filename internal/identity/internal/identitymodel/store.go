@@ -55,11 +55,13 @@ var (
 // operation refuses. A student reading another student's record receives the
 // same not-found sentinel as reading a record that never existed.
 //
-// The contract deliberately contains no deletion operation of any kind:
-// deletion mechanics belong to Stage 08 (the data lifecycle stage) and, per
-// the founder's direction of 2026-12-24, are deferred until after Stage 19.
-// Revocation — of sessions, memberships and grants — is a recorded state
-// change and is part of this contract.
+// The contract deliberately contains no student-data deletion operation of
+// any kind: deletion mechanics belong, per the founder's direction of
+// 2026-12-24, to the post-deployment deletion stage. The one deliberate
+// exception is PruneSecurityEvents — audit-record retention pruning against
+// the configured budget, never student data — added by Stage 08's data
+// lifecycle direction (D4). Revocation — of sessions, memberships and
+// grants — is a recorded state change and is part of this contract.
 type Store interface {
 	// Tenant loads one tenant record.
 	Tenant(ctx context.Context, id TenantID) (Tenant, error)
@@ -140,4 +142,13 @@ type Store interface {
 	// AppendSecurityEvent appends one security event to the audit trail.
 	// Events are append-only.
 	AppendSecurityEvent(ctx context.Context, rec SecurityEvent) error
+
+	// PruneSecurityEvents removes security events that occurred strictly
+	// before the cutoff and returns how many; the Stage 08 data
+	// lifecycle's retention sweep calls it under the lifecycle-manage
+	// grant. This is the one deliberate exception to the contract's
+	// no-deletion posture — audit-record retention pruning against the
+	// configured budget (WAXPREP_IDENTITY_SECURITY_EVENT_RETENTION),
+	// never student data — and it is service-principal-only.
+	PruneSecurityEvents(ctx context.Context, before time.Time) (int64, error)
 }

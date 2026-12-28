@@ -380,6 +380,27 @@ func (s *Service) RevokeSession(ctx context.Context, id SessionID) error {
 	})
 }
 
+// PruneSecurityEvents removes security events that occurred strictly before
+// the cutoff and returns how many: the Stage 08 data lifecycle's retention
+// sweep calls it under the lifecycle-manage grant, against the retention
+// budget the settings carry. The caller's context must carry a
+// service-principal security context — unauthenticated calls and non-service
+// contexts are refused with the authorization fault before the store is
+// touched — and the store runs the operation through the service's own
+// attached context, so the database's walls judge the sweep like any other
+// service write.
+func (s *Service) PruneSecurityEvents(ctx context.Context, before time.Time) (int64, error) {
+	sec, ok := FromContext(ctx)
+	if !ok || sec.Kind() != identitymodel.KindService {
+		return 0, faults.New(faults.CategoryAuthorization, codeDenied, detailDenied)
+	}
+	store, _, err := s.live()
+	if err != nil {
+		return 0, err
+	}
+	return store.PruneSecurityEvents(s.attach(ctx), before)
+}
+
 // BreakGlassContext constructs the emergency system context and records its
 // construction in the security-event log — on construction, not first use,
 // because emergency power is never anonymous. The caller receives a context

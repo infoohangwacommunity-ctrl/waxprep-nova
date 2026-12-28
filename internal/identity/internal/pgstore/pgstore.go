@@ -154,6 +154,9 @@ INSERT INTO security_events (
 SELECT id, occurred_at, kind, principal_id, tenant_id, decision_reason, details
     FROM security_events WHERE tenant_id = $1 ORDER BY occurred_at DESC, id DESC
 `
+	sqlPruneSecurityEvents = `
+DELETE FROM security_events WHERE occurred_at < $1
+`
 )
 
 // Store is the identity domain's PostgreSQL store over the shared pool.
@@ -867,6 +870,37 @@ func (s *Store) SecurityEvents(ctx context.Context, tenant identitymodel.TenantI
 		return nil, wrapStore(err)
 	}
 	return out, nil
+}
+
+// PruneSecurityEvents removes security events that occurred strictly before
+// the cutoff and returns how many. Service contexts only — the audit
+// trail's retention pruning is the platform's own, and the store refuses a
+// non-service context with the clean authorization fault before any SQL
+// runs — while the tenant scoping rides the row-level security wall
+// underneath: the statement carries only the cutoff, and the stamp the
+// secured service context wrote confines the delete to the asking
+// tenant's rows.
+func (s *Store) PruneSecurityEvents(ctx context.Context, before time.Time) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	ctx, _, err := securedService(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var removed int64
+	err = s.pool.WithRunnerTx(ctx, func(ctx context.Context, r persistence.Runner) error {
+		affected, err := r.Exec(ctx, sqlPruneSecurityEvents, before)
+		if err != nil {
+			return err
+		}
+		removed = affected
+		return nil
+	})
+	if err != nil {
+		return 0, wrapStore(err)
+	}
+	return removed, nil
 }
 
 // scanPrincipal scans one principal row.

@@ -726,6 +726,73 @@ func occurrenceHandleOf(id OccurrenceID) ScheduleID {
 	return ScheduleID(id)
 }
 
+// TestPruneEnded proves the technical-record retention wrapper: only the
+// schedules that ended strictly before the cutoff go, the count is returned,
+// a schedule that ended exactly at the cutoff and a merely old active one
+// survive, and the recovery batch bounds one pass exactly like the
+// occurrence prune.
+func TestPruneEnded(t *testing.T) {
+	h := buildService(t, harnessParts{})
+	endedOld := h.seedSchedule(t, testOwnerAna, hourlyRules(), h.now().Add(time.Hour),
+		RevisionPolicies{})
+	activeOld := h.seedSchedule(t, testOwnerBen, hourlyRules(), h.now().Add(time.Hour),
+		RevisionPolicies{})
+	if err := h.mem.Cancel(context.Background(), endedOld.ID, testOwnerAna); err != nil {
+		t.Fatalf("cancel the aged schedule: %v", err)
+	}
+	h.clock.Advance(time.Hour)
+	endedNow := h.seedSchedule(t, testOwnerAna, hourlyRules(), h.now().Add(time.Hour),
+		RevisionPolicies{})
+	if err := h.mem.Cancel(context.Background(), endedNow.ID, testOwnerAna); err != nil {
+		t.Fatalf("cancel the fresh schedule: %v", err)
+	}
+	removed, err := h.service.PruneEnded(context.Background(), h.now())
+	if err != nil {
+		t.Fatalf("prune ended: %v", err)
+	}
+	if removed != 1 {
+		t.Fatalf("pruned %d ended schedules, want exactly the one that ended before the cutoff", removed)
+	}
+	if _, err := h.mem.Get(context.Background(), endedOld.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("the aged ended schedule must be gone: %v", err)
+	}
+	if _, err := h.mem.Get(context.Background(), endedNow.ID); err != nil {
+		t.Fatalf("a schedule that ended at the cutoff must survive: %v", err)
+	}
+	if _, err := h.mem.Get(context.Background(), activeOld.ID); err != nil {
+		t.Fatalf("an old but active schedule must survive the ended sweep: %v", err)
+	}
+
+	// The wrapper's own behaviour is the bound: one pass carries the
+	// recovery batch to the store, so nine ended schedules take two passes.
+	bounded := testSettings()
+	bounded.MaxSchedulesPerOwner = 10
+	bh := buildService(t, harnessParts{settings: bounded})
+	for i := 1; i <= 9; i++ {
+		schedule := bh.seedSchedule(t, testOwnerAna, hourlyRules(), bh.now().Add(time.Hour),
+			RevisionPolicies{})
+		if err := bh.mem.Cancel(context.Background(), schedule.ID, testOwnerAna); err != nil {
+			t.Fatalf("cancel seeded schedule %d: %v", i, err)
+		}
+	}
+	bh.clock.Advance(time.Hour)
+	first, err := bh.service.PruneEnded(context.Background(), bh.now())
+	if err != nil {
+		t.Fatalf("bounded prune: %v", err)
+	}
+	if first != int64(bh.service.settings.RecoveryBatch) {
+		t.Fatalf("the first pass removed %d schedules, want the batch bound of %d",
+			first, bh.service.settings.RecoveryBatch)
+	}
+	second, err := bh.service.PruneEnded(context.Background(), bh.now())
+	if err != nil {
+		t.Fatalf("prune the remainder: %v", err)
+	}
+	if second != 1 {
+		t.Fatalf("the second pass removed %d schedules, want the remaining 1", second)
+	}
+}
+
 // TestCreatePropagatesCancelledContext proves a dead caller context surfaces
 // from the store interaction instead of being swallowed.
 func TestCreatePropagatesCancelledContext(t *testing.T) {

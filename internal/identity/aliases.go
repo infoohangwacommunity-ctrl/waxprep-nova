@@ -93,11 +93,18 @@ const (
 	BasisRehydratedPayload = identitymodel.BasisRehydratedPayload
 
 	// Actions.
-	ActionScheduleManage = identitymodel.ActionScheduleManage
-	ActionJobManage      = identitymodel.ActionJobManage
-	ActionMaintenanceRun = identitymodel.ActionMaintenanceRun
-	ActionIdentityManage = identitymodel.ActionIdentityManage
-	ActionOwnerRead      = identitymodel.ActionOwnerRead
+	ActionScheduleManage  = identitymodel.ActionScheduleManage
+	ActionJobManage       = identitymodel.ActionJobManage
+	ActionMaintenanceRun  = identitymodel.ActionMaintenanceRun
+	ActionIdentityManage  = identitymodel.ActionIdentityManage
+	ActionOwnerRead       = identitymodel.ActionOwnerRead
+	ActionObjectRead      = identitymodel.ActionObjectRead
+	ActionObjectWrite     = identitymodel.ActionObjectWrite
+	ActionObjectManage    = identitymodel.ActionObjectManage
+	ActionKindRegister    = identitymodel.ActionKindRegister
+	ActionPolicyActivate  = identitymodel.ActionPolicyActivate
+	ActionLifecycleManage = identitymodel.ActionLifecycleManage
+	ActionObjectPurge     = identitymodel.ActionObjectPurge
 
 	// Relations and scopes.
 	RelationInhabitant = identitymodel.RelationInhabitant

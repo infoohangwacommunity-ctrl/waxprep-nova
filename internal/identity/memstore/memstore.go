@@ -626,3 +626,34 @@ func (s *Store) SecurityEvents(ctx context.Context, tenant identitymodel.TenantI
 	}
 	return out, nil
 }
+
+// PruneSecurityEvents removes security events that occurred strictly before
+// the cutoff and returns how many: the one deliberate deletion the contract
+// carries, mirroring every PostgreSQL wall — service contexts only, each
+// tenant's sweep confined to its own events, and the strict pre-cutoff
+// comparison riding with the events themselves.
+func (s *Store) PruneSecurityEvents(ctx context.Context, before time.Time) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	sec, err := secured(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if err := guardService(sec); err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := make([]identitymodel.SecurityEvent, 0, len(s.events))
+	removed := int64(0)
+	for _, event := range s.events {
+		if event.Tenant == sec.Tenant() && event.OccurredAt.Before(before) {
+			removed++
+			continue
+		}
+		kept = append(kept, event)
+	}
+	s.events = kept
+	return removed, nil
+}

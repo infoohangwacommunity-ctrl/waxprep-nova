@@ -8,15 +8,17 @@ import (
 // TestDayOneGrantRecordsAreComplete proves the seeded grant set: exactly one
 // grant per day-one action, each carrying the service-kind subject shape
 // and the platform tenant resource, with the fixed identifiers the
-// migrations also carry.
+// migrations also carry — the four Stage 07 grants and the two Stage 08
+// storage grants, each pair at its own fixed granted-at.
 func TestDayOneGrantRecordsAreComplete(t *testing.T) {
 	grants := DayOneGrantRecords()
-	if len(grants) != 4 {
-		t.Fatalf("the day-one grant set is exactly four grants, got %d", len(grants))
+	if len(grants) != 6 {
+		t.Fatalf("the day-one grant set is exactly six grants, got %d", len(grants))
 	}
 	wantActions := map[Action]bool{
 		ActionScheduleManage: true, ActionJobManage: true,
 		ActionMaintenanceRun: true, ActionIdentityManage: true,
+		ActionObjectManage: true, ActionLifecycleManage: true,
 	}
 	seen := map[Action]AccessGrant{}
 	for _, grant := range grants {
@@ -34,19 +36,36 @@ func TestDayOneGrantRecordsAreComplete(t *testing.T) {
 			t.Fatalf("the day-one grant for %s must carry its fixed identifier", grant.Action)
 		}
 	}
-	if len(seen) != 4 {
+	if len(seen) != 6 {
 		t.Fatalf("every day-one action carries exactly one grant, got %d", len(seen))
 	}
 	// The fixed identifiers the migrations carry, cross-checked so the DDL
 	// seed and this seed cannot drift apart silently.
 	for id, want := range map[string]Action{
-		DayOneGrantSchedule:    ActionScheduleManage,
-		DayOneGrantJobs:        ActionJobManage,
-		DayOneGrantMaintenance: ActionMaintenanceRun,
-		DayOneGrantIdentity:    ActionIdentityManage,
+		DayOneGrantSchedule:        ActionScheduleManage,
+		DayOneGrantJobs:            ActionJobManage,
+		DayOneGrantMaintenance:     ActionMaintenanceRun,
+		DayOneGrantIdentity:        ActionIdentityManage,
+		DayOneGrantObjectManage:    ActionObjectManage,
+		DayOneGrantLifecycleManage: ActionLifecycleManage,
 	} {
 		if seen[want].ID.String() != id {
 			t.Fatalf("the %s grant's identifier drifted from the fixed value", want)
+		}
+	}
+	// The Stage 08 storage grants carry the founder's storage direction
+	// date; the Stage 07 grants keep their original day-one date, so a
+	// mixed-up granted-at fails here instead of drifting silently.
+	for action, grantedAt := range map[Action]time.Time{
+		ActionScheduleManage:  dayOneGrantedAt,
+		ActionJobManage:       dayOneGrantedAt,
+		ActionMaintenanceRun:  dayOneGrantedAt,
+		ActionIdentityManage:  dayOneGrantedAt,
+		ActionObjectManage:    dayOneStorageGrantedAt,
+		ActionLifecycleManage: dayOneStorageGrantedAt,
+	} {
+		if !seen[action].GrantedAt.Equal(grantedAt) {
+			t.Fatalf("the %s grant's granted-at drifted from its fixed date", action)
 		}
 	}
 }
