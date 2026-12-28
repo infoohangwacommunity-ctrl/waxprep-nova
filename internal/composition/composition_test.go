@@ -27,6 +27,7 @@ import (
 
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/assurance/provenance"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/config"
+	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/datalifecycle"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/faults"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/identity"
 	"github.com/infoohangwacommunity-ctrl/waxprep-nova/internal/jobs"
@@ -60,6 +61,7 @@ const (
 	testEnvEnvironment            = "WAXPREP_ENV"
 	testEnvironmentDevelopment    = "development"
 	testEnvHealthAddress          = "WAXPREP_HEALTH_ADDRESS"
+	testEnvLifecycleSweep         = "WAXPREP_LIFECYCLE_SWEEP_INTERVAL"
 	testEnvTelemetryEnabled       = "WAXPREP_TELEMETRY_ENABLED"
 	testEnvTelemetryEndpoint      = "WAXPREP_TELEMETRY_ENDPOINT"
 	testEnvTelemetryInsecure      = "WAXPREP_TELEMETRY_INSECURE"
@@ -690,6 +692,17 @@ func TestComposeRejectsSilentPartialConstruction(t *testing.T) {
 			code: codeNilObjectStore,
 		},
 		{
+			name:       "data lifecycle",
+			background: true,
+			base:       backgroundBuilders,
+			mutate: func(b *builders) {
+				b.newDataLifecycle = func(datalifecycle.Settings, *logging.Logger, *persistence.Pool, datalifecycle.Store, datalifecycle.Decider, *objectstore.Service, otelmetric.Meter, func() time.Time) (*datalifecycle.Service, error) {
+					return nil, nil
+				}
+			},
+			code: codeNilDataLifecycle,
+		},
+		{
 			name:       "scheduler store",
 			background: true,
 			base:       backgroundBuilders,
@@ -920,6 +933,12 @@ func TestComposeRejectsIncompleteConstructionPlan(t *testing.T) {
 			name:   "objectstore",
 			clear:  func(b *builders) { b.newObjectStore = nil },
 			code:   codeMissingObjectStr,
+			detail: detailNilPart,
+		},
+		{
+			name:   "data lifecycle",
+			clear:  func(b *builders) { b.newDataLifecycle = nil },
+			code:   codeMissingDataLifecycle,
 			detail: detailNilPart,
 		},
 		{
@@ -1312,6 +1331,18 @@ func TestComposeReleasesResourcesReturnedAlongsideErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("data lifecycle fault surfaces unchanged", func(t *testing.T) {
+		b := backgroundBuilders(t)
+		hostile := hostileFault("COMPOSITION-HOSTILE-DATALIFECYCLE")
+		b.newDataLifecycle = func(datalifecycle.Settings, *logging.Logger, *persistence.Pool, datalifecycle.Store, datalifecycle.Decider, *objectstore.Service, otelmetric.Meter, func() time.Time) (*datalifecycle.Service, error) {
+			return nil, hostile
+		}
+		app, err := compose(context.Background(), Settings{Config: backgroundConfig(t), LogWriter: io.Discard}, b)
+		if app != nil || !errors.Is(err, hostile) {
+			t.Fatalf("the data lifecycle fault must surface unchanged, got app=%v err=%v", app, err)
+		}
+	})
+
 	t.Run("schedule store handed over with an error owns nothing to release", func(t *testing.T) {
 		cfg := backgroundConfig(t)
 		hostile := hostileFault(codeHostileSchedStore)
@@ -1571,6 +1602,9 @@ func TestComposeKeepsTheStage04GraphWhenBackgroundIsDisabled(t *testing.T) {
 	if err := app.Shutdown(context.Background()); err != nil {
 		t.Fatalf("shutdown of the disabled graph must succeed, got %v", err)
 	}
+	if err := app.Shutdown(context.Background()); err != nil {
+		t.Fatalf("a second shutdown must return the first result, got %v", err)
+	}
 }
 
 // TestComposeBuildsTheBackgroundGraphInConstructionOrder proves the enabled
@@ -1680,6 +1714,7 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 		testEnvStorageProvider:   testStorageProviderMemory,
 		testEnvBackgroundPoll:    "200ms",
 		testEnvBgMaintenance:     "2s",
+		testEnvLifecycleSweep:    "1m",
 		testEnvStartupTimeout:    "40s",
 		testEnvDrainTimeout:      "3s",
 		testEnvStopTimeout:       "3s",
@@ -1736,6 +1771,14 @@ func TestComposeRunsTheEnabledGraphAgainstPostgreSQL(t *testing.T) {
 		turnDone, maintenanceDone, err := completedKinds(t, dsn)
 		return err == nil && turnDone >= 1 && maintenanceDone >= 1
 	}, "the housekeeping kind to complete")
+	// The four Stage 08 handlers must execute too, not just register. Their
+	// hourly-or-longer production cadences are truncated to period starts,
+	// so the one-minute test cadence makes the next maintenance pass enqueue
+	// them immediately, including the daily restore drill.
+	pollUntil(t, testLoadedDeadline, func() bool {
+		completed, err := completedSweepKinds(t, dsn)
+		return err == nil && completed == 4
+	}, "all four Stage 08 sweep kinds to complete")
 
 	// The seeded instruction never reaches the log: the job payload
 	// carries identifiers only, and no component logs content.
@@ -1863,6 +1906,23 @@ func completedKinds(t *testing.T, dsn string) (turnDone, maintenanceDone int, er
                         count(*) FILTER (WHERE kind = 'jobs-maintenance' AND state = 'succeeded')
                 FROM job_records`).Scan(&turnDone, &maintenanceDone)
 	return turnDone, maintenanceDone, err
+}
+
+// completedSweepKinds counts the distinct Stage 08 job kinds that have
+// succeeded, proving each registered handler ran against its real target.
+func completedSweepKinds(t *testing.T, dsn string) (int, error) {
+	t.Helper()
+	conn, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close(context.Background())
+	var completed int
+	err = conn.QueryRow(context.Background(), `
+                SELECT count(DISTINCT kind) FROM job_records
+                WHERE kind = ANY($1) AND state = 'succeeded'`,
+		[]string{string(kindAuditSweep), string(kindReconcile), string(kindLifecycle), string(kindRestoreDrill)}).Scan(&completed)
+	return completed, err
 }
 
 // createCompositionTestDatabase provisions one empty database for the

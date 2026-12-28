@@ -61,6 +61,30 @@ func TestStage08KindsRegisterExactlyOnce(t *testing.T) {
 		t.Fatal("a repeated registration must fail with the engine's duplicate-kind fault")
 	}
 	assertFaultCode(t, duplicated, codeDuplicateKind)
+
+	// A collision later in the order must surface from that registration,
+	// not just from the first kind. Each case starts with a fresh registry.
+	for _, kind := range []jobs.Kind{kindReconcile, kindLifecycle} {
+		registry := jobs.NewRegistry()
+		err := registry.Register(jobs.Registration{
+			Kind: kind,
+			Policy: jobs.Policy{
+				Queue: queueBackgroundDefault, Priority: priorityMaintenance,
+				Timeout: 10 * time.Minute, MaxAttempts: 3,
+				BackoffBase: 30 * time.Second, BackoffCap: 10 * time.Minute,
+				Effect: jobs.EffectRepeatable,
+			},
+			PayloadType: func() any { return sweepPayload{} },
+			Decode:      decodeSweepPayload,
+			Handle: func(context.Context, jobs.Run) jobs.Result {
+				return jobs.Result{Outcome: jobs.OutcomeDone}
+			},
+		})
+		if err != nil {
+			t.Fatalf("registering the blocking kind %s failed: %v", kind, err)
+		}
+		assertFaultCode(t, registerStage08Kinds(registry, holder), codeDuplicateKind)
+	}
 }
 
 // TestDecodeSweepPayloadContracts pins the sweep payload's serialized
@@ -135,6 +159,13 @@ func TestMaintenanceEnqueuesSweepsOnTheirPeriodBoundaries(t *testing.T) {
 	if got := countAllStates(t, engine); got != 4 {
 		t.Fatalf("four sweep kinds mint one record each, got %d", got)
 	}
+	// A same-period idempotency conflict is also a dispatched sweep, so a
+	// payload change continues rather than failing the maintenance pass.
+	changed := settings
+	changed.SweepBatch++
+	if err := enqueueDueSweeps(ctx, engine, changed, identity.PlatformTenantID, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("an idempotency conflict must be absorbed: %v", err)
+	}
 	// The repeat inside the same period is absorbed by the idempotency key.
 	if err := enqueueDueSweeps(ctx, engine, settings, identity.PlatformTenantID, now.Add(5*time.Minute)); err != nil {
 		t.Fatalf("the in-period repeat must succeed: %v", err)
@@ -160,6 +191,11 @@ func TestMaintenanceEnqueuesSweepsOnTheirPeriodBoundaries(t *testing.T) {
 	if got := countAllStates(t, engine); got != 7 {
 		t.Fatalf("a zero cadence must enqueue nothing, got %d", got)
 	}
+	dead, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := enqueueDueSweeps(dead, engine, settings, identity.PlatformTenantID, now.Add(3*time.Hour)); err == nil {
+		t.Fatal("a store refusal must surface from the sweep enqueue")
+	}
 }
 
 // countAllStates counts every job record the store holds, across states.
@@ -174,4 +210,59 @@ func countAllStates(t *testing.T, engine *jobs.Engine) int {
 		total += count
 	}
 	return total
+}
+
+// TestStage08EmptyTargetsAreSafeNoOps proves disabled targets stay explicit
+// successful no-ops and the payload's fallback batch is applied, rather
+// than leaving those paths unexecuted behind registration-only coverage.
+func TestStage08EmptyTargetsAreSafeNoOps(t *testing.T) {
+	ctx := context.Background()
+	if got := batchOf(jobs.Run{}); got != 100 {
+		t.Fatalf("a missing sweep payload must use the default batch 100, got %d", got)
+	}
+	logger, err := logging.New(slog.LevelInfo, io.Discard)
+	if err != nil {
+		t.Fatalf("building the test logger failed: %v", err)
+	}
+	jobStore, err := jobsMemstore.New(time.Now)
+	if err != nil {
+		t.Fatalf("building the jobs memstore failed: %v", err)
+	}
+	registry := jobs.NewRegistry()
+	holder := &maintenanceTargets{}
+	if err := registerStage08Kinds(registry, holder); err != nil {
+		t.Fatalf("registering the empty-target kinds failed: %v", err)
+	}
+	engine, err := jobs.New(backgroundJobsSettings(backgroundConfig(t).Background()), jobStore, registry,
+		logger, metricnoop.NewMeterProvider().Meter(testMeterScope))
+	if err != nil {
+		t.Fatalf("constructing the empty-target engine failed: %v", err)
+	}
+	settings := stage08LifecycleSettings()
+	now := time.Date(2026, 12, 28, 9, 30, 0, 0, time.UTC)
+	if err := enqueueDueSweeps(ctx, engine, settings, identity.PlatformTenantID, now); err != nil {
+		t.Fatalf("enqueueing the empty-target runs failed: %v", err)
+	}
+	if err := engine.Start(ctx); err != nil {
+		t.Fatalf("starting the empty-target engine failed: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := engine.Stop(stopCtx); err != nil {
+			t.Errorf("stopping the empty-target engine failed: %v", err)
+		}
+	})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		counts, err := engine.Store().CountByState(ctx)
+		if err != nil {
+			t.Fatalf("counting the empty-target results failed: %v", err)
+		}
+		if counts[jobs.StateSucceeded] == 4 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("all four empty-target handlers must finish successfully")
 }
