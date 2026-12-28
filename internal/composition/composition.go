@@ -327,6 +327,8 @@ func (b builders) validate() error {
 		return faults.New(faults.CategoryInternal, codeMissingIdentity, detailNilPart)
 	case b.newObjectStore == nil:
 		return faults.New(faults.CategoryInternal, codeMissingObjectStr, detailNilPart)
+	case b.newDataLifecycle == nil:
+		return faults.New(faults.CategoryInternal, codeMissingDataLifecycle, detailNilPart)
 	case b.newJobsStore == nil:
 		return faults.New(faults.CategoryInternal, codeMissingJobsStr, detailMissingJobsStr)
 	case b.newJobs == nil:

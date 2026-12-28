@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -127,6 +128,11 @@ func TestRunMigrationsRequiresTheMigratorCredential(t *testing.T) {
 func TestRunMigrationsRejectsMissingInputs(t *testing.T) {
 	cfg := migrateTestConfig(t)
 	plan := migrateStepBuilders()
+	deadline, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := runMigrationsStep(deadline, MigrateSettings{Config: cfg, LogWriter: io.Discard}, plan); !hasCompositionCode(t, err, codeContextCancelled) {
+		t.Fatalf("a dead context must fault before construction, got %v", err)
+	}
 	if err := runMigrationsStep(context.Background(), MigrateSettings{}, plan); !hasCompositionCode(t, err, codeNilConfig) {
 		t.Fatalf("a nil configuration must fault, got %v", err)
 	}
@@ -180,12 +186,50 @@ func TestRunMigrationsHostileConstructorFailsClosed(t *testing.T) {
 	}
 
 	plan = migrateStepBuilders()
+	plan.newLogger = func(slog.Level, io.Writer) (*logging.Logger, error) {
+		return nil, faults.New(faults.CategoryDependency, "MIGRATE-HOSTILE-LOGGER", "hostile logger constructor")
+	}
+	err = runMigrationsStep(context.Background(), settings, plan)
+	if !hasCompositionCode(t, err, "MIGRATE-HOSTILE-LOGGER") {
+		t.Fatalf("the hostile logger's fault must surface, got %v", err)
+	}
+
+	plan = migrateStepBuilders()
+	plan.newVault = func(ctx context.Context, source secrets.Source, policy secrets.Policy, requirements ...secrets.Requirement) (*secrets.Vault, error) {
+		return nil, nil
+	}
+	err = runMigrationsStep(context.Background(), settings, plan)
+	if !hasCompositionCode(t, err, codeMissingVault) {
+		t.Fatalf("an empty vault handover must fault, got %v", err)
+	}
+
+	plan = migrateStepBuilders()
 	plan.newVault = func(ctx context.Context, source secrets.Source, policy secrets.Policy, requirements ...secrets.Requirement) (*secrets.Vault, error) {
 		return nil, faults.New(faults.CategoryDependency, "MIGRATE-HOSTILE-VAULT", "hostile vault constructor")
 	}
 	err = runMigrationsStep(context.Background(), settings, plan)
 	if !hasCompositionCode(t, err, "MIGRATE-HOSTILE-VAULT") {
 		t.Fatalf("the hostile vault's fault must surface, got %v", err)
+	}
+
+	plan = migrateStepBuilders(testEnvSecretMigratorURL + "=postgres://postgres@127.0.0.1:1/postgres?sslmode=disable")
+	err = runMigrationsStep(context.Background(), settings, plan)
+	if err == nil {
+		t.Fatal("a real pool that cannot start must fail the release step")
+	}
+
+	plan = migrateStepBuilders(testEnvSecretMigratorURL + "=" + dsn)
+	resolveThenClose := plan.newVault
+	plan.newVault = func(ctx context.Context, source secrets.Source, policy secrets.Policy, requirements ...secrets.Requirement) (*secrets.Vault, error) {
+		vault, err := resolveThenClose(ctx, source, policy, requirements...)
+		if vault != nil {
+			_ = vault.Close()
+		}
+		return vault, err
+	}
+	err = runMigrationsStep(context.Background(), settings, plan)
+	if code, ok := faults.CodeOf(err); !ok || code != "SECRET-VAULT-CLOSED" {
+		t.Fatalf("the closed vault's scope refusal must surface, got %v", err)
 	}
 }
 
